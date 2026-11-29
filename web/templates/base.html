@@ -33,16 +33,62 @@
 </div>
 
 <main class="page">
-  {# 《股市真规则》的两组清单：五条规则 + 七个要避开的错误。这是全站最该被记住的
-     两段话，所以摆在顶栏正下方、hero 之前，每页一打开就先读到。
-     形态是一条通栏的"原则条"：两段，每段 = 独占一行的小标题 + 其下横向流排的条目，
-     不再一卡一段竖排——竖排要 7 行，太占首屏。左缘一根青绿到红的渐变竖线
-     把两段并成一体，颜色同时充当分类（绿=该做什么，红=要避开什么）。
+  {% block body %}{% endblock %}
+
+  {# 三条纪律：理性 / 耐心 / 正念。
+     顶栏那枚胶囊只有六个字，是"标签"；这里给出它的正文，是全站的方法论收口。
+     三列并排（窄屏落成一列）：列间用虚线分，不用卡片叠卡片——它们是同一段话的三节，
+     拆成三张卡就散了。三列各取一个主色（青绿 / 琥珀 / 蓝），
+     右上角压一个同色的大字水印（理 / 耐 / 正，透明度 .07），
+     标题与记号笔底色都吃同一个 --accent / --tint，改色只改一处。
+     关键词用 b 包一层"记号笔"底色，靠 --tint 自动跟随本列颜色，
+     扫读时先看见"多看财报、做好估值""持股 2-3 年""均值回归"这几处落点。
+     摆在正文之后、脚注之前：读完数据再读纪律，顺序跟人复盘时一致。 #}
+  <section class="motto" id="motto" aria-label="用这套工具的三条纪律：理性、耐心、正念">
+    <div class="motto-head">
+      <span class="motto-eyebrow">Three Disciplines</span>
+      <h2 class="motto-title">理性<i>·</i>耐心<i>·</i>正念</h2>
+      <span class="motto-note">拿这套数据做判断时，先过这三关</span>
+    </div>
+    <div class="motto-grid">
+      <article class="motto-item motto-item--reason">
+        <span class="motto-glyph" aria-hidden="true">理</span>
+        <h3 class="motto-k">理性<em>Reason</em></h3>
+        <p>就是要<b>多看财报、做好估值</b>，要用实际的数字计算和确定的未来预期，
+          在低位低价的时候研究买入。</p>
+      </article>
+      <article class="motto-item motto-item--patience">
+        <span class="motto-glyph" aria-hidden="true">耐</span>
+        <h3 class="motto-k">耐心<em>Patience</em></h3>
+        <p>就是要按照估值原则，<b>耐心等待股价的回落</b>，在上涨的时候，
+          要耐心等待股价冲顶，不要急躁，<b>持股 2-3 年是常态</b>。</p>
+      </article>
+      <article class="motto-item motto-item--mindful">
+        <span class="motto-glyph" aria-hidden="true">正</span>
+        <h3 class="motto-k">正念<em>Mindfulness</em></h3>
+        <p>就是要深入理解 <code class="motto-fx">EPS × PE</code> 这个公式的内涵，
+          企业的业绩和未来发展是根本，人生和企业都最终都会<b>走向均值回归</b>。</p>
+      </article>
+    </div>
+  </section>
+
+  {# 《股市真规则》的两组清单：五条规则 + 七个要避开的错误。
+     摆在"三条纪律"卡片正下方：上面是自己用这套工具的三条纪律，下面是书里的两组清单，
+     两块紧邻、版式同源（同圆角、同顶部渐变线、同英文小标签），合起来是页尾的"方法论区"。
+     内部两条浅色子面板，左栏固定放"✓ / ✗ 圆章 + 英文名 + 一句中文"，
+     右栏每条做成一颗药丸——条目各自成块，折行只在药丸之间发生，
+     不会像纯文字流排那样在行尾留下参差空格，5 条与 7 条的条数差也不显空。
      编号写死字面数字而不是 CSS 计数器：两段各自从 1 开始，拆成两个 <ol> 后
      计数器会连号。 #}
   <section class="creed" aria-label="《股市真规则》的五条规则与七个要避开的错误">
     <div class="creed-row creed-row--rules">
-      <span class="creed-title">The Five Rules<span class="creed-ico" aria-hidden="true">✅</span></span>
+      <div class="creed-side">
+        <span class="creed-seal" aria-hidden="true">✓</span>
+        <span class="creed-side-txt">
+          <span class="creed-eyebrow">The Five Rules</span>
+          <span class="creed-cn">该做的五件事</span>
+        </span>
+      </div>
       <ol class="creed-list">
         <li><span class="creed-num">1</span>Do your homework</li>
         <li><span class="creed-num">2</span>Find economic moats</li>
@@ -52,7 +98,13 @@
       </ol>
     </div>
     <div class="creed-row creed-row--mistakes">
-      <span class="creed-title">Seven Mistakes to Avoid<span class="creed-ico" aria-hidden="true">❌</span></span>
+      <div class="creed-side">
+        <span class="creed-seal" aria-hidden="true">✗</span>
+        <span class="creed-side-txt">
+          <span class="creed-eyebrow">Seven Mistakes to Avoid</span>
+          <span class="creed-cn">要避开的七个坑</span>
+        </span>
+      </div>
       <ol class="creed-list">
         <li><span class="creed-num">1</span>Swinging for the fences</li>
         <li><span class="creed-num">2</span>Believing that it’s different this time</li>
@@ -65,17 +117,9 @@
     </div>
   </section>
 
-  {% block body %}{% endblock %}
-
-  {# 脚注默认讲结果库；个别页面（如 `/extreme`）的脚注要讲另一段数据来源，
+  {# 脚注默认留空；个别页面（如 `/extreme`）要讲自己的数据来源，
      自己覆盖这一块，免得页脚写着"数据来自 results.db"而页面并不是。 #}
-  {% block foot %}
-  <div class="foot">
-    <strong>说明</strong>：数据全部来自 <code>results.db</code>——它是四个工具的派生结果库，
-    每跑一次工具就多一批记录，本页不缓存、刷新即最新。
-    页面只做展示，不合并总分、不输出买卖结论。
-  </div>
-  {% endblock %}
+  {% block foot %}{% endblock %}
 </main>
 
 <footer class="footer-note"></footer>
