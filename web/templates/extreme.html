@@ -159,7 +159,8 @@
   <h2>{{ hist_name or hist_symbol }} <span class="tag">{{ hist_symbol }}</span></h2>
   <p class="sub">
     <code>price</code> 表里共有 {{ hist_all_total }} 个时点；默认画出全部，
-    也可以截一段看。曲线是<b>未复权收盘价</b>，点上的百分比是相对起点的累计涨跌幅——
+    也可以截一段看。曲线是<b>未复权收盘价</b>，点上的数字就是那天的收盘价；
+    停牌缺口连成一条线，涨跌幅看下方表格或悬停提示——
     跨除权日会失真，长区间请先记住这个口径。表格按时间从早到晚排。
     点表格里的日期可以跳到那天的全市场表。
   </p>
@@ -214,7 +215,7 @@
   {% if hist_count > 1 %}
   <div class="chart-box tall hist-chart">
     <h3>收盘价走势</h3>
-    <p class="sub" id="hist-chart-sub">未复权收盘价；点上的百分比为相对起点的累计涨跌幅，停牌缺口断开。</p>
+    <p class="sub" id="hist-chart-sub">未复权收盘价；点上的数字为当日收盘价，颜色按当日涨跌（涨红跌绿），停牌缺口连成一条线。</p>
     <div class="canvas-wrap"><canvas id="price-history-chart"></canvas></div>
   </div>
   <script id="price-history-data" type="application/json">{{ hist_series|tojson }}</script>

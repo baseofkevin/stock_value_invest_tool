@@ -2,10 +2,11 @@
  *
  * 图上只画**未复权收盘价**；涨跌幅不单独画一条线，而是：
  *   - Tooltip 里给「当日 / 累计」两个百分比；
- *   - 点数不多时，在每个收盘价点上方标累计涨跌幅；点多时只标最后一个点。
+ *   - 点数不多时，在每个收盘价点上方标**收盘价**（颜色按当日涨跌：涨红跌绿）；
+ *     点多时只标最后一个点。
  *
- * 横轴可能包含停牌日（close=null），Chart.js 的 spanGaps:false 会把线断开，
- * 不会把缺口画成一条连续的涨跌线。
+ * 横轴骨架是全市场交易日，停牌日在这里是 close=null 的空点。spanGaps:true 让线
+ * 跨过这些空点连续画下去（缺口不空成断口），空点本身不画点、不标数字。
  */
 (function () {
   'use strict';
@@ -32,14 +33,18 @@
   };
   const shortDate = (d) => String(d || '').slice(5);
   const pointRadius = points.length <= 3 ? 4 : 2;
-  const lastPctIndex = points.reduce((acc, p, i) => (p.cum == null ? acc : i), -1);
+  /* 最后一个**真有数据**的点：点多时只给它标数字，别把图糊满。 */
+  const lastPriceIndex = points.reduce(
+    (acc, p, i) => (p.close == null ? acc : i), -1,
+  );
 
-  /* 在收盘价点上方标注累计涨跌幅。点多时只留最后一个，避免把图糊满。 */
-  const pctLabels = {
-    id: 'pctLabels',
+  /* 在收盘价点上方标注股价。点多时只留最后一个，避免标签互相压住。 */
+  const priceLabels = {
+    id: 'priceLabels',
     afterDatasetsDraw(chart) {
       const meta = chart.getDatasetMeta(0);
       const ctx = chart.ctx;
+      const area = chart.chartArea;
       const showAll = points.length <= 12;
       ctx.save();
       ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
@@ -47,12 +52,16 @@
       ctx.textBaseline = 'bottom';
       meta.data.forEach((el, i) => {
         const p = points[i];
-        if (!p || p.cum == null || el.skip) return;
-        if (!showAll && i !== lastPctIndex) return;
-        const x = Math.min(Math.max(el.x, 20), chart.width - 20);
-        const y = Math.max(el.y - 9, 12);
-        ctx.fillStyle = p.cum > 0 ? '#c62828' : (p.cum < 0 ? '#0e8a5f' : '#64748b');
-        ctx.fillText(fmtPct(p.cum), x, y);
+        if (!p || p.close == null || el.skip) return;
+        if (!showAll && i !== lastPriceIndex) return;
+        // 收进绘图区内：首尾点的数字别压到 Y 轴刻度 / 右侧留白上。
+        const x = Math.min(Math.max(el.x, area.left + 14), area.right - 14);
+        const y = Math.max(el.y - 9, area.top + 10);
+        // 颜色跟当日涨跌走；缺当日涨跌（如区间首日之外的异常）用灰。
+        const chg = p.pct_chg;
+        ctx.fillStyle = chg == null ? '#64748b'
+          : (chg > 0 ? '#c62828' : (chg < 0 ? '#0e8a5f' : '#64748b'));
+        ctx.fillText(fmt(p.close), x, y);
       });
       ctx.restore();
     },
@@ -60,7 +69,7 @@
 
   new Chart(canvas, {
     type: 'line',
-    plugins: [pctLabels],
+    plugins: [priceLabels],
     data: {
       labels: points.map((p) => shortDate(p.date)),
       datasets: [{
@@ -74,7 +83,7 @@
         pointRadius: pointRadius,
         pointHoverRadius: 5,
         pointBackgroundColor: '#0f766e',
-        spanGaps: false,
+        spanGaps: true,
       }],
     },
     options: {
