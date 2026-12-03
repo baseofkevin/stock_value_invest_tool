@@ -41,13 +41,14 @@ def build_parser():
                     help="名单多于该数时自动收紧一档（默认 30）")
     ap.add_argument("--ma60-gap", type=float, default=MA60_GAP)
     ap.add_argument("--dd-max", type=float, default=DD_R_MAX,
-                    help="⑧ 距窗口最高收盘的最大比值（0.70 = 至少跌 30%%）；"
+                    help="⑧ 距窗口最高收盘的最大比值（0.55 = 至少跌 45%%）；"
                          "0 = 关闭 ⑧")
     ap.add_argument("--dd-lr", type=float, default=DD_LR_MAX,
-                    help="⑧ 距窗口最低收盘的最大比值（1.30 = 从底起来不超过 30%%）；"
+                    help="⑧ 距窗口最低收盘的最大比值（1.80 = 从底起来不超过 80%%）；"
                          "0 = 不查这一半")
     ap.add_argument("--dd-window", type=int, default=DD_WINDOW,
-                    help="⑧ 的窗口（交易日）。默认 250（一年）；深历史到位后可加大")
+                    help="⑧ 的窗口（交易日）。默认 750（约 3 年）= KLINE_BARS；"
+                         "不能超过它（超过就是要求库里没有的历史）")
     ap.add_argument("--deepen", action="store_true",
                     help="本次顺带把 K 线回补到 KLINE_BARS(750) 根（幂等；"
                          "全量首补约 40 分钟，日常请用 scripts/deepen_kline.py）")

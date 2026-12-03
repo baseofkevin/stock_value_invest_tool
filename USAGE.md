@@ -54,7 +54,7 @@
 ```
 
 - **选股**唯一的生产者。它自己从全市场 ≈5000 只有价股票里筛（**不做涨幅预筛** →
-  真上穿 MA20 + 不缩量 + 均线结构 + 250 日底部位置 → 非 ST / 非次新；
+  真上穿 MA20 + 不缩量 + 均线结构 + 750 日底部位置 → 非 ST / 非次新；
   财务「毛利率改善」和行业只做标注，不参与取舍）。当前闸门清单见
   `stock_kline_screen/README.md` §3.0。
 - 下游三个**不自己找票**。`run.py quality --date 2026-11-06` 内部执行的是
@@ -347,9 +347,25 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 | `--turn-pct` | 0 | 换手硬过滤，只留池内最低比例（0.4 = 只留 Q1–Q2；默认只排序标注不删） |
 | `--turn-min` / `--turn-max` | 5 / 30 | 名单少于/多于这个数时自动放宽/收紧一档 |
 | `--k-vol` `--ma60-gap` | 1.0 / 0.0 | 启动日量能下限、`close/MA60` 上限（0 = 关闭）；`--chg-lo`/`--chg-hi` 已于 2026-12-03 下线 |
-| `--dd-max` `--dd-lr` `--dd-window` | 0.70 / 1.30 / 250 | ⑧ 底部位置闸：距 250 日最高收盘 ≤0.70、距最低收盘 ≤1.30；`--dd-max 0` 关闭整个 ⑧ |
+| `--dd-max` `--dd-lr` `--dd-window` | 0.55 / 1.80 / 750 | ⑧ 底部位置闸：距 750 日最高收盘 ≤0.55、距最低收盘 ≤1.80；`--dd-max 0` 关闭整个 ⑧ |
 | `--deepen` | 关 | 顺带把 K 线回补到 750 根（幂等）；全量首补用 `python3 -m stock_kline_screen.scripts.deepen_kline`，收盘后跑 |
 | `--quiet` | — | 只报「候选池 → 入选」，名单去看板看（`all` 会自动加） |
+
+> **⑧ 的长窗口阈值已于 2026-12-03 落地**：`DD_WINDOW=750`（约 3 年）、
+> `r ≤ 0.55`、`lr ≤ 1.80`。窗口拉长后两个阈值是**反向调**的（r 收紧、lr 放宽），
+> 沿用旧的 0.70/1.30 会把 ⑧ 变成过紧的闸（12-02 只剩 37 只，而 0.55/1.80 是 51 只）。
+> 代价是深历史段仍存在前复权/raw 混用（`coverage.fp='fq=raw'` 名不副实），
+> 这次是带着它落地的（差异 < 1.5pp）。结论与实测见 `stock_kline_screen/README.md`
+> §3.9、数据层那一次配额修复见 §9.9；只读复查用
+> `python3 -m stock_kline_screen.scripts.check_price_scale --full` 与
+> `python3 -m stock_kline_screen.scripts.calibrate_dd`。
+>
+> **750 窗口已经能实跑**（2026-12-03 补齐横截面之后）：横截面原先只到 11-27，
+> 缺 `11-30 / 12-01 / 12-02` 三天，导致以 12-02 为基准日时前四闸读不到数据。
+> 补齐用 `python3 -m stock_kline_screen.scripts.backfill_scan --dates ...`
+> （幂等，历史交易日也能补），之后 12-02 的 750 窗口完整流程已跑通。
+> 离线复算任意阈值组合（不联网、可复现）：
+> `python3 -m stock_kline_screen.scripts.replay_select --date 2026-12-02`
 
 > **⚠️ 透传有个坑，务必用 `=` 写**：`select` 子命令只声明了 `--date` / `--no-calendar`，
 > 于是 `--n 2` 里的 `--n` 会被 argparse 当成 `--no-calendar` 的**前缀缩写**吞掉

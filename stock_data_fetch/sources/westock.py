@@ -78,6 +78,24 @@ DELTA_BATCH = 60
 """增量补新（`need.points` 很小）时的单批只数。见 `BATCH` 的说明。"""
 
 
+MAX_KLINE_ROWS = 250
+"""**上游单次最多回的行数（2026-12-03 实测）**。
+
+    请求 limit=770（要 750 根）→ 实测只回 **250 根**，区间 2025-11-21 ~ 2026-12-02，
+    也就是「请求区间里**最近**的 250 根」。
+
+    后果有两个，都很坏：
+
+    1. **要不到**：跨度超过 250 根的请求，最老的那一段永远补不上。
+    2. **不报错**：返回体是正常的 200 行，看不出被截断——于是覆盖记录以为补齐了，
+       下一轮又去补，还是补不上。
+
+    所以 `limit` 必须自己夹住（`min(points + 20, MAX_KLINE_ROWS)`），请求区间也必须
+    由调用方切成 ≤ 250 根的窗口（`api._window_groups`）。本常量同时登记在
+    `SourceSpec.max_rows`，让上层不必知道这个源的内部细节。
+    """
+
+
 def batch_size(need: Need | None) -> int:
     """按本次要取的根数选批量：只补几天就放大到 60，整段回补仍用 40。
 
@@ -367,8 +385,10 @@ def _kline(codes: list[str], need: Need) -> Got:
     got = Got()
     start = need.start or ""
     end = need.end or ""
-    # 与 tencent 适配器同款：多要 20 根给 min_bars 门槛留缓冲
-    limit = max(1, int(need.points or 300) + 20)
+    # 与 tencent 适配器同款：多要 20 根给 min_bars 门槛留缓冲。
+    # **但上限是硬的**（2026-12-03 实测）：上游单次最多回 250 根，多要也没用，
+    # 只会让人以为"要到了"。见 `MAX_KLINE_ROWS`。
+    limit = max(1, min(int(need.points or 300) + 20, MAX_KLINE_ROWS))
     bsz = batch_size(need)                  # 全量 40 / 增量 60，见 BATCH 的说明
     for i in range(0, len(codes), bsz):
         chunk = codes[i:i + bsz]

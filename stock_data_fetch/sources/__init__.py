@@ -44,7 +44,7 @@ SOURCES: list[SourceSpec] = [
                priority=0, batch=1, quota=Quota(rows_per_min=15000.0)),
     SourceSpec("westock", "tencent", "mcp",
                ("kline", "finance", "dividend", "quote", "profile", "snapshot", "scan"),
-               priority=0, batch=40, quota=Quota(rows_per_min=15000.0)),
+               priority=0, batch=40, quota=Quota(rows_per_min=15000.0), max_rows=250),
     SourceSpec("tdx", "tdx", "mcp", ("kline", "quote", "profile"),
                priority=1, batch=1, quota=Quota(min_interval_ms=300.0)),
     SourceSpec("tencent", "tencent", "http", ("kline",),
@@ -121,6 +121,20 @@ def disabled(domain: str | None = None) -> list[tuple[SourceSpec, str]]:
             if _reason(s) and (domain is None or domain in s.domains)]
 
 
+def max_rows_for(domain: str) -> int | None:
+    """这个域单次请求最多回多少行；`None` = 没有已知上限。
+
+    取**可用源里最小的那个**。窗口必须对**任何一个**可能被选中的源都成立：
+    主源截断而备源不截断时，按主源的上限切窗是安全的；反过来（按备源切）
+    主源就会"要不到"最老的那一段，而且**不报错**（见 `SourceSpec.max_rows`）。
+
+    这个值会直接决定 `api.ensure_bulk` 怎么切窗口，所以它错一次的代价是
+    "整批取不到最老的一段"——宁可取小。
+    """
+    caps = [s.max_rows for s in available(domain) if s.max_rows]
+    return min(caps) if caps else None
+
+
 def get(name: str) -> SourceSpec:
     for s in SOURCES:
         if s.name == name:
@@ -137,4 +151,4 @@ def fetch_fn(name: str):
 
 
 __all__ = ["SOURCES", "PREFERRED", "available", "disabled", "get", "fetch_fn",
-           "SourceSpec", "Quota", "Got", "BatchError"]
+           "max_rows_for", "SourceSpec", "Quota", "Got", "BatchError"]

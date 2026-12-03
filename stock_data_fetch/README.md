@@ -915,7 +915,7 @@ hub = preflight()                                   # 六道闸，失败直接�
 |---|---|
 | `ensure(domain, symbol, need)` | 单只。保证"覆盖 + 无阻塞洞 + 够点数"，否则抛 |
 | `ensure_many(domain, symbols, need)` | 批量，逐只独立成败，失败进 `Batch.failed` |
-| `ensure_bulk(domain, symbols, need)` | **批量且按缺段并批**：先算每只缺哪一段，同段合成一次请求（`kline` 主路径） |
+| `ensure_bulk(domain, symbols, need)` | **批量且按缺段并批**：先算每只缺哪一段，同段合成一次请求（`kline` 主路径）。根数够、只剩停牌洞的票不进 `failed` 也不打上游，记进 `Batch.passed` 并用库里现有数据放行 |
 | `scan(day)` / `scan_many(days)` | 全市场横截面（`scan` 表），一天一份 |
 
 **② 只读（不打上游）**
@@ -1332,7 +1332,7 @@ python3 -m stock_data_fetch.repair dividend --symbols sh601318 --apply   # 真�
 |---|---|---|
 | `test_coverage` | 117 | `need` / `hit` / 洞 / 退避 / `verdict` / `missing_segments` / 落库 |
 | `test_fetch` | 110 | 节流 / 路由 / `ensure` / 瞬断 / 降级（含 6 项联网用例） |
-| `test_scan` | 77 | 横截面适配器 / `totalStocks` 截断校验 / 保留 120 天 / `fp` 带日期 |
+| `test_scan` | 92 | 横截面适配器 / `totalStocks` 截断校验 / 保留 120 天 / `fp` 带日期 |
 | `test_gates` | 65 | 六道闸与边界 / 长日历（含深交所源）/ `Config` 确定性 / 闸 1 新语义 |
 | `test_tencent` | 64 | 无鉴权通道 / 元组顺序坑 / `amount` 缺失 / 逐点对账 |
 | `test_probe` | 59 | 五个探针 / 挑票 / 双口径 / 降级 / 退出码 |
@@ -1340,15 +1340,15 @@ python3 -m stock_data_fetch.repair dividend --symbols sh601318 --apply   # 真�
 | `test_repair` | 37 | 判据 / 留痕 / dry-run / 幂等 |
 | `test_factor` | 32 | 因子 / qfq / 幂等 / 缓存 |
 | `test_doctor` | 32 | 四条不变式 / 深度 / 短日历 WARN / 输出 |
-| `test_bulk` | 30 | `ensure_bulk` 的增量 / 整段 / 拆半 / 并批 / 退避语义 |
+| `test_bulk` | 42 | `ensure_bulk` 的增量 / 整段 / 切窗 / 拆半 / 退避 / 根数够时放行 |
 | `test_results` | 28 | 结果库：符号归一 / 写失败不影响主流程 / payload 原样 / 同批去重（`unittest` 风格，`main()` 已接进聚合） |
-| `test_westock` | **213** | 七个域的适配器与写库 / 分红聚合 / 估值深度 / 盘中闸 / 组级重试（含 4 项联网用例） |
+| `test_westock` | **214** | 七个域的适配器与写库 / 分红聚合 / 估值深度 / 盘中闸 / 组级重试（含 4 项联网用例） |
 
 ```bash
 cd ~/MyData/stock_value_invest_tool
-python3 -m stock_data_fetch.tests                 # 一次跑全 13 个文件（911 项），任一失败返回非 0
+python3 -m stock_data_fetch.tests                 # 一次跑全 13 个文件（945 项），任一失败返回非 0
 python3 -m stock_data_fetch.tests.test_results    # 单跑某一个文件也行
-STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests # 连联网用例一起跑（921 项）
+STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests # 连联网用例一起跑（955 项）
 STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westock 的 4 项真上游用例
 ```
 

@@ -14,7 +14,7 @@
 
 | 模块 | 干什么 | 入口 | 结论落哪 |
 |---|---|---|---|
-| `stock_kline_screen` | 选股：全市场有价并集（不做涨幅预筛）→ 真上穿 MA20 + 不缩量（≥1.0×）+ 均线结构 + 250 日底部位置 → 非 ST / 非次新（财务与行业只标注，不裁决）；当前闸门见其 README §3.0 | `run.py select` | `select_result` |
+| `stock_kline_screen` | 选股：全市场有价并集（不做涨幅预筛）→ 真上穿 MA20 + 不缩量（≥1.0×）+ 均线结构 + 750 日底部位置 → 非 ST / 非次新（财务与行业只标注，不裁决）；当前闸门见其 README §3.0 | `run.py select` | `select_result` |
 | `stock_cycle_elastic` | 周期弹性：是不是周期股（毛利率 5 年 σ / CV）、弹性强弱（利润增速÷收入增速）、周期位置（产能周转率 10 年分位） | `run.py cycle [--stock 代码]` | `cycle_result` |
 | `stock_quality_screen` | 质量初筛：质量分 Q + 估值分 V + 14 项风险检查 + 机构预期 → 一句结论 | `run.py quality [--stock 代码]` | `quality_result` |
 | `stock_judge_top` | 顶部判断：动量 / 换手 / 业绩 / 量价 四因子，各自出结果、不打总分 | `run.py top <代码>` / `top --from-select` | `top_result` |
@@ -607,7 +607,7 @@ python3 -m stock_data_fetch.results                # 各工具最近一次运行
 | `INFORMATION.md` | **这套工具是什么**（本文件）：七个模块、一条链、两个库、看板每一页看什么、综合评估怎么排 |
 | `USAGE.md` | **按情景查命令**：我现在该敲哪条、`--date` 到底管什么、补跑怎么补、踩坑对照表 |
 | `stock_data_fetch/README.md` | 共享数据层的完整设计：四层模型、13 张表、命中判定、节流与源路由、六道闸、运维四件套 |
-| `stock_kline_screen/README.md` | 选股：当前五道闸总览（§3.0）、十个子步骤、口径差异、失败语义 |
+| `stock_kline_screen/README.md` | 选股：当前五道闸总览（§3.0）、十个子步骤、口径差异、失败语义；§3.9 长窗口重标定 ⑧（价格口径体检 + 750 日 0.55/1.80 **已落地**） |
 | `stock_cycle_elastic/README.md` | 周期弹性：三个判断三个指标、11 个阈值、为什么合同负债只做限定语 |
 | `stock_quality_screen/README.md` | 质量初筛：Q/V 口径、14 项风险、决策矩阵与一致性闸门 |
 | `stock_judge_top/README.md` | 顶部判断：四因子 + 四条旁证、raw 价格与换手折算 |

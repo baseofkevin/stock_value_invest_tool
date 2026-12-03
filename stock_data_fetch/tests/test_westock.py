@@ -488,8 +488,19 @@ def test_kline_adapter() -> None:
         check("kline 多码一次请求（codes 逗号）",
               calls.calls[0][1].get("codes") == "sh600519,sz000001,sh605499",
               str(calls.calls[0][1]))
-        check("kline limit 带 20 根缓冲", calls.calls[0][1].get("limit") == 320,
+        # 2026-12-03 改：`limit` 现在被 `MAX_KLINE_ROWS`（250）夹住——上游单次最多回
+        # 250 根，多要的 20 根缓冲不但拿不到，还会让人误以为"要到了 320 根"。
+        # 缓冲只在没顶到上限时有意义（下面 points=10 那条）。
+        check("kline limit 顶到上限就夹住（不再报 320）",
+              calls.calls[0][1].get("limit") == W.MAX_KLINE_ROWS,
               str(calls.calls[0][1]))
+        need_small = Need("kline", "fq=raw", end="2026-11-13", start="2026-11-12",
+                          points=10, min_points=1)
+        calls2 = FakeWestock({"data_kline": lambda a: payload_multi})
+        with patch(W, "call", calls2):
+            W.fetch("kline", ["sh600519"], need_small)
+        check("kline 未顶上限时仍留 20 根缓冲",
+              calls2.calls[0][1].get("limit") == 30, str(calls2.calls[0][1]))
         check("kline last 改名 close", rows[-1]["close"] == 1435.26, str(rows[-1]))
         check("kline volume 手→股（×100）", rows[-1]["volume"] == 4178000.0,
               str(rows[-1]["volume"]))

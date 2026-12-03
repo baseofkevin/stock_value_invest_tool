@@ -69,7 +69,7 @@ def _is_trading_day(day: str, days: set[str]) -> bool:
 
 #: 工具 → (表名, 中文名, 一句话说明, 页面路径)
 TOOLS = {
-    "select": ("select_result", "选股", "全市场有价并集 → 上穿 MA20 + 250 日底部位置 → 池内换手分位", "/select"),
+    "select": ("select_result", "选股", "全市场有价并集 → 上穿 MA20 + 750 日底部位置 → 池内换手分位", "/select"),
     "cycle": ("cycle_result", "周期弹性", "是不是周期股 / 弹性强弱 / 在周期哪个位置", "/cycle"),
     "quality": ("quality_result", "质量初筛", "质量分 Q + 估值分 V + 风险检查", "/quality"),
     "top": ("top_result", "顶部判断", "动量 / 换手 / 业绩 / 量价 四因子独立观察", "/top"),

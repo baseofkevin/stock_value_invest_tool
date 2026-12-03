@@ -163,27 +163,44 @@ def main() -> int:
     check("改完之后命中，不再重复取", C.hit(cov, need2) is True)
 
     # ---------------------------------------------------------------- 用例 2
-    print("\n用例 2：完全没有覆盖 → 整段取")
+    print("\n用例 2：完全没有覆盖 → 按上游单次上限切成多个窗口，拼起来才是整段")
+    #
+    # 2026-12-03 改：旧断言是"一次请求拿完整 300 根"。但上游 `data_kline` 单次最多回
+    # 250 根、且**只回请求区间里最近的 250 根**（`westock.MAX_KLINE_ROWS`），
+    # 所以"一次拿 300 根"从来就没成立过——它只是安静地少给了 50 根。
+    # 现在的契约是：切窗，每窗 ≤ 上限，首尾拼起来正好覆盖 `need` 的整段。
     fresh = "sh600001"
     rows2 = RecordingRouter(lambda s, e: {"date": e, "open": 9.0, "high": 9.5,
                                           "low": 8.5, "close": 9.2,
                                           "volume": 1e6, "amount": 1e7})
     api._router = lambda hub, throttle: rows2
     api.ensure_bulk(hub, "kline", [fresh], need)
-    codes, used = rows2.calls[0]
-    check("新股请求的是完整窗口", used.start == need.start and used.end == need.end,
-          f"{used.start}..{used.end} vs {need.start}..{need.end}")
-    check("新股配额按整段算", int(used.points) == 300, str(used.points))
+    cap = sources.max_rows_for("kline")
+    check("新股没被并成一个整段批次（那样要不到最老的一段）", len(rows2.calls) >= 2,
+          str(len(rows2.calls)))
+    check("每窗跨度都不超过上游单次上限",
+          all(cal.count(n.start, n.end) <= cap for _, n in rows2.calls),
+          f"cap={cap} 实得={[cal.count(n.start, n.end) for _, n in rows2.calls]}")
+    check("窗口首尾拼起来正好覆盖 need 的整段",
+          rows2.calls[0][1].start == need.start and rows2.calls[-1][1].end == need.end,
+          f"{rows2.calls[0][1].start}..{rows2.calls[-1][1].end} vs {need.start}..{need.end}")
+    check("配额按各窗实际根数算（合计 300，不是 300×窗数）",
+          sum(int(n.points) for _, n in rows2.calls) == cal.count(need.start, need.end),
+          str([int(n.points) for _, n in rows2.calls]))
 
     # ---------------------------------------------------------------- 用例 3
     print("\n用例 3：批量大面积丢码 → 拆半重取")
+    #
+    # 用例 3/4 测的是**重取与拆半**，不是切窗。用 250 根的 `need250`
+    # （跨度恰好等于上游上限）让它们落在单一窗口上，断言才不会被窗口切分干扰。
+    need250 = want.kline(cal, end, bars=250, min_bars=250)
     batch = ["sh601000", "sh601001", "sh601002", "sh601003"]
     rows3 = RecordingRouter(lambda s, e: {"date": e, "open": 8.0, "high": 8.5,
                                           "low": 7.5, "close": 8.2,
                                           "volume": 1e6, "amount": 1e7},
                             drop_first=True)
     api._router = lambda hub, throttle: rows3
-    out3 = api.ensure_bulk(hub, "kline", batch, need)
+    out3 = api.ensure_bulk(hub, "kline", batch, need250)
     check("第一次只回了 1/4，触发了补取", len(rows3.calls) > 1, str(len(rows3.calls)))
     check("四只全部落库", len(out3.ok) == 4, str(list(out3.failed)))
     refetched = [c for codes_, _ in rows3.calls[1:] for c in codes_]
@@ -203,7 +220,7 @@ def main() -> int:
 
     rows4 = RecordingRouter(bar_but_skip_suspended)
     api._router = lambda hub, throttle: rows4
-    out4 = api.ensure_bulk(hub, "kline", batch4, need)
+    out4 = api.ensure_bulk(hub, "kline", batch4, need250)
     check("只取了一次（没有为一只停牌股拆半重问）", len(rows4.calls) == 1,
           str(len(rows4.calls)))
     check("7 只成功、1 只进 failed", len(out4.ok) == 7 and len(out4.failed) == 1,
@@ -259,8 +276,14 @@ def main() -> int:
           type(out6.failed.get(newbie)).__name__)
 
     # ---------------------------------------------------------------- 用例 7
-    print("\n用例 7：成片历史缺口 → 小分组并成 1 个整段批次，别打成上百次请求")
+    print("\n用例 7：成片历史缺口 → 聚成 1 个窗口，且跨度不超过上游单次上限")
+    #
+    # 2026-12-03 改：旧断言是"小分组并成 1 个整段批次，points ≥ 250"。那条断言正是
+    # 这次要修的病：整段批次跨度 750 根，上游只会回最近 250 根，**一个深洞都补不上**，
+    # 而且 415 只 × 750 根一次打穿 12000 行的配额桶（真实 pipeline 就是这么卡死的）。
+    # 新契约：聚窗，但窗口跨度必须 ≤ 上游单次上限；缺口日期必须落在窗口内。
     hole_syms = [f"sh6052{i:02d}" for i in range(10)]
+    gone_days: list[str] = []
     for i, sym7 in enumerate(hole_syms):
         seed_bars(conn, cal, sym7, "2026-11-06", 300)
         with db.tx(conn):
@@ -268,6 +291,7 @@ def main() -> int:
                 need, end="2026-11-06", start="2025-08-18"), symbol=sym7, src="eastmoney")
         gone = conn.execute("SELECT date FROM kline WHERE symbol=? ORDER BY date LIMIT 1 OFFSET ?",
                             (sym7, 100 + i * 7)).fetchone()[0]
+        gone_days.append(gone)
         with db.tx(conn):
             conn.execute("DELETE FROM kline WHERE symbol=? AND date=?", (sym7, gone))
             C.merge(conn, cal=cal, need=dataclasses.replace(
@@ -278,13 +302,43 @@ def main() -> int:
                                             "close": 7.2, "volume": 1e6, "amount": 1e7})
     api._router = lambda hub, throttle: rows7
     api.ensure_bulk(hub, "kline", hole_syms, need)
-    # 两组：① 10 只共用的末端段 (11-09..11-13)；② 10 个缺口合并成的整段批次。
+    # 11 组（10 个单日洞 + 1 个共用的末端段）聚成 1 个窗口：一次请求。
     # 并批前这里是 11 组、11 次请求——正是把 westock 打成限频的那个形状。
-    check("请求数从 11 降到 2（并批生效）", len(rows7.calls) == 2,
+    check("请求数从 11 降到 1（聚窗生效）", len(rows7.calls) == 1,
           f"{len(rows7.calls)} 次：{[(len(c), str(n.start), str(n.end)) for c, n in rows7.calls]}")
-    whole7 = [n for c, n in rows7.calls if n.start == "2025-08-18"]
-    check("缺口被并成一个整段批次（10 只一起）",
-          len(whole7) == 1 and whole7[0].points >= 250, str([n.points for n in whole7]))
+    cap7 = sources.max_rows_for("kline")
+    win7 = rows7.calls[0][1]
+    check("窗口跨度不超过上游单次上限", cal.count(win7.start, win7.end) <= cap7,
+          f"{cal.count(win7.start, win7.end)} 根 vs 上限 {cap7}")
+    check("所有缺口日期都落在窗口内（否则这一轮补不上）",
+          all(win7.start <= d <= win7.end for d in gone_days),
+          f"窗口 {win7.start}..{win7.end}，缺口 {min(gone_days)}..{max(gone_days)}")
+
+    # ---------------------------------------------------------------- 用例 9
+    print("\n用例 9：要 750 根 → 切成多个 ≤250 根的窗口（回归：曾并成一个整段批次）")
+    #
+    # 这就是真实 pipeline 的死法：`KLINE_BARS=750`，408 个深历史洞被并成
+    # 「415 只 × 750 根 = 311,250 行」的单一请求 → 打穿配额桶 + 一个洞都补不上。
+    deep = "sh605400"
+    need750 = want.kline(cal, end, bars=750, min_bars=71)
+    rows9 = RecordingRouter(lambda s, e: {"date": e, "open": 5.0, "high": 5.5, "low": 4.5,
+                                          "close": 5.2, "volume": 1e6, "amount": 1e7})
+    api._router = lambda hub, throttle: rows9
+    api.ensure_bulk(hub, "kline", [deep], need750)
+    cap9 = sources.max_rows_for("kline")
+    total9 = cal.count(need750.start, need750.end)
+    check("750 根被切成多个窗口", len(rows9.calls) >= 3, str(len(rows9.calls)))
+    check("每窗跨度 ≤ 上游单次上限",
+          all(cal.count(n.start, n.end) <= cap9 for _, n in rows9.calls),
+          f"cap={cap9} 实得={[cal.count(n.start, n.end) for _, n in rows9.calls]}")
+    check("窗口首尾拼起来正好覆盖 750 根的整段",
+          rows9.calls[0][1].start == need750.start
+          and rows9.calls[-1][1].end == need750.end,
+          f"{rows9.calls[0][1].start}..{rows9.calls[-1][1].end} "
+          f"vs {need750.start}..{need750.end}")
+    check("配额合计 = 整段根数（不是 750×窗数）",
+          sum(int(n.points) for _, n in rows9.calls) == total9,
+          f"{sum(int(n.points) for _, n in rows9.calls)} vs {total9}")
 
     # ---------------------------------------------------------------- 用例 8
     print("\n用例 8：缺口重取过还是缺 → 记一次退避，下一轮不再白打（原来永不收敛）")
@@ -313,6 +367,30 @@ def main() -> int:
     n8 = len(rows8.calls)
     api.ensure_bulk(hub, "kline", [holed8], need)
     check("紧接着再跑一次不再打上游", len(rows8.calls) == n8, str(len(rows8.calls) - n8))
+
+    # ---------------------------------------------------------------- 用例 10
+    print("\n用例 10：根数够（n ≥ min_points）+ 洞在退避 → 拿现有数据放行，不记深度不足")
+    #
+    # 用例 8 的收尾正好是这个状态：n=299、1 个停牌洞、next_try_at 还没到。
+    # 改之前这里会被判成 `InsufficientDepth`，日志写"只有 299 根，达不到 250 根"
+    # ——自相矛盾；而且**退避期一过它就又变成"有待补段"**，于是同一份数据
+    # 在不同的时刻跑会得到不同的名单（2026-12-03 真实 pipeline 里 411 只票
+    # 就是这么被写进"K线历史不足"的）。
+    cov10 = C.read(conn, "kline", holed8, need.fp)
+    check("前提：根数够、且有阻塞洞在退避",
+          cov10.n >= need.min_points and cov10.blocking > 0
+          and all(h.next_try_at for h in cov10.detail if not h.permanent),
+          f"n={cov10.n} / 需 {need.min_points} / 洞={cov10.detail}")
+    n10 = len(rows8.calls)
+    out10 = api.ensure_bulk(hub, "kline", [holed8], need)
+    check("不记 InsufficientDepth（不进 failed）", holed8 not in out10.failed,
+          type(out10.failed.get(holed8)).__name__)
+    check("进 ok，且拿得到库里的 K 线", holed8 in out10.ok and len(out10.ok[holed8].rows) > 0,
+          f"ok={list(out10.ok)} rows={len(out10.ok[holed8].rows) if holed8 in out10.ok else 0}")
+    check("单列在 passed 里（日志的『落库 N 只』不虚报）", holed8 in out10.passed,
+          str(out10.passed))
+    check("仍然一次上游都没打（停牌洞上游给不出）", len(rows8.calls) == n10,
+          str(len(rows8.calls) - n10))
 
     conn.close()
     print("\n" + "=" * 50)

@@ -32,12 +32,26 @@ from typing import Iterator
 
 from . import coverage as C
 from . import db, router as R
+from . import sources as S
 from .config import KLINE_KEEP_BARS, SCAN_RETENTION_DAYS
 from .errors import EmptyResult, InsufficientDepth, MarketOpenError, PartialData
 from .need import Need, want
 from .throttle import Throttle
 
 log = logging.getLogger("stock_data_fetch.api")
+
+MERGE_MIN_GROUPS = 8
+"""组数少于这个值就**不聚类**，各自成窗。
+
+**为什么要有这个阈值**：聚类会把不同来源的缺口合进同一个请求，于是**一个组失败
+会连累同窗的其它组**。用例 5 就是这条：好组（缺 11-09..11-13）与坏组（缺
+11-06..11-13）如果并成一窗，坏组一抛异常，好组也一起进 `failed`——
+而 `failed` 里的票在选股流水线里会被判成「取数失败」，基准日有成交却拿不到
+K 线会**直接中止整跑**（`pipeline._load_kline` 的 `critical` 检查）。
+
+组数少的时候，每组一次请求，一共也就几次，不值得拿隔离性去换。
+组数多的时候（实测 439 组）才需要合并——那正是"上百次请求把上游打成限频"的场景。
+"""
 
 SCAN_SYMBOL = "*"
 """`scan` 域的"股票代码"。横截面的粒度是**一天**，不是一只股票，覆盖表却按
@@ -79,6 +93,13 @@ class Range:
 class Batch:
     ok: dict[str, Range] = field(default_factory=dict)
     failed: dict[str, Exception] = field(default_factory=dict)
+    passed: list[str] = field(default_factory=list)
+    """**没打上游、直接拿库里现有数据放行**的票（2026-12-03 加）。
+
+    唯一来源：`_segment_groups()` 里「根数够（`n >= min_points`）但缺口全是停牌洞、
+    当前又都在退避等待期」那一支。它们既不是"本次取到了"，也不是"深度不足"，
+    所以单列一个字段——只有把它和 `ok` 分开，日志里的"落库 N 只"才不虚报。
+    """
 
     def raise_if_any(self) -> None:
         if self.failed:
@@ -328,11 +349,32 @@ def _segment_groups(hub, domain: str, todo: list[str], need: Need, now, out: Bat
             # 必须大于任何工具的 `min_points`，裁完也仍然命中。2026-12-03 出现
             # 「想要的历史比保留深度还深」之后，这条不等式不再自动成立——
             # 那种场景走 `ensure_bulk(force=True)`，不经过这里。
+            #
+            # **`cov.n < need.min_points` 这个前提是 2026-12-03 补的**（原来是只判
+            # 末端，不看根数）。缺了它就有两个错：
+            #
+            #   1. **剔除原因写错**：一只 n=748 / 需 71 根的票被记成「点数不足」，
+            #      日志写"只有 748 根，达不到 71 根"，自相矛盾；
+            #   2. **同一天不同时刻跑，名单不一样**：这类票的洞是**个股停牌**
+            #      （上游永远给不出，实测直查单日返回 0 根），但 `missing_segments()`
+            #      在洞处于退避期（`next_try_at` 未到）时返回空 → 掉进这条兜底被判死；
+            #      退避期一过、洞重新"到期"，它又变成"有待补段"去打上游。于是
+            #      "根数够不够"其实取决于**上次重试是什么时候**，不是取决于数据。
+            #
+            # 现在：根数够（`n >= min_points`）就**拿库里的现有数据放行**——
+            # 缺的停牌日上游永远补不上，纠结它没有意义；下游（`find_start` /
+            # ⑧ 的窗口检查）自己会按真实根数判定，该剔的照样剔，但理由是对的、
+            # 且与运行时刻无关。
             if cov and cov.end and need.end and cov.end >= need.end:
-                out.failed[sym] = InsufficientDepth(
-                    f"{sym} 的 {domain} 只有 {cov.n} 根，达不到 {need.min_points} 根"
-                    f"（次新股 / 长期停牌，上游给不出更多）",
-                    domain=domain, symbol=sym, n=cov.n, need=need.min_points)
+                if cov.n < need.min_points:
+                    out.failed[sym] = InsufficientDepth(
+                        f"{sym} 的 {domain} 只有 {cov.n} 根，达不到 {need.min_points} 根"
+                        f"（次新股 / 长期停牌，上游给不出更多）",
+                        domain=domain, symbol=sym, n=cov.n, need=need.min_points)
+                    continue
+                # 根数够：停牌洞不可达，别为了它再打上游，也别记成深度不足。
+                out.passed.append(sym)
+                out.ok[sym] = _range(conn, domain, sym, need, fetched=False)
                 continue
             # 其余情形（覆盖记录缺失 / 口径刚被换源作废）→ 整段重取，
             # 与 `ensure()` 的兜底（`if not segs:` 那段）保持一致。
@@ -408,33 +450,53 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
     else:
         groups = _segment_groups(hub, domain, todo, need, now, out)
 
-    # ---- 小分组并批：**服务端按「每分钟请求数」限频，不是按行数** ----
+    # ---- 分组重排：按「上游单次能吃下的行数」把请求切成窗口 ----
     #
-    # 缺口（`holes`）是按 symbol 记的，每只票缺的日期段各不相同，于是天然一个 symbol
-    # 一组、一次请求。历史上被截断过的一批票（本次实测 117 只）就会变成 117 次
-    # 连续的 1 只请求——结果是 westock 直接回"限频"，冷却 30s → 60s → 120s 递增，
-    # 一次运行卡在重试里出不来（2026-11-15 真跑撞到）。
+    # 背景（2026-12-03 实测，三条硬事实）：
     #
-    # 而一次 **40 只 × 300 根** 的请求（实测 24 只 1077 行）完全不会被限。
-    # 所以当"小分组"多起来时，把这些票并进一个整段批次：行数多花（本地令牌桶按
-    # 行限流，会自己等够配额），请求数从上百次降到个位数。一次并批把历史缺口全补上，
-    # 之后就不会再出现。
+    # 1. 上游 `data_kline` **单次最多回 250 根**，而且**只回请求区间里最近的 250 根**。
+    #    所以"跨度超过它的请求"不是"多要了点"，而是"**要不到**"——最老的那段永远
+    #    补不上，而且**不报错**（返回体看起来是正常的 200 行）。
+    # 2. 旧代码把 413 个「各自缺一天」的小分组并成 **1 个整段批次**（跨度 750 根），
+    #    于是 415 只 × 750 根 = **311,250 行**，一次打穿 12000 行的配额桶，
+    #    上游被打成限频、冷却 30→60→120→240→300 秒，整跑卡死（15 分钟超时被杀）。
+    # 3. 就算限频不发生，这个整段批次也**补不上任何深历史洞**（第 1 条）。
     #
-    # 阈值 8：正常运行只有零星几只缺口，不该为它们整段重取；只有"成片缺"才值得换。
-    small = [k for k, v in groups.items() if len(v) <= 2]
-    if len(small) > 8:
-        merged: list[str] = []
-        for k in small:
-            merged.extend(groups.pop(k))
-        whole = (need.start, need.end)
-        merged.extend(groups.get(whole, []))
-        groups[whole] = sorted(set(merged))
-        log.info("%s 小分组 %d 个 → 并成 1 个整段批次（%d 只），省 %d 次请求",
-                 domain, len(small), len(groups[whole]), len(small) - 1)
+    # 现在的做法：把组按起点排序，贪心聚成**跨度 ≤ 上游单次上限**的窗口；
+    # 跨度本身就超限的组先按交易日切片。窗口内所有票共用一个 `(start, end)`，
+    # 一次请求、40 只/批（`westock.BATCH`）。
+    n_before = len(groups)
+    cap = S.max_rows_for(domain)
+    if cap is None:
+        # **没有已知上限的域**（`quote` / `finance` / `valuation`）：沿用旧行为，
+        # 只把「≤2 只」的小分组并进一个整段批次。
+        # 这里不能改：并批的初衷是"省请求数"，而大分组（几百上千只）并进整段
+        # 会让每只都多回很多行——那是纯浪费。
+        windows = _merge_small_groups(groups, need)
+    else:
+        windows = _window_groups(hub.cal, groups, cap, _max_window_rows(domain, cap))
+    # **再按「一次请求带多少只」切块**（2026-12-03 加）。
+    #
+    # 适配器内部本来就会按自己的节奏再切一次（`westock._kline` 的
+    # `for i in range(0, len(codes), bsz)`），但在 api 层先切到 `batch` 的倍数，
+    # 是为了让**配额记账落在真实的上游请求上**。否则一次 `router.fetch` 只记一次账，
+    # 适配器内部再发 9 个请求，配额就少算了 8 倍——实测 250 根 × 325 只 = 8.1 万行
+    # 只记了 1.2 万行（还被桶容量截断），上游滑动窗口被一次性抽干，
+    # 表现就是"整批越回越少"+ 连续冷却，整跑卡死。
+    bsz = _batch_size(domain)
+    plan: list[tuple[str | None, str | None, list[str]]] = []
+    for seg_start, seg_end, codes in windows:
+        for i in range(0, len(codes), bsz):
+            plan.append((seg_start, seg_end, codes[i:i + bsz]))
+    if n_before != len(windows) or len(plan) != len(windows):
+        log.info("%s 分组重排：%d 组 → %d 个窗口 / %d 次请求"
+                 "（单次上限 %s，每次 %d 只）",
+                 domain, n_before, len(windows), len(plan),
+                 f"{cap} 根" if cap else "不限", bsz)
 
     used: str | None = None
     src_names: list[str] = []
-    for (seg_start, seg_end), codes in groups.items():
+    for seg_start, seg_end, codes in plan:
         # `sub` 只用于**取数**：`points` 改成这一段真正要回的根数，配额估算才诚实。
         # 落库后的覆盖重算仍用原始 `need`（`merge()` 按库里的实际范围重数，不看 need.start）。
         #
@@ -477,6 +539,9 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
                 else:
                     C.merge(conn, cal=hub.cal, need=need, symbol=sym, src=spec.upstream,
                             fetched=(seg_start, seg_end))
+                    # 同一段取过两次仍空 → 认账成永久洞（停牌），别再每轮重试。
+                    # 单只路径 `ensure()` 有这一步，批量路径原来没有（见 `_settle_repeat`）。
+                    _settle_repeat(conn, domain, sym, need, (seg_start, seg_end), now=now)
                 _watermark(conn, domain, rows)
             out.ok[sym] = _range(conn, domain, sym, need, fetched=True)
 
@@ -485,9 +550,172 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
     # 日志里要打**源**的名字。注意别打 `spec.upstream`：`westock` 的上游数据商恰好
     # 也叫 `tencent`（`SourceSpec("westock","tencent","mcp",...)`），而 `src` 列记的是
     # 数据商、不是源——两者同名会让人以为"跑的是腾讯 HTTP 备源"，把整条改动看反。
-    log.info("%s 批量预取：%d/%d 只落库（%d 组，源=%s）", domain, len(out.ok), len(todo),
-             len(groups), src_names or "-")
+    log.info("%s 批量预取：%d/%d 只落库（%d 次请求，源=%s）%s", domain, len(out.ok), len(todo),
+             len(plan), src_names or "-",
+             f"；另有 {len(out.passed)} 只根数够、仅剩停牌洞，用库里现有数据放行"
+             if out.passed else "")
     return out
+
+
+def _window_groups(cal, groups: dict[tuple[str | None, str | None], list[str]],
+                   max_bars: int, max_rows: int
+                   ) -> list[tuple[str | None, str | None, list[str]]]:
+    """把「每只缺哪一段」的分组成成**一次请求吃得下的窗口**。
+
+    **为什么必须切窗口**（2026-12-03 实测）：上游 `data_kline` 单次最多回 250 行，
+    而且**只回请求区间里最近的 250 行**。于是：
+
+    - 跨度 750 根的请求不是"多要了点"，而是"**要不到**"——它只会带回最近 250 根，
+      最老的 500 根永远补不上；
+    - 更糟的是**不报错**：返回体是正常的 200 行，覆盖记录以为补齐了，下一轮再补，
+      还是补不上。
+
+    旧代码的"小分组并批"把 413 个「各自缺一天」的小分组并成 **1 个整段批次**
+    （跨度 750 根），两个毛病同时犯：415 只 × 750 根 = 311,250 行打穿 12000 行的
+    配额桶，且一个深历史洞都补不上（见 `ensure_bulk` 里的注释）。
+
+    ## 两条约束
+
+    | 约束 | 挡的是什么 |
+    |---|---|
+    | 跨度 ≤ `max_bars`（250 根） | 上游会截断，最老的那段永远补不上 |
+    | 行数 ≤ `max_rows`（40 × 250 = 1 万行） | 「全市场都缺最新一天」那个 5000 只的大组被吸进宽窗口 → 125 万行 |
+
+    只有跨度约束是不够的：一只票的缺口离末端很近时，那个大组会与它并窗，
+    于是 5000 只 × 250 根 = 125 万行，一次把配额桶抽干。行数上限让大组只能自己
+    成窗（5000 只 × 1 天 = 5000 行，没问题），小组则自由聚成 40 只 × 250 根。
+
+    ## 算法
+
+    ① **切片**：跨度本身就超限的组，按交易日切成若干片（每片 ≤ `max_bars`）。
+    ② **聚类**：剩下的组按起点排序，贪心地并进当前窗口——并进去之后两条约束都还
+       满足就并入，否则封窗另开。
+
+    贪心有个好性质：**宽组天然自成一窗**。一个 700 根的组切完后每片正好顶格，
+    任何别的组都挤不进去；一个 3 根的组则可以和同期的几十个组挤进同一窗。
+    于是「一只票要补 700 根」不会拖着另外 400 只各补 700 根。
+    """
+    if not groups:
+        return []
+
+    # ---- ① 切片：跨度超限的组先切开 ----
+    pieces: list[tuple[str, str, list[str]]] = []
+    loose: list[tuple[str | None, str | None, list[str]]] = []
+    for (a, b), codes in groups.items():
+        if a is None or b is None or not codes:
+            loose.append((a, b, list(codes)))      # 端点缺失的组不参与聚类
+            continue
+        if cal.count(a, b) <= max_bars:
+            pieces.append((a, b, list(codes)))
+            continue
+        days = cal.between(a, b)
+        if not days:
+            pieces.append((a, b, list(codes)))
+            continue
+        for i in range(0, len(days), max_bars):
+            chunk = days[i:i + max_bars]
+            pieces.append((chunk[0], chunk[-1], list(codes)))
+
+    # ---- ② 聚类：按起点排序，贪心并窗 ----
+    #
+    # 组数少的时候**不聚类**（`MERGE_MIN_GROUPS`）：聚类会让一个组的失败连累同窗
+    # 的其它组，而组少时一次请求一只也不多。
+    if len(pieces) <= MERGE_MIN_GROUPS:
+        return loose + [(a, b, list(c)) for a, b, c in pieces]
+    pieces.sort(key=lambda p: (p[0], p[1]))
+    out: list[tuple[str | None, str | None, list[str]]] = list(loose)
+    cur: tuple[str, str] | None = None
+    cur_codes: dict[str, None] = {}          # dict 当有序集合用
+    for a, b, codes in pieces:
+        if cur is None:
+            cur, cur_codes = (a, b), {s: None for s in codes}
+            continue
+        lo = min(cur[0], a)
+        hi = max(cur[1], b)
+        span = cal.count(lo, hi)
+        merged = len(cur_codes) + len(codes)
+        if span > max_bars or span * merged > max_rows:
+            out.append((cur[0], cur[1], list(cur_codes)))         # 封窗
+            cur, cur_codes = (a, b), {s: None for s in codes}
+            continue
+        cur = (lo, hi)
+        for s in codes:
+            cur_codes[s] = None
+    if cur is not None:
+        out.append((cur[0], cur[1], list(cur_codes)))
+    return out
+
+
+def _merge_small_groups(groups: dict[tuple[str | None, str | None], list[str]],
+                        need: Need) -> list[tuple[str | None, str | None, list[str]]]:
+    """旧行为（用于**没有单次行数上限**的域）：只把「≤2 只」的小分组并进一个整段批次。
+
+    为什么保留它（而不是统一走窗口聚类）：大分组（几百上千只）并进整段，
+    会让整段的跨度变宽、每只都多回很多行——那是纯浪费。并批的初衷
+    是"省请求数"，不是"多要数据"。
+
+    阈值 8：正常运行只有零星几只缺口，不该为它们整段重取；只有"成片缺"才值得换。
+    """
+    small = [k for k, v in groups.items() if len(v) <= 2]
+    if len(small) > 8:
+        merged: list[str] = []
+        for k in small:
+            merged.extend(groups.pop(k))
+        whole = (need.start, need.end)
+        merged.extend(groups.get(whole, []))
+        groups[whole] = sorted(set(merged))
+    return [(a, b, list(c)) for (a, b), c in groups.items()]
+
+
+def _max_window_rows(domain: str, cap: int) -> int:
+    """一个窗口最多带回多少行（= 一次请求的容量）。"""
+    return max(1, _batch_size(domain) * cap)
+
+
+def _batch_size(domain: str) -> int:
+    """一次上游请求带多少只票。
+
+    取**首选源**声明的 `batch`（`SourceSpec.batch`），不是可用源里最小的那个：
+    备源（东财/腾讯 HTTP）的 `batch=1` 是"它只能逐只"，不是"我们该逐只"——
+    按最小值切会把 325 次请求打出来。
+
+    切块的目的是**让配额记账落在真实的上游请求上**（见 `ensure_bulk` 里的注释）。
+    """
+    alive = S.available(domain)
+    if not alive:
+        return 40
+    return max(1, alive[0].batch or 40)
+
+
+def _settle_repeat(conn, domain: str, symbol: str, need: Need,
+                   fetched: tuple[str | None, str | None], now=None) -> int:
+    """同一段取过两次仍空 → **认账**成永久洞。返回改了几段。
+
+    **为什么批量路径也要有这一步**（2026-12-03 加）：单只路径 `ensure()` 有
+    「同一段取两次仍空就 settle」的自收敛（见 `coverage.settle` 的说明），
+    批量路径没有——它只靠 `recount_holes` 的退避（1h→6h→24h→72h→168h，
+    第 6 次才 permanent）。也就是说：**一只停牌股能在 11 天里每轮都被重取一遍**，
+    每轮还要为它付掉一个整窗的配额。
+
+    实测口径：这次全市场有 473 只票的缺口是**个股停牌**（洞日全市场有 4800+ 只，
+    该股 0 根；上游放宽窗口查询仍返回 0 根）——上游永远给不出那些 bar。
+    继续重试没有意义，只会把配额烧在确定拿不到的数据上。
+
+    判据与 `ensure()` 一致：**取两次仍空就认账**。这里的"两次"是洞自己的
+    `retry` 计数——`recount_holes` 每重取一次 `bump()` 一次，所以 `retry >= 2`
+    意味着这一段已经被要过两回了。
+    """
+    cov = C.read(conn, domain, symbol, need.fp)
+    if cov is None or not cov.detail:
+        return 0
+    fs, fe = fetched
+    if not fs or not fe:
+        return 0
+    segs = [(h.start, h.end) for h in cov.detail
+            if not h.permanent and h.retry >= 2 and fs <= h.start and h.end <= fe]
+    if not segs:
+        return 0
+    return C.settle(conn, domain, symbol, need.fp, segs, reason="suspended", now=now)
 
 
 def _span_bars(cal, start, end, need: Need) -> int:
