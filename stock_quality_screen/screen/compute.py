@@ -137,6 +137,89 @@ def _margin_trend(merged: dict[str, dict[str, dict[str, Any]]],
     }
 
 
+def _quarter_series(merged: dict[str, dict[str, dict[str, Any]]],
+                    quarters: int = config.FB_SERIES_QUARTERS) -> dict[str, Any]:
+    """最近 N 个报告期的单季 / TTM 序列，专供第三节「企业的基本面底」。
+
+    ## 为什么另起一个键，而不是扩 `margin_trend`
+    `margin_trend` 是第一节画图用的 20 点毛利率/净利率曲线，形状被
+    `render._margin_chart()` 与 `score._margin_improve()` 依赖，改一个字段
+    就要重新验证整条链。基本面底只需要数值、不画图，另起 `quarter_series`
+    最省心，旧调用方一行都不用动。
+
+    ## 为什么一律取单季 / TTM，不取累计
+    财报里不带 `_Q` 的值是「年初至今累计」：Q1→Q4 天然递增，拿它做
+    「连续 2–3 季度止跌」会读出一串永远在涨的假改善；`ROEWeighted`
+    同理。所以单季扣非、单季经营现金流用 `_Q` 字段，回报率用 `ROETTM`，
+    并且由 `fundamental_bottom` 只跟**上年同季**比。
+
+    ## 单季字段缺失时的差分兜底
+    实测最近 8 期单季扣非覆盖约 82%、累计扣非约 96%。缺 `_Q` 时不用
+    归母净利冒充（口径会变），而是用**同年**累计值差分补出单季：Q1 累计
+    即单季，Q2/Q3/Q4 = 本期累计 − 同年上一期累计。跨年不差分（年初重置）。
+    """
+    dates = sorted(merged)[-quarters:]
+
+    def _single(i: int, q_section: str, q_field: str,
+                cum_section: str, cum_field: str) -> float | None:
+        v = num(merged[dates[i]].get(q_section, {}).get(q_field))
+        if v is not None:
+            return v
+        cum = num(merged[dates[i]].get(cum_section, {}).get(cum_field))
+        if cum is None:
+            return None
+        if dates[i][5:7] <= "03":                 # 一季报：累计就是单季
+            return cum
+        year = dates[i][:4]
+        for j in range(i - 1, -1, -1):
+            if dates[j][:4] != year:              # 跨年不差分，年初累计已重置
+                break
+            prev = num(merged[dates[j]].get(cum_section, {}).get(cum_field))
+            if prev is not None:
+                return cum - prev
+        return None
+
+    points: list[dict[str, Any]] = []
+    for i, d in enumerate(dates):
+        inc = merged[d].get("income", {})
+        bal = merged[d].get("balance", {})
+        cf = merged[d].get("cashflow", {})
+        revenue_q = _first_num(inc.get("OperatingRevenue_Q"),
+                               inc.get("TotalOperatingRevenue_Q"))
+        cost_q = num(inc.get("OperatingCost_Q"))
+        parent_q = num(inc.get("NPParentCompanyOwners_Q"))
+        gross_q = ((revenue_q - cost_q) / revenue_q * 100.0
+                   if (revenue_q and cost_q is not None) else None)
+        net_q = ((parent_q / revenue_q * 100.0)
+                 if (revenue_q and parent_q is not None) else None)
+        points.append({
+            "date": d,
+            "label": _quarter_label(d),
+            "revenue_q": revenue_q,
+            # 单季扣非在 weStock 的 cashflow 表里；累计扣非在 income 表里
+            "deducted_q": _single(i, "cashflow", "NPDeductNonRecurringPL_Q",
+                                  "income", "NPDeductNonRecurringPL"),
+            "parent_q": parent_q,
+            "ocf_q": _single(i, "cashflow", "NetOperateCashFlow_Q",
+                             "cashflow", "NetOperateCashFlow"),
+            "ocf_ttm": num(cf.get("NetOperateCashFlowTTM")),
+            "np_ttm": num(inc.get("NPParentCompanyOwnersTTM")),
+            "revenue_ttm": num(inc.get("OperatingRevenueTTM")),
+            "roe_ttm": num(inc.get("ROETTM")),
+            "gross_q": gross_q,
+            "net_q": net_q,
+            "ar": num(bal.get("BillAccReceivable")),
+            "receivable_fin": num(bal.get("ReceivablesFin")),
+            "inventory": num(bal.get("Inventories")),
+        })
+    return {
+        "points": points,
+        "count": len(points),
+        "start": dates[0] if dates else "",
+        "end": dates[-1] if dates else "",
+    }
+
+
 def _period_record(d: str, parts: dict[str, dict[str, Any]], capex: dict[int, float]) -> dict[str, Any]:
     inc = parts.get("income", {})
     bal = parts.get("balance", {})
@@ -310,6 +393,7 @@ def build_financials(calls: list[dict[str, Any]], code: str) -> dict[str, Any]:
         "latest": latest,
         "capex_years": sorted(capex),
         "margin_trend": _margin_trend(merged),
+        "quarter_series": _quarter_series(merged),
         "structure": _structure(annual),
     }
 

@@ -8,6 +8,7 @@ from typing import Any
 
 import config
 from screen.fmt import num as _n, pct as _p, signed_pct as _delta_pct, yi_suffix as _yi
+from screen.fundamental_bottom import build as build_fundamental_bottom
 from screen.util import cagr, clamp, div, inverse, linear, mean, median, num, stdev
 
 STATUS_LABEL = {"hit": "命中", "watch": "提示", "clear": "通过", "unknown": "数据不足", "na": "不适用"}
@@ -1576,4 +1577,7 @@ def compute_scores(data: dict[str, Any]) -> dict[str, Any]:
     data["decision"] = decision
     data["flags"] = _expectation_flags(data, v)
     data["tracking"] = _tracking(data, q)
+    # 第三节「企业的基本面底」：纯展示，放在最后算（要读 risks / quality），
+    # 不进 Q/V、不进 decision，历史结论的可比性不受影响。
+    data["fundamental_bottom"] = build_fundamental_bottom(data)
     return data

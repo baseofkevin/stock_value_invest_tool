@@ -623,6 +623,148 @@ def _section_risks(data: dict[str, Any]) -> str:
 </section>"""
 
 
+def _fundamental_bottom_html(fb: dict[str, Any]) -> str:
+    """第三节末尾的「企业的基本面底」：季度证据表 + 三条观察的判定。
+
+    `fb` 由 `screen/fundamental_bottom.py` 生成，里面已经是格式化好的展示文本，
+    这里只做转义与拼表，不再算数（页面和看板用的是同一份文本）。
+    旧 data 没有这个键时返回空串：宁可整块不显示，也不要摆一张空表让人
+    误以为「查过了、没数据」。
+    """
+    if not fb or not fb.get("available"):
+        return ""
+    head = ('<h3 style="font-size:18px;margin:26px 0 10px">4、企业的基本面底：盈利和现金流是否不再恶化</h3>'
+            '<p class="small">只用财报里的单季（_Q）与 TTM 口径，并且一律与'
+            '<b>上年同季</b>比较：累计值（如累计扣非、累计 ROE）年内自然递增，'
+            "跨季直比会读出假的改善。单季经营现金流季节性强，只展示，方向以 TTM 为准。"
+            "本节只覆盖盈利/现金流、回报率与利润率、应收存货与现金含量三组观察，"
+            "<b>只展示，不进入 Q / V 与结论</b>。</p>")
+    rows = list(fb.get("rows") or [])
+    if not rows:
+        return (head + f'<p class="small">不判定：{esc(fb.get("reason") or "季度序列不足")}。'
+                "重跑一次即可生成季度证据。</p>")
+
+    qrows = "".join(
+        "<tr>"
+        f"<td>{esc(r.get('label'))}</td>"
+        f"<td>{esc(r.get('deducted_q'))}</td>"
+        f"<td>{esc(r.get('deducted_yoy'))}</td>"
+        f"<td>{esc(r.get('ocf_ttm'))}</td>"
+        f"<td>{esc(r.get('ocf_ttm_yoy'))}</td>"
+        f"<td>{esc(r.get('roe_ttm'))}</td>"
+        f"<td>{esc(r.get('gross_q'))}</td>"
+        f"<td>{esc(r.get('net_q'))}</td>"
+        "</tr>" for r in rows)
+    qtable = (
+        '<table><thead><tr><th>报告期</th><th>单季扣非</th><th>同比</th>'
+        '<th>OCF(TTM)</th><th>同比</th><th>ROE(TTM)</th>'
+        '<th>单季毛利率</th><th>单季净利率</th></tr></thead>'
+        f"<tbody>{qrows}</tbody></table>"
+        f'<p class="small">截至 {esc(fb.get("as_of") or "—")}，最近 '
+        f'{len(rows)} 个报告期；金额单位亿元。「—」表示该期缺字段，不参与判定。'
+        "同比 =（本期 − 上年同季）÷ |上年同季|，亏损基数下减亏为正。</p>"
+    )
+
+    grows = []
+    for g in fb.get("groups") or []:
+        grows.append(
+            f'<tr class="group-row"><td colspan="5">{esc(g.get("label"))}'
+            f' <span class="status {esc(g.get("tone"))}">{esc(g.get("status_label"))}</span>'
+            f'　{esc(g.get("threshold") or "")} · {esc(g.get("headline") or "")}</td></tr>')
+        for c in g.get("checks") or []:
+            grows.append(
+                "<tr>"
+                f'<td style="padding-left:18px">{esc(c.get("label"))}</td>'
+                f'<td><span class="status {esc(c.get("tone"))}">{esc(c.get("status_label"))}</span></td>'
+                f'<td>{esc(c.get("value_text"))}</td>'
+                f'<td>{esc(c.get("threshold_text"))}</td>'
+                f'<td>{esc(c.get("detail"))}</td>'
+                "</tr>")
+    gtable = (
+        '<table><thead><tr><th>观察项</th><th>判定</th><th>当前值</th>'
+        f'<th>阈值</th><th>证据</th></tr></thead><tbody>{"".join(grows)}</tbody></table>'
+        '<p class="small">应收/存货增速差直接沿用第二节检查结果与阈值；'
+        "「长期」取近 5 年年报净现比中位数，「OCF ≥ 净利润」的目标线为 1.0。</p>"
+    )
+    return (head + qtable + gtable +
+            f'<p class="small"><b>小结</b>：{esc(fb.get("verdict") or "")}</p>')
+
+
+def _price_state_html(data: dict[str, Any]) -> str:
+    """3、末尾的股价状态小结：复述已算好的现金底线数值，不新增判定。
+
+    只做「现价 / 总市值」与「每股底线 / 底线价值」的客观比较，状态词由
+    安全边际的正负直接给出，不引入新阈值；机构目标价沿用第二节现成的数。
+    数据不足时给一句降级，不摆空段。
+    """
+    meta = data.get("meta") or {}
+    cv = data.get("cash_valuation") or {}
+    price = meta.get("price")
+    cap = cv.get("market_cap_yi")
+    anchors = [a for a in (cv.get("anchors") or [])
+               if isinstance(a.get("value_yi"), (int, float))
+               and isinstance(a.get("per_share"), (int, float))]
+    if not (isinstance(price, (int, float)) and isinstance(cap, (int, float))
+            and anchors):
+        return ('<p class="small"><b>股价状态小结</b>：'
+                "不适用（股价、市值或现金底线数据不足）。</p>")
+
+    ps = [a["per_share"] for a in anchors]
+    vals = [a["value_yi"] for a in anchors]
+    margins = [a["margin_pct"] for a in anchors
+               if isinstance(a.get("margin_pct"), (int, float))]
+    times = [a["cap_times"] for a in anchors
+             if isinstance(a.get("cap_times"), (int, float))]
+    years = [a["years"] for a in anchors
+             if isinstance(a.get("years"), (int, float))]
+    lo_ps, hi_ps = min(ps), max(ps)
+
+    # 安全边际 =（底线 − 市值）÷ 底线：正数才是市值低于底线
+    if margins and all(m > 0 for m in margins):
+        state = "当前市值低于底线价值，安全边际为正，股价落在现金底线之下"
+    elif margins and all(m < 0 for m in margins):
+        state = "当前市值高于底线价值，安全边际为负，股价尚未进入现金底线区间"
+    else:
+        state = "不同年限档的安全边际正负不一，需分别看上表"
+
+    if price > hi_ps:
+        relation = f"现价 {n(price)} 元高于每股底线上沿 {n(hi_ps)} 元"
+    elif price < lo_ps:
+        relation = f"现价 {n(price)} 元低于每股底线下沿 {n(lo_ps)} 元"
+    else:
+        relation = f"现价 {n(price)} 元落在每股底线 {n(lo_ps)}~{n(hi_ps)} 元区间内"
+
+    span = f"N={n(min(years), 0)}~{n(max(years), 0)} 年" if years else "各档"
+    ratio = (f"，市值为底线的 {n(min(times), 1)}~{n(max(times), 1)} 倍"
+             if times else "")
+    margin = (f"，安全边际 {pct(min(margins))}~{pct(max(margins))}"
+              if margins else "")
+    as_of = meta.get("price_date") or meta.get("price_basis") or "无口径日"
+    head = f"估值口径 {esc(as_of)} 收盘 ¥ {n(price)}，总市值 {n(cap)} 亿元"
+    cash = cv.get("cash_yi")
+    cash_txt = ""
+    if isinstance(cash, (int, float)):
+        cash_txt = f"；货币资金 {n(cash)} 亿元"
+        if isinstance(cv.get("cash_ratio_pct"), (int, float)):
+            cash_txt += f"（占市值 {pct(cv['cash_ratio_pct'])}）"
+    target = (data.get("forecast") or {}).get("target_price")
+    target_txt = ""
+    if isinstance(target, (int, float)):
+        upside = (target / price - 1) * 100 if price else None
+        target_txt = (f"机构目标价 {n(target)} 元"
+                      + (f"（较现价 {upside:+.1f}%）" if upside is not None else "")
+                      + "。")
+    return (
+        f'<p class="small"><b>股价状态小结</b>：{head}{cash_txt}。'
+        f'{span}对应底线价值 {n(min(vals))}~{n(max(vals))} 亿元、'
+        f'每股底线 {n(lo_ps)}~{n(hi_ps)} 元{ratio}{margin}；'
+        f'{relation} —— {state}。{target_txt}'
+        "现金底线是静态情景假设（N 为情景、净利润按营业收入 × 净利率近似），"
+        "与第四节 V 分的机构预测口径不同；本小结只描述状态，"
+        "不进入 Q/V 与结论，也不是买卖建议。</p>"
+    )
+
+
 def _section_valuation(data: dict[str, Any]) -> str:
     val = data.get("valuation") or {}
     metrics = val.get("metrics") or {}
@@ -782,6 +924,8 @@ def _section_valuation(data: dict[str, Any]) -> str:
         "分母是底线，所以会小于 −100%；右侧括号是「市值 ÷ 底线」，看差几倍更直观。</p>"
     )
 
+    fb_html = _fundamental_bottom_html(data.get("fundamental_bottom") or {})
+    price_state_html = _price_state_html(data)
     flags = data.get("flags") or []
     flags_html = ""
     if flags:
@@ -797,7 +941,7 @@ def _section_valuation(data: dict[str, Any]) -> str:
 <section>
   <h2>三、企业估值与机构预期</h2>
   {gaps_html}
-  <h3>PE/PB/PS 历史分位及走势图</h3>
+  <h3 style="font-size:18px;margin:26px 0 10px">1、PE/PB/PS 历史分位及走势图</h3>
   {intro_html}
   <table>
     <thead><tr><th>指标</th><th>最新收盘</th><th>历史分位</th><th>区间</th><th>样本点数</th></tr></thead>
@@ -809,7 +953,7 @@ def _section_valuation(data: dict[str, Any]) -> str:
   {valuation_charts}
   {verdict_html}
 
-  <h3>机构对企业未来盈利的预期</h3>
+  <h3 style="font-size:18px;margin:26px 0 10px">2、机构对企业未来盈利的预期</h3>
   <p class="small">{esc(coverage_note)}。预测净利与营收单位为亿元；预测不是事实。</p>
   <table>
     <thead><tr><th>年度</th><th>预测营收（亿）</th><th>预测归母（亿）</th><th>预测 EPS</th><th>净利同比</th><th>对应 PE</th></tr></thead>
@@ -821,13 +965,16 @@ def _section_valuation(data: dict[str, Any]) -> str:
   </div>
   {flags_html}
 
-  <h3>用现金扣除与底线估值方式对企业进行估值</h3>
+  <h3 style="font-size:18px;margin:26px 0 10px">3、用现金扣除与底线估值方式对企业进行估值</h3>
   <p class="small">现金底仓直接用货币资金，不扣有息负债；净利润总额取最近年报，
      按“营业收入 × 净利率”近似；年限 N 是情景假设，不是目标价。</p>
   {cv_html}
   <p class="small" style="margin-top:10px">底线价值 = 货币资金 + N × 最近年报净利润总额。
      安全边际 =（底线价值 − 总市值）÷ 底线价值；正数表示市值低于底线。</p>
   {anchor_html}
+  {price_state_html}
+
+  {fb_html}
 </section>"""
 
 
@@ -1066,6 +1213,13 @@ def render_html(data: dict[str, Any]) -> str:
     limits = ("机构覆盖不足 3 家、Q 数据覆盖低于 80%、关键风险检查缺失时，不给出可买；"
               "金融股与强周期股不适合直接套用 FCF。现金扣除块只展示，"
               "不扣有息负债，净利润总额为营业收入×净利率的近似值，不进入 V 分。")
+    # 旧 data（历史报告 / 测试夹具）没有这一块时，页脚也不能凭空描述一个
+    # 页面上不存在的章节：说明文字跟内容一起条件化。
+    if (data.get("fundamental_bottom") or {}).get("available"):
+        method += " 第三章「4、企业的基本面底」为纯展示观察，不进入 Q/V/结论。"
+        limits += (" 基本面底只用单季 _Q / TTM 口径并与上年同季比较，累计 ROE 不跨季直比；"
+                   f"季度序列不足 {config.FB_MIN_QUARTERS} 期、单季扣非缺失的期标数据不足，"
+                   "金融股口径不适用；它只是边际证据，不等于「基本面见底」。")
     disclaimer = ("本报告由规则程序生成，仅供初筛和后续研究参考，不构成投资建议。"
                   f"程序版本 {config.VERSION}。")
     html_text = template

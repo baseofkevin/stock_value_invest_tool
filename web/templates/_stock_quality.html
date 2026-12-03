@@ -195,6 +195,60 @@
     </div>
   </div>
 
+  {# ---- 企业的基本面底：与报告第三章同源，页面不二次计算 ---- #}
+  {% if qd.fundamental_bottom and qd.fundamental_bottom.available %}
+  <h3 class="h3">企业的基本面底 <span class="tag">截至 {{ qd.fundamental_bottom.as_of or '—' }}</span></h3>
+  {% if qd.fundamental_bottom.rows %}
+  <div class="scroll">
+    <table class="grid tight">
+      <thead><tr><th>报告期</th><th class="n">单季扣非</th><th class="n">同比</th><th class="n">OCF(TTM)</th><th class="n">同比</th><th class="n">ROE(TTM)</th><th class="n">单季毛利率</th><th class="n">单季净利率</th></tr></thead>
+      <tbody>
+      {% for r in qd.fundamental_bottom.rows %}
+        <tr>
+          <td>{{ r.label }}</td>
+          <td class="n">{{ r.deducted_q }}</td>
+          <td class="n">{{ r.deducted_yoy }}</td>
+          <td class="n">{{ r.ocf_ttm }}</td>
+          <td class="n">{{ r.ocf_ttm_yoy }}</td>
+          <td class="n">{{ r.roe_ttm }}</td>
+          <td class="n">{{ r.gross_q }}</td>
+          <td class="n">{{ r.net_q }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="sub" style="margin:6px 0 0">单季 _Q / TTM 口径，与上年同季比较；累计 ROE 不跨季直比。只展示，不进入 Q/V 与结论。</p>
+  <div class="scroll">
+    <table class="grid tight">
+      <thead><tr><th>观察项</th><th style="width:1%">判定</th><th class="n">当前值</th><th>阈值</th><th>证据</th></tr></thead>
+      <tbody>
+      {% for g in qd.fundamental_bottom.groups %}
+        <tr class="grouprow">
+          <td colspan="5">{{ g.label }} · {{ g.threshold }} · {{ g.headline }}
+            <span class="st-{{ g.tone }}">{{ g.status_label }}</span></td>
+        </tr>
+        {% for c in g.checks %}
+        <tr>
+          <td style="padding-left:22px;color:#475569">{{ c.label }}</td>
+          <td class="st-{{ c.tone }}" style="white-space:nowrap">{{ c.status_label }}</td>
+          <td class="n">{{ c.value_text }}</td>
+          <td style="color:var(--muted)">{{ c.threshold_text }}</td>
+          <td style="color:#475569">{{ c.detail }}</td>
+        </tr>
+        {% endfor %}
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="sub" style="margin:8px 0 0"><b>小结</b>：{{ qd.fundamental_bottom.verdict }}</p>
+  {% else %}
+  <div class="empty">不判定：{{ qd.fundamental_bottom.reason or '季度序列不足' }}，重跑一次即可生成季度证据。</div>
+  {% endif %}
+  {% else %}
+  <div class="empty">这条结果没有基本面底明细（写入时还没存），重跑一次就有。</div>
+  {% endif %}
+
   {# ---- 跟踪清单：以后每季/每年复核这几项 ---- #}
   {% if qd.tracking %}
   <h3 class="h3">跟踪清单 <span class="tag">复核这些就够</span></h3>

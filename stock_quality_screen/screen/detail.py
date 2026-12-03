@@ -12,6 +12,8 @@
 * `valuation`：PE/PB/PS 当前值 + 自身历史分位
 * `forecast`：机构目标价 + 三个预测年度
 * `tracking`：跟踪清单（指标 / 当前值 / 阈值 / 频率）
+* `fundamental_bottom`：第三节「企业的基本面底」——季度证据表 + 三条观察的
+  判定与阈值，跟报告页同一份文本；旧行没有这个键，页面降级成一句提示
 
 只放**展示用的字符串与数**，不放原始序列（那是 454 个周点的数组，页面不画它）。
 旧行没有这个键，页面降级成一句话（"这条结果没有明细，重跑一次就有了"）。
@@ -147,6 +149,50 @@ def _historical(h: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def _fundamental_bottom(fb: dict[str, Any] | None) -> dict[str, Any]:
+    """基本面底明细：只搬展示文本，不搬原始季度序列（页面不画它）。
+
+    没有 `available` 时返回空 dict——旧行没有这个键，模板据此降级成一句
+    「重跑一次就有」，跟整份 detail 缺失时的降级方式保持一致。
+    """
+    fb = fb or {}
+    if not fb.get("available"):
+        return {}
+    return {
+        "available": True,
+        "not_applicable": bool(fb.get("not_applicable")),
+        "reason": fb.get("reason") or "",
+        "as_of": fb.get("as_of") or "",
+        "rows": [{
+            "label": r.get("label") or "",
+            "deducted_q": r.get("deducted_q") or "",
+            "deducted_yoy": r.get("deducted_yoy") or "",
+            "ocf_ttm": r.get("ocf_ttm") or "",
+            "ocf_ttm_yoy": r.get("ocf_ttm_yoy") or "",
+            "roe_ttm": r.get("roe_ttm") or "",
+            "gross_q": r.get("gross_q") or "",
+            "net_q": r.get("net_q") or "",
+        } for r in (fb.get("rows") or [])],
+        "groups": [{
+            "label": g.get("label") or "",
+            "threshold": g.get("threshold") or "",
+            "status_label": g.get("status_label") or "",
+            "tone": g.get("tone") or "unknown",
+            "headline": g.get("headline") or "",
+            "checks": [{
+                "label": c.get("label") or "",
+                "status_label": c.get("status_label") or "",
+                "tone": c.get("tone") or "unknown",
+                "value_text": c.get("value_text") or "",
+                "threshold_text": c.get("threshold_text") or "",
+                "detail": c.get("detail") or "",
+            } for c in (g.get("checks") or [])],
+        } for g in (fb.get("groups") or [])],
+        "verdict": fb.get("verdict") or "",
+        "verdict_tone": fb.get("verdict_tone") or "unknown",
+    }
+
+
 def build_detail(data: dict[str, Any] | None) -> dict[str, Any]:
     """`data`（compute_scores 的输出）→ 页面用的明细 dict。"""
     if not data:
@@ -187,6 +233,7 @@ def build_detail(data: dict[str, Any] | None) -> dict[str, Any]:
         "fatal": list(risks.get("fatal") or data.get("fatal") or []),
         "valuation": _valuation(data.get("valuation")),
         "forecast": _forecast(data.get("forecast")),
+        "fundamental_bottom": _fundamental_bottom(data.get("fundamental_bottom")),
         "tracking": [{
             "metric": t.get("metric") or "",
             "current": t.get("current") or "",
