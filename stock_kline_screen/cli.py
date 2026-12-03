@@ -16,8 +16,8 @@ import sys
 from stock_data_fetch.errors import StockfetchError as HubError
 from stock_data_fetch.hub import preflight
 
-from .params import (CHG_HI, CHG_LO, K_VOL, MA60_GAP, TURN_MAX_N, TURN_MIN_N,
-                     TURN_PCT)
+from .params import (DD_LR_MAX, DD_R_MAX, DD_WINDOW, K_VOL, MA60_GAP,
+                     TURN_MAX_N, TURN_MIN_N, TURN_PCT)
 from .pipeline import CliError, run
 
 
@@ -28,9 +28,10 @@ def build_parser():
     ap.add_argument("--n", type=int, default=4,
                     help="新鲜度窗口，必须 = 扫描周期−1（每周 K=5 用 4=默认；"
                          "每3日用 2；每日用 0）")
-    ap.add_argument("--k-vol", type=float, default=K_VOL)
-    ap.add_argument("--chg-lo", type=float, default=CHG_LO)
-    ap.add_argument("--chg-hi", type=float, default=CHG_HI)
+    ap.add_argument("--k-vol", type=float, default=K_VOL,
+                    help="② 启动日放量倍数下限（默认 1.0 = 只要不缩量就算放量）")
+    # 2026-12-03 删除 --chg-lo / --chg-hi：③ 的涨幅区间判定已下线（见 README §3.6）。
+    # 参数留在 CLI 上只会让人以为「传了就有效」，实际不产生任何影响，因此一并移除。
     ap.add_argument("--turn-pct", type=float, default=TURN_PCT,
                     help="换手硬过滤保留池内最低比例：默认 0（只排序标注）；"
                          "0.4=只留 Q1–Q2")
@@ -39,10 +40,21 @@ def build_parser():
     ap.add_argument("--turn-max", type=int, default=TURN_MAX_N,
                     help="名单多于该数时自动收紧一档（默认 30）")
     ap.add_argument("--ma60-gap", type=float, default=MA60_GAP)
+    ap.add_argument("--dd-max", type=float, default=DD_R_MAX,
+                    help="⑧ 距窗口最高收盘的最大比值（0.70 = 至少跌 30%%）；"
+                         "0 = 关闭 ⑧")
+    ap.add_argument("--dd-lr", type=float, default=DD_LR_MAX,
+                    help="⑧ 距窗口最低收盘的最大比值（1.30 = 从底起来不超过 30%%）；"
+                         "0 = 不查这一半")
+    ap.add_argument("--dd-window", type=int, default=DD_WINDOW,
+                    help="⑧ 的窗口（交易日）。默认 250（一年）；深历史到位后可加大")
+    ap.add_argument("--deepen", action="store_true",
+                    help="本次顺带把 K 线回补到 KLINE_BARS(750) 根（幂等；"
+                         "全量首补约 40 分钟，日常请用 scripts/deepen_kline.py）")
     ap.add_argument("--db", help="共享库路径（默认 STOCKHUB_DB 或 "
                                  "stock_value_invest_tool/shared.db）")
     ap.add_argument("--quiet", action="store_true",
-                    help="不打名单表、剔除明细和行业分布，只报「粗筛池 → 入选」"
+                    help="不打名单表、剔除明细和行业分布，只报「候选池 → 入选」"
                          "（全流程里名单去看板看）")
     return ap
 

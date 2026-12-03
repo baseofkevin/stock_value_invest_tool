@@ -5,7 +5,7 @@
 | 步骤 | 原版（westock CLI + JSON 缓存） | 本版（共享库） |
 |---|---|---|
 | 日历 | `trade-calendar`，4 年 | `hub.cal`（12 年，深交所权威腿） |
-| 横截面 | 逐日 `screen condition`（服务端按规则筛） | `hub.scan_many`（**全市场**，本地过滤涨幅区间） |
+| 横截面 | 逐日 `screen condition`（服务端按规则筛） | `hub.scan_many`（**全市场**，不再做涨幅预筛，见 `_load_cross`） |
 | ST | 服务端 `risk_st` 标签 | `scan` 行里的 `name` 含 "ST" |
 | 次新 | 服务端四桶标签并集 | `stock.list_date`（profile 域，**惰性**：只查裁决后的幸存者） |
 | 日 K | 自管缓存 + 批量重试 + 二分 | `hub.ensure_many("kline", ...)`（配额/退避/覆盖全归 hub） |
@@ -30,9 +30,10 @@ from stock_data_fetch.errors import HoleUnreachable, InsufficientDepth
 from stock_data_fetch.need import want
 
 from . import stage_gap
-from .params import (C2_TOL, C3_RATIO, KLINE_BARS,
+from .params import (C3_RATIO, DD_GAP, DEEPEN_WINDOW, KLINE_BARS,
                      KLINE_MIN_BARS, NEW_STOCK_YEARS,
                      TURN_WINDOW)
+from .deepen import deepen
 from .rules import find_start, judge, reason_cat
 from .turnover import apply_turnover
 from .output import print_summary, turn_cell, turn_star
@@ -78,7 +79,7 @@ class CliError(Exception):
 def run(a, hub, *, into: dict | None = None) -> int:
     """执行一次选股；返回进程退出码。`hub` 由 cli.py 的 preflight 给出。
 
-    `into`：把这一次运行的内部状态（粗筛池、剔除账本、名单……）回填给调用方。
+    `into`：把这一次运行的内部状态（候选池、剔除账本、名单……）回填给调用方。
     原来是靠 `result_<S>.json` 把这些东西落盘再读回来验的，JSON 删掉之后
     测试与复盘都改成从这里拿——**不落盘也能看**，而且拿到的是同一份内存对象，
     不存在"盘上的和跑出来的不一致"。
@@ -99,7 +100,7 @@ def run(a, hub, *, into: dict | None = None) -> int:
     else:
         # 全流程（run.py all）末尾会起看板：名单在「选股」页看得更清楚，
         # 终端只留一句结论。单跑 select 时不加 --quiet，报表照旧。
-        print(f"\n粗筛池 {st['pool_n']} 只 → 入选 {len(st['final'])} 只")
+        print(f"\n候选池 {st['pool_n']} 只 → 入选 {len(st['final'])} 只")
     hub.prune_scan()                       # 收尾顺手清过期的横截面，失败不抛
     hub.prune_kline()                      # 同上：K 线只留最近 N 根，失败不抛
     if into is not None:
@@ -114,14 +115,24 @@ def _prepare(st) -> None:
     if a.n < 0:
         raise CliError(
             f"错误：--n 必须 ≥ 0（当前 {a.n}）；每周用 4、每 3 日用 2、每日用 0")
-    if a.chg_lo > a.chg_hi:
-        raise CliError(f"错误：--chg-lo {a.chg_lo} > --chg-hi {a.chg_hi}")
     if not (0 <= a.turn_pct < 1):
         raise CliError(
             "错误：--turn-pct 必须在 [0,1)（0=关闭；0.2/0.4/0.6=保留池内最低比例）")
     if a.turn_min < 0 or a.turn_max < a.turn_min:
         raise CliError(
             f"错误：--turn-min/--turn-max 不合法（{a.turn_min}/{a.turn_max}）")
+    if not (0 <= a.dd_max < 1):
+        raise CliError(f"错误：--dd-max 必须在 [0,1)（0=关闭 ⑧；0.7=至少跌 30%）")
+    if a.dd_lr and a.dd_lr < 1:
+        raise CliError(f"错误：--dd-lr 必须 ≥1（1.0 = 只能紧贴窗口最低点）或 0=关闭")
+    if a.dd_window < 60:
+        raise CliError(f"错误：--dd-window 至少 60 个交易日（当前 {a.dd_window}）")
+    if a.dd_window > KLINE_BARS:
+        # 窗口比向 hub 要的根数还深，等于「每只都 K 线不足」，会把名单清空。
+        # 这是配置错误，不该伪装成"没有股票符合条件"。
+        raise CliError(
+            f"错误：--dd-window({a.dd_window}) 大于本次取的 K 线深度 "
+            f"KLINE_BARS({KLINE_BARS})；先扩数据深度再放窗口")
 
     days = hub.cal.days
     S = a.date or hub.target
@@ -149,30 +160,64 @@ def _prepare(st) -> None:
 # ---------------------------------------------------------------- 2 横截面
 
 def _load_cross(st) -> None:
-    a, hub, need = st["a"], st["hub"], st["need"]
-    print(f"[2/6] 横截面粗筛（{len(need)} 天）...", flush=True)
-    # 全市场横截面一次一天；涨跌幅过滤在本地做（共享库不做任何规则过滤）。
+    """横截面：全市场，**不做涨幅预筛**。
+
+    2026-12-03 删掉了原来那道「5 日内任一天涨幅 ∈ [0.5%, 20.5%]」的池前筛选。
+    它看上去是第一道闸，实际是 ③ 的**超集、恒真**：
+
+    - `find_start` 的 d* 是按「从 S 往回数连续站上 MA20 的那一段的起点」定位的，
+      而 ⑦ 要求 `age = i − ci ≤ N`，所以 d* 必然落在 S 往前 N+1 个交易日之内，
+      也就是必然落在 `need` 里；
+    - ③d 当时又要求 `chg(d*) ∈ [chg_lo, chg_hi]`。
+
+    合起来：任何能过 ③ 的股票，在 `need` 里至少有一天（就是 d*）涨幅达标，因此
+    必然被那道闸保留。删前在 2026-11-27 的真实数据上对照过（池 4989 只 vs
+    全市场 5030 只）：最终名单 238 只 vs 238 只，**逐只零差异**；被它挡住的 41 只
+    （浦发银行、上海机场、美的集团……）全部在 `find_start` 就因「未站上 MA20」被剔。
+
+    （③ 本身也在同一天被删掉了，见 §3.6。那是两件独立的事：删这道预筛是因为它
+    恒真，删 ③ 是因为它误杀微涨启动。删完之后这里更不该有任何涨幅过滤。）
+
+    留着它的代价不是性能，是**口径伪装**：流程图上像个「涨幅达标的股票池」，
+    实际不筛掉任何最终会入选的票；同时它让换手分位的分母（§9.1）随市场宽度漂移
+    ——连续下跌的窗口缩到 2267 只、普涨的窗口涨到 4989 只，同一个换手值在两期里
+    能差两三个档位。删掉后分母恒为「全市场有价的股票数」，`--turn-pct` 的剔除线稳定。
+
+    代价只有一处：下跌周要取 K 线/行情的股票从 2267 只变成 5030 只，请求数约 2.2 倍
+    （普涨周几乎无差）。11-27 那次本来就是 4989 只，说明全市场跑得动，只是慢一些。
+    """
+    hub, need = st["hub"], st["need"]
+    print(f"[2/6] 横截面（{len(need)} 天，全市场，不做涨幅预筛）...", flush=True)
+    # 全市场横截面一次一天。共享库不做任何规则过滤，这里也不做：
+    # 涨幅已不参与任何判定（③ 于 2026-12-03 删除，见 README §3.6），
+    # 池子就是「窗口内有价的股票并集」。
     scans = hub.scan_many(need)
-    cross_by_day, pool_set = {}, set()
+    cross_by_day, pool_set, no_chg = {}, set(), set()
     for d in need:
-        kept = {}
+        rows = {}
         for r in scans[d]:
-            chg = r.get("pct_chg")
-            if chg is None:
+            if r.get("pct_chg") is None:
+                # 没有涨幅字段的行仍不进池：③ 的数据兜底（启动日必须查得到横截面）
+                # 会把它剔掉，提前排除省一次遍历，结果一致。
+                no_chg.add(r["symbol"])
                 continue
-            if a.chg_lo - 1e-9 <= chg <= a.chg_hi + 1e-9:
-                kept[r["symbol"]] = r
-        cross_by_day[d] = kept
-        pool_set.update(kept)
-        print(f"      {d}: {len(scans[d])} 只有价，{len(kept)} 只达标")
+            rows[r["symbol"]] = r
+        cross_by_day[d] = rows
+        pool_set.update(rows)
 
-    # 北交所 30% 涨跌幅：CHG_HI=20.5 不覆盖，达标的 bj 票会在 20.5~30% 被砍掉。
-    bj_n = sum(1 for d in need for c in cross_by_day[d] if str(c).startswith("bj"))
-    if bj_n:
+    daily = [len(cross_by_day[d]) for d in need]
+    print(f"      {need[0]} ~ {need[-1]}：每日有价 {min(daily)}~{max(daily)} 只，"
+          f"候选池（{len(need)} 日并集）{len(pool_set)} 只")
+    # 只报「窗口内**每一天**都没有涨幅字段」的那批——某一天缺（停牌/复牌首日）
+    # 但别的日子有的股票照样在池里，由 ③ 的数据兜底单独剔除，不该混进这条提示。
+    gone = sorted(no_chg - pool_set)
+    if gone:
         sys.stderr.write(
-            f"      ⚠️ 粗筛池出现 {bj_n} 个北交所代码（bj*）：当前 --chg-hi="
-            f"{a.chg_hi}% 不覆盖北交所 30% 涨跌幅，请改用 --chg-hi 30.5\n")
+            f"      ⚠️ {len(gone)} 只在窗口内每个交易日都没有涨幅字段，未进候选池："
+            f"{', '.join(gone[:5])}{'…' if len(gone) > 5 else ''}\n")
 
+    # 北交所告警已随 ③ 一起删除（2026-12-03）：那段告警存在的唯一目的，是提示
+    # 「bj 的 30% 涨停会被 chg_hi=20.5 误杀」；③ 没了，也就没有谁再管涨幅。
     st.update({"cross_by_day": cross_by_day,
                "pool": sorted(pool_set), "pool_n": len(pool_set)})
 
@@ -207,8 +252,18 @@ def _load_labels(st) -> None:
 def _load_kline(st) -> None:
     hub, pool, S = st["hub"], st["pool"], st["S"]
     cross_by_day = st["cross_by_day"]
-    print(f"[4/6] 日K线：候选并集 {len(pool)} 只 ...", flush=True)
+    print(f"[4/6] 日K线：候选池 {len(pool)} 只（全市场，逐只都要）...", flush=True)
     need_k = want.kline(hub.cal, S, bars=KLINE_BARS, min_bars=KLINE_MIN_BARS)
+
+    # ⓪ 深历史回补（2026-12-03）：上游单只单次最多回 250 根，750 根必须逐窗拼。
+    # **默认不跑**，只在 `--deepen` 时跑：全量首补是 40 分钟量级的维护动作，
+    # 放在每日选股的主路径上会让「选一天股」变成「建一次库」；而且上游限频时
+    # 每批要等冷却，整跑会被拖成几小时（2026-12-03 实测）。
+    # 日常用 `scripts/deepen_kline.py` 收盘后跑一次，跑完就幂等跳过了。
+    if getattr(st["a"], "deepen", False):
+        deepen(hub, pool, need_k, window=DEEPEN_WINDOW,
+               log=None if getattr(st["a"], "quiet", False)
+               else (lambda m: print(m, flush=True)))
 
     # ① 批量预取（2026-11-15）：一次把整批交给 westock MCP 的多码通道——
     # 与原版 kline-screen-tool 同一条通道（它的 CLI 就是 `kline,".join(码表)"`）。
@@ -303,9 +358,10 @@ def _select(st) -> None:
             rej_code[c] = ["FS", why0]
             continue
         # 次新集合先传空：list_date 要等幸存者出来才批量取（见 _check_new）。
+        # ⑧ 的参数从这里一次性传进去，judge 内部不再读全局常量。
         ok, why = judge(det, km[c], S, a.n, cross_by_day, st_by_day, {},
-                        a.k_vol, a.ma60_gap, C2_TOL, C3_RATIO,
-                        a.chg_lo, a.chg_hi)
+                        a.k_vol, a.ma60_gap, C3_RATIO,
+                        (a.dd_max, a.dd_lr, a.dd_window, DD_GAP))
         if ok:
             hit.append(det)
         else:
@@ -391,14 +447,17 @@ def _enrich_market(st) -> None:
     turn_pool_n = 0
 
     if hit:
-        # **整个粗筛池**都要流通市值，不只是入选股。换手分位是「池内分位」——
+        # **整个候选池**都要流通市值，不只是入选股。换手分位是「池内分位」——
         # 只有池里每只都算得出换手，分位才有意义。原先只给入选股取 quote、
         # 却拿 pool 建 cap_snapshot，池内非入选股的 circ_mv 恒为 None、
         # 换手恒为 (None,0)，于是分母缩成了「入选名单」：
         # 池内样本 ≈ 入选数，`--turn-pct` 在名单 <20 只时永远不触发硬过滤。
-        # 2026-11-14 与原版对照（11-13 一 期粗筛池 4302 只）才暴露出来。
+        # 2026-11-14 与原版对照（11-13 一期池 4302 只）才暴露出来。
         #
-        # 代价是请求数从「入选数/40」变成「池内股票数/40」（566 只 ≈ 15 批）；
+        # 2026-12-03 起池子 = 全市场有价股票（闸 1 已删），所以这里的分母就是
+        # 「全市场」——同一个换手值不会因为当周涨跌家数多少而换档，正是删闸 1 的收益。
+        #
+        # 代价是请求数从「入选数/40」变成「池内股票数/40」（5030 只 ≈ 126 批）；
         # quote 的批次已经由 hub 的适配器一次 40 只聚合，不是每股一个请求。
         # **必须走 ensure_bulk，不能 ensure_many**（2026-11-15 修）：
         # `ensure_many` 是"逐只 ensure"的循环，而 quote 的适配器本身支持 40 只/请求
@@ -501,7 +560,7 @@ def _enrich_market(st) -> None:
     pool = st["pool"]
     if len(pool) != len(final) + n_rej:
         raise RuntimeError(
-            f"计数不自洽：粗筛池 {len(pool)} ≠ 入选 {len(final)} + 剔除 {n_rej}")
+            f"计数不自洽：候选池 {len(pool)} ≠ 入选 {len(final)} + 剔除 {n_rej}")
     if set(st["rej_code"]) & final_codes:
         raise RuntimeError(
             f"同一只股票既入选又被剔除：{sorted(set(st['rej_code']) & final_codes)[:5]}")
@@ -643,4 +702,4 @@ def _save_results(st, final, S) -> None:
         "payload": x,
     } for x in final]
     results.save("select", rows, S, argv="stock_kline_screen",
-                 note=f"粗筛池 {st.get('pool_n')} 只 / 入选 {len(final)} 只")
+                 note=f"候选池 {st.get('pool_n')} 只 / 入选 {len(final)} 只")

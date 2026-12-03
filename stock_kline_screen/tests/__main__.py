@@ -10,7 +10,7 @@ import importlib
 import sys
 
 MODULES = ("test_rules", "test_turnover", "test_turnaround", "test_stage_gap",
-           "test_pipeline", "test_cli")
+           "test_deepen", "test_pipeline", "test_cli")
 
 
 def main() -> int:

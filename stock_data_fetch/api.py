@@ -299,8 +299,52 @@ def ensure_many(hub, domain: str, symbols: list[str], need: Need, *,
     return out
 
 
+def _segment_groups(hub, domain: str, todo: list[str], need: Need, now, out: Batch
+                    ) -> dict[tuple[str | None, str | None], list[str]]:
+    """按「每只票缺哪一段」分组，供 `ensure_bulk` 批量请求。
+
+    **为什么不能整批共用同一个 `need`**（2026-11-15 补齐）：原来直接
+    `rtr.fetch(domain, todo, need)`，于是「只缺今天一根」的票也按
+    `need.start..need.end`（300 根）请求。实测 4304 只的日增量因此要回
+    129 万行，而实际只需要 4304 行 —— 放大 300 倍，且 `router._expect` 按
+    `need.points` 计配额，一次批量就把配额桶（12000 行）打穿。
+    原版 `kline-screen-tool` 快的原因正是这条：每只只补「最后一根 + 1 天」。
+    """
+    conn = hub.conn
+    groups: dict[tuple[str | None, str | None], list[str]] = {}
+    for sym in todo:
+        cov = C.read(conn, domain, sym, need.fp)
+        segs = C.missing_segments(cov, need, hub.cal, now)
+        if not segs:
+            # **覆盖已到末端、只是根数不够** → 直接判深度不足，不打上游。
+            #
+            # 这是次新股（上市才 40 个交易日）和长期停牌股。它们缺的是"上市之前
+            # 的 K 线"，再取一遍 300 根，上游还是只给那 40 根，`n` 一点不变，
+            # 下一轮照样不命中 —— 于是**每次运行都白打一遍**（实测 24 只 × 300 根）。
+            # 更糟的是这类请求会把整批拖成一次大调用，上游偶发不回就整跑失败。
+            #
+            # 为什么不会误伤"被 GC 裁浅了、其实能补回来"的票：只有 `n < min_points`
+            # 才会走到这里，而 `prune_kline` 的默认保留深度（`KLINE_KEEP_BARS`）
+            # 必须大于任何工具的 `min_points`，裁完也仍然命中。2026-12-03 出现
+            # 「想要的历史比保留深度还深」之后，这条不等式不再自动成立——
+            # 那种场景走 `ensure_bulk(force=True)`，不经过这里。
+            if cov and cov.end and need.end and cov.end >= need.end:
+                out.failed[sym] = InsufficientDepth(
+                    f"{sym} 的 {domain} 只有 {cov.n} 根，达不到 {need.min_points} 根"
+                    f"（次新股 / 长期停牌，上游给不出更多）",
+                    domain=domain, symbol=sym, n=cov.n, need=need.min_points)
+                continue
+            # 其余情形（覆盖记录缺失 / 口径刚被换源作废）→ 整段重取，
+            # 与 `ensure()` 的兜底（`if not segs:` 那段）保持一致。
+            groups.setdefault((need.start, need.end), []).append(sym)
+            continue
+        for seg in segs:                             # 可能多段：末端延伸 + 到期缺口
+            groups.setdefault(seg, []).append(sym)
+    return groups
+
+
 def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
-                now: dt.datetime | None = None) -> Batch:
+                now: dt.datetime | None = None, force: bool = False) -> Batch:
     """组级批量预取：把**整批**一次交给源（westock MCP 的 `data_kline` 40 只/请求）。
 
     为什么需要它（2026-11-15）：`ensure` 的语义是"单只股票的覆盖/补洞/加锁"，
@@ -328,14 +372,25 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
     适用域：`kline`（westock 批量）。其它域传进来也能跑，但只有支持多码的
     源才有收益——单码源（腾讯 HTTP）会被适配器拆成 N 次单只请求，与
     `ensure_many` 等价。
+
+    **`force=True`（2026-12-03 加）**：无视 coverage 命中与缺失段计算，直接按
+    `need.start..need.end` 整段请求。**只给「深历史回补」用**
+    （`stock_kline_screen.deepen`）。理由：kline 的覆盖语义是「不看 start，
+    只看最新到哪天 + 有多少根」，于是一段**早于覆盖起点**的历史会被
+    `missing_segments()` 判成「不缺」（返回空），紧接着撞上下面那条
+    「覆盖已到末端但根数不够 → InsufficientDepth」的保护——两个判断都成立，
+    但结论都错：缺的既不是"末端不新"，也不是"上游给不出"。
+    那条保护的不等式（`KLINE_KEEP_BARS > 任何 min_points`）只有在
+    「工具想要的历史比 GC 保留深度还深」时才被打破，`force` 就是那个口子：
+    调用方自己按 250 根切窗（上游单只单次上限），这里只管取与落库。
     """
     now = now or dt.datetime.now()
     conn = hub.conn
     throttle = getattr(hub, "throttle", None) or Throttle(hub.cfg)
     rtr = _router(hub, throttle)
 
-    todo = [s for s in symbols
-            if not C.hit(C.read(conn, domain, s, need.fp), need)]
+    todo = list(symbols) if force else [s for s in symbols
+                                       if not C.hit(C.read(conn, domain, s, need.fp), need)]
     out = Batch()
     if not todo:
         return out
@@ -344,41 +399,14 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
     if callable(check):
         check(domain, todo[0], need)                 # 盘中闸：一次，整批共用
 
-    # ---- 按「每只缺哪一段」分组，而不是整批共用同一个 `need` ----
-    #
-    # 这是本函数与 `_pull`（单只路径）的语义差异所在，2026-11-15 补齐：
-    # 原来直接 `rtr.fetch(domain, todo, need)`，于是「只缺今天一根」的票也按
-    # `need.start..need.end`（300 根）请求。实测 4304 只的日增量因此要回
-    # 129 万行，而实际只需要 4304 行 —— 放大 300 倍，且 `router._expect` 按
-    # `need.points` 计配额，一次批量就把配额桶（12000 行）打穿。
-    # 原版 kline-screen-tool 快的原因正是这条：每只只补「最后一根 + 1 天」。
-    groups: dict[tuple[str | None, str | None], list[str]] = {}
-    for sym in todo:
-        cov = C.read(conn, domain, sym, need.fp)
-        segs = C.missing_segments(cov, need, hub.cal, now)
-        if not segs:
-            # **覆盖已到末端、只是根数不够** → 直接判深度不足，不打上游。
-            #
-            # 这是次新股（上市才 40 个交易日）和长期停牌股。它们缺的是"上市之前
-            # 的 K 线"，再取一遍 300 根，上游还是只给那 40 根，`n` 一点不变，
-            # 下一轮照样不命中 —— 于是**每次运行都白打一遍**（实测 24 只 × 300 根）。
-            # 更糟的是这类请求会把整批拖成一次大调用，上游偶发不回就整跑失败。
-            #
-            # 为什么不会误伤"被 GC 裁浅了、其实能补回来"的票：只有 `n < min_points`
-            # 才会走到这里，而 `prune_kline` 的默认保留深度（`KLINE_KEEP_BARS=400`）
-            # 远大于任何工具的 `min_points`（最严 250），裁完也仍然命中。
-            if cov and cov.end and need.end and cov.end >= need.end:
-                out.failed[sym] = InsufficientDepth(
-                    f"{sym} 的 {domain} 只有 {cov.n} 根，达不到 {need.min_points} 根"
-                    f"（次新股 / 长期停牌，上游给不出更多）",
-                    domain=domain, symbol=sym, n=cov.n, need=need.min_points)
-                continue
-            # 其余情形（覆盖记录缺失 / 口径刚被换源作废）→ 整段重取，
-            # 与 `ensure()` 的兜底（`if not segs:` 那段）保持一致。
-            groups.setdefault((need.start, need.end), []).append(sym)
-            continue
-        for seg in segs:                             # 可能多段：末端延伸 + 到期缺口
-            groups.setdefault(seg, []).append(sym)
+    # force：整段就是要补的那一段，不猜、不算洞（见 docstring 最后一段）。
+    if force:
+        if not need.start or not need.end:
+            raise ValueError("ensure_bulk(force=True) 需要 need.start 与 need.end")
+        groups: dict[tuple[str | None, str | None], list[str]] = {
+            (need.start, need.end): list(todo)}
+    else:
+        groups = _segment_groups(hub, domain, todo, need, now, out)
 
     # ---- 小分组并批：**服务端按「每分钟请求数」限频，不是按行数** ----
     #

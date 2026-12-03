@@ -48,7 +48,7 @@ def turnover20(code, bars, cal20, cap_yuan):
 
 
 def annotate_turnover(hits, pool_codes, km, cap_snapshot, cal20):
-    """给入选股标注 20 日换手及其在当天粗筛池内的分位，返回 {code: 换手%}。
+    """给入选股标注 20 日换手及其在当天候选池内的分位，返回 {code: 换手%}。
 
     分位 = 池内严格小于该值的比例（0 = 池内最冷，100 = 最热）。只标注、
     不剔除；数据不足（覆盖 <15 天）的记为 None 且分位为 None，绝不静默丢弃。

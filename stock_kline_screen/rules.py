@@ -11,13 +11,23 @@
    保留检查只会对着一个恒不存在的字段空转。
 3. **`cross_by_day` 的行从服务端字段（`ChangePCT`）改成库列（`pct_chg`）。**
    数值与单位（百分数）完全一致。
+
+2026-12-03 又删掉两条裁决：
+
+4. **③ 的「启动日涨幅 ∈ [0.5%, 20.5%]」**（连同 `chg_lo` / `chg_hi` 两个参数）。
+   四个基准日实测：仅靠它挡下的票全部是 0.27%~0.48% 的**微涨启动**（公用事业、
+   环保、纺织、建筑里的低估值慢牛），拿它当噪音误杀，与本模块「宽口径候选池、
+   后面再人工看行业与基本面」的定位相悖。上限 20.5% 更是从没生效过——主板 10%、
+   创业板/科创板 20.00% 都落区间内，只有北交所 30% 会被挡。③ 保留的只是
+   「启动日必须查得到横截面行」这条**数据完整性兜底**，不是筛选条件。
+5. **⑥ 「启动后未跌破 MA20」**（恒不触发，见 `judge` 末尾的说明与 README §3.6）。
 """
 
 from __future__ import annotations
 
 import re
 
-from .params import CHG_HI, CHG_LO, K_VOL, MIN_HISTORY, NEW_STOCK_YEARS
+from .params import K_VOL, MIN_HISTORY, NEW_STOCK_YEARS
 
 
 def fnum(v):
@@ -71,43 +81,95 @@ def find_start(code, name, bars, S):
             "_ci": ci, "_i": i}, ""
 
 
+def dd_gate(det, bars, r_max, lr_max, window, gap):
+    """⑧ 底部位置：**跌得够深**（r）且**离底够近**（lr）。返回 (是否通过, 原因)。
+
+    两个比值都只用**收盘价**，分子分母同性质，不吃单根上影线：
+      r  = close(S) / max(close, 近 window 日)   —— 距窗口最高点还有多少
+      lr = close(S) / min(close, 近 window 日)   —— 从窗口最低点涨了多少
+
+    `r ≤ 0.70` 保证「确实跌下来了一轮」，`lr ≤ 1.30` 保证「刚起来、不是反弹
+    了一大截」。只有 r 是不够的：2026-11-27 实测 r=0.50 时仍留下 sz002931
+    锋龙股份（距 250 日低点 3.06×，从底部反弹两倍），同时砍掉贴底的华电新能
+    (lr=1.07)、特变电工 (1.09)、久立特材 (1.10)；补上 lr 才把这两头都拨正。
+
+    除权票（raw 价格不可比）在这里**剔除**而不是放行：窗口内出现单日
+    ≤ -21% 的跌幅，说明有送转/拆分把价格序列打断了，`r`/`lr` 算出来的是
+    两个不同标尺的比值，放行等于用假数据做判断。北交所涨跌幅 30%，正常的
+    一天就能跌 21%，所以 bj 跳过这段检测。
+    """
+    if not r_max:
+        # `--dd-max 0` 是 ⑧ 的**总开关**：关掉它连 lr 一起不查，否则「关闭 ⑧」
+        # 会因为 `--dd-lr` 的默认值 1.30 仍然生效而变成「半开」——那是让人意外的行为。
+        # 只想查 lr 的话把 dd_max 设成 0.99，不要靠 dd_lr 单独开。
+        return True, ""
+    i = det["_i"]
+    seg = bars[max(0, i - window + 1): i + 1]
+    if len(seg) < window:
+        return False, (f"⑧ 近{window}日K线不足（仅{len(seg)}根，"
+                       f"无法判定底部位置）")
+    if gap and not str(det["code"]).startswith("bj"):
+        for j in range(1, len(seg)):
+            a, b = fnum(seg[j - 1].get("close")), fnum(seg[j].get("close"))
+            if a and b is not None and b / a - 1 < gap:
+                return False, (f"⑧ 疑似除权（{seg[j]['date']} 单日"
+                               f"{(b / a - 1) * 100:+.1f}%），raw 价格不可比")
+    cl = [x for x in (fnum(y.get("close")) for y in seg) if x]
+    if len(cl) < window:
+        return False, f"⑧ 近{window}日有效收盘价不足（{len(cl)}/{window}）"
+    last, hi, lo = cl[-1], max(cl), min(cl)
+    if hi <= 0 or lo <= 0:
+        return False, f"⑧ 近{window}日收盘价异常（含 0）"
+    r = last / hi
+    if r_max and r > r_max:
+        return False, (f"⑧ 距{window}日高仅跌{(1 - r) * 100:.1f}%"
+                       f"（需≥{(1 - r_max) * 100:.0f}%）")
+    lr = last / lo
+    if lr_max and lr > lr_max:
+        return False, (f"⑧ 已离{window}日低{(lr - 1) * 100:.0f}%"
+                       f"（需≤{(lr_max - 1) * 100:.0f}%）")
+    return True, ""
+
+
 def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
-          k_vol, gap, c2, c3, chg_lo=CHG_LO, chg_hi=CHG_HI):
-    """七条裁决。返回 (是否入选, 剔除原因)。"""
+          k_vol, gap, c3, dd=None):
+    """逐条裁决。返回 (是否入选, 剔除原因)。
+
+    现存五条：⑦ 新鲜度 → ② 放量 → ④ 均线结构 → ⑤ ST/次新 → ⑧ 底部位置。
+    ③ 只剩数据完整性兜底（启动日查得到横截面行），⑥ 已于 2026-12-03 删除
+    （定义性条件，恒不触发）。④ 的 MA20 三日斜率已于 2026-12-03 删除
+    （与 ⑧ 功能重叠，实测收益无差异，README §3.8）。
+    ① 毛利率改善只做标注列，从不淘汰任何票。
+
+    `dd` 是 ⑧ 的参数四元组 `(r_max, lr_max, window, gap)`；`None` = 关闭 ⑧
+    （旧调用点、单测里不传就保持原行为）。
+    """
     c = det["code"]
     d0 = det["d_star"]
     if det["age"] > N:
         return False, f"⑦ 距启动{det['age']}日 > N={N}"
     if det["vcross"] < k_vol:
         return False, f"② 启动日放量不足({det['vcross']:.2f}<{k_vol})"
+    # ③ 的涨幅判定已于 2026-12-03 删除，这里只留**数据完整性兜底**：启动日
+    # 必须在横截面里查得到该股。它不是筛选条件——查不到就等于「无法确认那天
+    # 真的在交易」；而 ⑤ 的 ST 判定读的是 st_by_day[d0]，d0 缺失时会取到空集、
+    # 把停牌股静默放行。宁可给一个明确原因，也不让数据缺口伪装成「通过」。
+    #
     # age 是「该股自己的 K 线索引差」，不是市场交易日差。若窗口内停牌，
-    # d* 的实际日期可能早于 need[0]，而 cross_by_day 只覆盖 need → 这里
-    # 会被误记为「日频条件不通过」。单独给一个原因，避免污染追溯信息。
+    # d* 的实际日期可能早于 need[0]，而 cross_by_day 只覆盖 need → 若不单列
+    # 原因，就会被误记成「未通过日频条件」，污染追溯信息。
     if d0 not in cross_by_day:
         return False, f"③ 启动日({d0})不在本次覆盖窗口（该股存在停牌）"
-    row0 = cross_by_day[d0].get(c)
-    if row0 is None:
-        return False, f"③ 启动日({d0})未通过日频条件"
-    # 横截面条件必须在本地复核。原版复核的是服务端筛过的结果（缓存参数不一致时
-    # 会静默放进不符合规则的股票）；现在横截面就是全市场，这条复核从「防御」
-    # 变成了「唯一的裁决点」——共享库不做任何规则过滤，规则全部在这里。
-    chg = fnum(row0.get("pct_chg"))
-    if chg is None:
-        return False, "③ 启动日涨幅字段缺失"
-    if not (chg_lo - 1e-9 <= chg <= chg_hi + 1e-9):
-        return False, f"③ 启动日涨幅{chg:.2f}%不在[{chg_lo},{chg_hi}]"
+    if c not in cross_by_day[d0]:
+        return False, f"③ 启动日({d0})缺横截面数据（停牌或数据缺口）"
     if det["m20s"] is None or det["m60s"] is None:
         return False, "④ 启动日无均线数据"
     if det["m20s"] < det["m60s"] * c3:
         return False, f"④ 启动日 MA20 < MA60×{c3}"
-    cl = [x["close"] for x in bars]
-    if c2 is not None:
-        # MA20(d*−3) 需要 (ci−3) ≥ 19，即 ci ≥ 22；find_start 保证 ci ≥ 20。
-        if det["_ci"] < 22:
-            return False, "④ 启动日 MA20 3日斜率数据不足"
-        m20s3 = ma(cl, 20, det["_ci"] - 3)
-        if det["m20s"] <= m20s3 * (1 - c2):
-            return False, f"④ 启动日 MA20 近3日跌逾{c2*100}%"
+    # ④c「MA20(d*) > MA20(d*−3)×0.99」已于 2026-12-03 删除。它与 ⑧ 回答的是
+    # 同一个问题（还在下跌途中吗），实测四个基准日里它挡下的票有 65%~90%
+    # 随后照样被 ⑧ 挡死；97 个基准日、1819 条样本的前瞻 20 日收益差异
+    # −0.13pp，落在噪声内。详见 README §3.8。
     if gap and det["cl_s"] / det["m60s"] >= gap:
         return False, f"④ 启动日 距MA60 ≥ {gap}"
     if c in st_by_day.get(d0, set()):
@@ -120,13 +182,14 @@ def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
         return False, "⑤ S日 ST"
     if c in new_by_day.get(S, set()):
         return False, "⑤ S日 次新（未满3年）"
-    # ⑥「启动后未跌破 MA20」是**定义性条件**（规则文档 §2.2）：d* 的定位方式
-    # 保证 [ci, i] 每天都在 MA20 上方，所以本循环恒不触发、剔除数恒为 0。
-    # 保留它只作防御性断言，不是独立风控。
-    for j in range(det["_ci"] + 1, det["_i"] + 1):
-        m = ma(cl, 20, j)
-        if not m or cl[j] <= m:
-            return False, "⑥ 启动后跌破 MA20"
+    # ⑥「启动后未跌破 MA20」已于 2026-12-03 删除。它在数学上恒不触发：
+    # `find_start` 的 d* 就是「从 S 往回数、连续站在 MA20 上方那一段的起点」，
+    # 因此 [ci, i] 每天都必然满足 close > MA20，那个循环永远走不到 return。
+    # 留着它只会让读代码的人以为这里有一道独立风控（README §3.6）。
+    if dd:
+        ok, why = dd_gate(det, bars, *dd)
+        if not ok:
+            return False, why
     return True, ""
 
 
@@ -154,11 +217,14 @@ def reason_cat(why):
 #: 直接印出来像程序漏填了变量——用户只会以为是 bug。
 _LABELS = (
     ("⑦ 距启动", "⑦ 启动日距今天数超过 N（--n，默认 4）"),
-    ("② 启动日放量不足", f"② 启动日放量不足（量能倍数 < {K_VOL:g}）"),
+    ("② 启动日放量不足", f"② 启动日放量不足（量能倍数 < {K_VOL}）"),
     ("④ 启动日 MA20 < MA60", "④ 启动日 MA20 低于 MA60 的要求倍数"),
-    ("④ 启动日 MA20 近", "④ 启动日 MA20 近 3 日跌逾阈值"),
     ("④ 启动日 距MA60", "④ 启动日已高于 MA60 允许上限"),
     ("⑤ 次新", f"⑤ 次新（上市不满 {NEW_STOCK_YEARS:g} 年）"),
+    ("⑧ 距", "⑧ 距窗口最高收盘跌幅不足（--dd-max）"),
+    ("⑧ 已离", "⑧ 已离窗口最低收盘过远（--dd-lr）"),
+    ("⑧ 疑似除权", "⑧ 疑似除权，raw 价格不可比"),
+    ("⑧ 近", "⑧ 窗口内 K 线/有效价不足（数据不可比）"),
 )
 
 

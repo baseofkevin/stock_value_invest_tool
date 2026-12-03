@@ -331,14 +331,14 @@ class TeeFilterTest(unittest.TestCase):
         self.assertIn("[ 2/38] 洪都航空", Path(self.tmp, "t.log").read_text())
 
     def test_stage_progress_also_drives_bar(self):
-        """选股的 `[2/6] 横截面粗筛…` 同样是 n/m，也要推着进度条走。"""
+        """选股的 `[2/6] 横截面（5 天，全市场…）` 同样是 n/m，也要推着进度条走。"""
         import io
         from contextlib import redirect_stdout
         tee = self._tee(progress=True)
         buf = io.StringIO()
         with redirect_stdout(buf):
             tee.start_bar("① 选股")
-            tee.line("[2/6] 横截面粗筛（5 天）...")
+            tee.line("[2/6] 横截面（5 天，全市场，不做涨幅预筛）...")
             tee.finish_bar("✅ 38 只 · 23.4s")
         tee.close()
         self.assertIn("2/6", buf.getvalue())

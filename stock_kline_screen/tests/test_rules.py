@@ -29,9 +29,9 @@ HERE = Path(__file__).resolve()
 PROJECT = HERE.parent.parent.parent          # stock_value_invest_tool/
 sys.path.insert(0, str(PROJECT))
 
-from stock_kline_screen.params import C2_TOL, C3_RATIO, MIN_HISTORY  # noqa: E402
-from stock_kline_screen.rules import (find_start, judge, reason_cat,  # noqa: E402
-                                      reason_label)
+from stock_kline_screen.params import C3_RATIO, MIN_HISTORY  # noqa: E402
+from stock_kline_screen.rules import (dd_gate, find_start, judge, ma,  # noqa: E402
+                                      reason_cat, reason_label)
 
 PASS = 0
 FAIL: list[str] = []
@@ -127,13 +127,13 @@ def test_find_start() -> None:
 
     # 上穿后小幅回踩（跌破 MA20 的那天之后才再站上）：
     # 构造 10→11（30 根）→回 10.0（1 根）→11（…）不算——那会改变 d*。
-    # 直接测 judge 的 ⑥ 分支不触发（定义性条件），见 test_judge。
+    # 注：原 ⑥「启动后未跌破 MA20」已于 2026-12-03 删除（恒真），见 test_judge。
 
 
 # ================================================================ judge
 
 def test_judge() -> None:
-    print("\njudge（七条）")
+    print("\njudge（现存四条：⑦②④⑤）")
     # N=4 是每周口径：启动日必须在最近 5 个交易日内 → n_up=5（age=4）。
     bars = launch(total=120, n_up=5)
     det, _ = find_start("sh600000", "测试股", bars, S)
@@ -141,9 +141,9 @@ def test_judge() -> None:
     cross_by_day = {S: {}, d0: {"sh600000": cross_row(1.77)}}
     st_by_day, new_by_day = {}, {}
 
-    def go(N=4, k_vol=1.5, gap=0.0, c2=C2_TOL, c3=C3_RATIO, **kw):
+    def go(N=4, k_vol=1.5, gap=0.0, c3=C3_RATIO):
         return judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
-                     k_vol, gap, c2, c3, **kw)
+                     k_vol, gap, c3)
 
     ok, why = go()
     check("基准场景入选", ok and why == "", f"{ok} {why}")
@@ -154,20 +154,19 @@ def test_judge() -> None:
     ok, why = go(k_vol=5.0)
     check("② vcross(3.0) < 5 → 剔除", not ok and "放量不足" in why, why)
 
-    # ③ 启动日不在窗口（该股停牌）
-    cross2 = {S: {}, d0: {"sh600000": cross_row(1.77)}}
-    ok, why = judge(det, bars, "2026-11-13", 4, cross2, {}, {}, 1.5, 0.0, C2_TOL, C3_RATIO)
-    # S 不在 cross2 → 不影响（judge 只对 d0 查 cross）；这条直接测 d0 缺失：
-    ok, why = judge(det, bars, S, 4, {S: {}}, {}, {}, 1.5, 0.0, C2_TOL, C3_RATIO)
+    # ③ 自 2026-12-03 起只剩「启动日必须查得到横截面行」这条数据兜底。
+    ok, why = judge(det, bars, S, 4, {S: {}}, {}, {}, 1.5, 0.0, C3_RATIO)
     check("③ 启动日不在覆盖窗口 → 剔除（停牌）", not ok and "覆盖窗口" in why, why)
 
-    cross3 = {S: {}, d0: {"sh600000": cross_row(0.2)}}     # 涨幅 0.2 < 0.5
-    ok, why = judge(det, bars, S, 4, cross3, {}, {}, 1.5, 0.0, C2_TOL, C3_RATIO)
-    check("③ 启动日涨幅 0.2 不在 [0.5,20.5] → 剔除", not ok and "涨幅" in why, why)
+    ok, why = judge(det, bars, S, 4, {S: {}, d0: {}}, {}, {}, 1.5, 0.0, C3_RATIO)
+    check("③ 启动日在窗口内但查不到该股 → 剔除（数据缺口）",
+          not ok and "缺横截面数据" in why, why)
 
-    cross4 = {S: {}, d0: {"sh600000": {"pct_chg": None}}}  # 字段缺失
-    ok, why = judge(det, bars, S, 4, cross4, {}, {}, 1.5, 0.0, C2_TOL, C3_RATIO)
-    check("③ 涨幅字段缺失 → 剔除", not ok and "字段缺失" in why, why)
+    # 涨幅不再参与判定：0.2% 的微涨启动、甚至涨幅字段缺失，都照过。
+    for chg, label in ((0.2, "0.2% 微涨"), (None, "字段缺失")):
+        crossx = {S: {}, d0: {"sh600000": {"pct_chg": chg}}}
+        ok, why = judge(det, bars, S, 4, crossx, {}, {}, 1.5, 0.0, C3_RATIO)
+        check(f"③ 启动日涨幅{label} → 照过（涨幅已不参与判定）", ok is True, why)
 
     # ④ MA20 < MA60×0.98：阴跌后上穿（上穿段线性上升，理由见 launch 的 docstring）
     closes = [12.0 - i * 0.02 for i in range(90)] + [10.5 + i * 0.01 for i in range(30)]
@@ -177,7 +176,7 @@ def test_judge() -> None:
     check("阴跌后上穿能定位", det4 is not None, why4)
     if det4:                                   # 能定位就测 ④ 的比例剔除
         cross5 = {S: {}, det4["d_star"]: {"sh600000": cross_row(1.0)}}
-        ok, why = judge(det4, bars4, S, 29, cross5, {}, {}, 1.5, 0.0, C2_TOL, 0.98)
+        ok, why = judge(det4, bars4, S, 29, cross5, {}, {}, 1.5, 0.0, 0.98)
         check("④ MA20 < MA60×0.98 → 剔除", not ok and "MA20 < MA60" in why, why)
 
     # ④ 距 MA60 太远
@@ -187,23 +186,103 @@ def test_judge() -> None:
 
     # ⑤ ST（d* 日与 S 日两处都查）
     st_by_day = {d0: {"sh600000"}}
-    ok, why = judge(det, bars, S, 4, cross_by_day, st_by_day, {}, 1.5, 0.0, C2_TOL, C3_RATIO)
+    ok, why = judge(det, bars, S, 4, cross_by_day, st_by_day, {}, 1.5, 0.0, C3_RATIO)
     check("⑤ d* 日 ST → 剔除", not ok and why == "⑤ ST", why)
     st_by_day = {S: {"sh600000"}}
-    ok, why = judge(det, bars, S, 4, cross_by_day, st_by_day, {}, 1.5, 0.0, C2_TOL, C3_RATIO)
+    ok, why = judge(det, bars, S, 4, cross_by_day, st_by_day, {}, 1.5, 0.0, C3_RATIO)
     check("⑤ S 日 ST → 剔除", not ok and why == "⑤ S日 ST", why)
 
     new_by_day = {S: {"sh600000"}}
-    ok, why = judge(det, bars, S, 4, cross_by_day, {}, new_by_day, 1.5, 0.0, C2_TOL, C3_RATIO)
+    ok, why = judge(det, bars, S, 4, cross_by_day, {}, new_by_day, 1.5, 0.0, C3_RATIO)
     check("⑤ S 日次新 → 剔除", not ok and "次新" in why, why)
 
-    # ⑥ 定义性条件恒不触发（本用例即证明：上穿后从未跌破 MA20）。
-    # 用干净的空集合显式调一次——st_by_day 在上面 ⑤ 的用例里已被改写。
-    ok6, _ = judge(det, bars, S, 4, cross_by_day, {}, {}, 1.5, 0.0, C2_TOL, C3_RATIO)
-    check("⑥ 正常场景不触发（上穿后未跌破）", ok6 is True)
+    # ⑥（启动后未跌破 MA20）已于 2026-12-03 删除：d* 的定位方式就保证 [d*, S]
+    # 每天在 MA20 上方，那条循环恒不触发。这里留一条回归断言：同样的干净场景
+    # 仍然入选，证明删掉它没有改变任何结论。
+    ok6, why6 = judge(det, bars, S, 4, cross_by_day, {}, {}, 1.5, 0.0, C3_RATIO)
+    check("⑥ 删除后基准场景仍入选", ok6 is True and why6 == "", why6)
 
 
-# ================================================================ reason_cat
+# ================================================================ ⑧ / ④c 回归
+
+def test_ma20_slope_removed() -> None:
+    """④c「MA20(d*) > MA20(d*−3)×0.99」已于 2026-12-03 删除，此处做回归。
+
+    构造一个「MA20 还在陡降、价格刚站上去」的场景（正是旧 ④c 想挡的
+    「下跌中继反弹」），断言这样的启动日在 ④ 这一层不再被拦。
+    """
+    print("\n④c 删除后的回归（MA20 三日斜率不再参与裁决）")
+    # 涨 60 根 8.0→12.0，急跌 10 根 12.0→9.5，第 71 根反弹到 11.5（刚站上 MA20，
+    # 但 20 日均线仍在陡降）。这正是旧 ④c 想挡的「下跌中继反弹」。
+    closes = [8.0 + i * (4.0 / 59) for i in range(60)]
+    closes += [12.0 - i * (2.5 / 9) for i in range(10)]
+    closes += [11.5]
+    vols = [1000.0] * (len(closes) - 1) + [30000.0]
+    bars = mkbars(closes, vols)
+    det, why = find_start("sh600000", "x", bars, S)
+    check("急跌后上穿能定位到启动日", det is not None, why)
+    if det is None:
+        return
+
+    cl = [x["close"] for x in bars]
+    m20, m20_3 = ma(cl, 20, det["_ci"]), ma(cl, 20, det["_ci"] - 3)
+    check("构造场景确实「MA20 三日跌逾 1%」（旧版必被 ④c 拦）",
+          m20 is not None and m20_3 is not None and m20 < m20_3 * 0.99,
+          f"MA20(d*)={m20:.3f} MA20(d*−3)={m20_3:.3f}")
+
+    d0 = det["d_star"]
+    cross = {S: {}, d0: {"sh600000": cross_row(1.0)}}
+    ok, why = judge(det, bars, S, 4, cross, {}, {}, 1.5, 0.0, C3_RATIO)
+    check("④c 删除后不再因 MA20 斜率出局", ok is True, why)
+
+
+def test_dd_gate() -> None:
+    print("\n⑧ 底部位置（r = 距窗口高 / lr = 距窗口低）")
+    # 260 根从 20 阴跌到 10（-50%），最后 5 根从 10 抬到 10.6
+    down = [20.0 - i * (10.0 / 259) for i in range(260)]
+    base = down + [10.05, 10.15, 10.30, 10.45, 10.60]
+    bars = mkbars(base, [100.0] * len(base))
+    det = {"code": "sh600000", "_i": len(bars) - 1}
+    ok, why = dd_gate(det, bars, 0.70, 1.30, 250, -0.21)
+    check("跌 47%、离底 6% → 通过", ok and why == "", why)
+
+    # r 不达标：从 10 一口气弹到 15（跌 25%，离底 50%）
+    hi = down + [11.0, 12.0, 13.0, 14.0, 15.0]
+    b2 = mkbars(hi, [100.0] * len(hi))
+    ok, why = dd_gate({"code": "sh600000", "_i": len(b2) - 1}, b2, 0.70, 1.30, 250, -0.21)
+    check("r 不达标 → 剔除（距高仅跌 2x%）", not ok and "距250日高仅跌" in why
+          and "需≥30%" in why, why)
+
+    # r 达标（13.5/20=0.675）但 lr 不达标（13.5/10=1.35）
+    mid = down + [10.5, 11.0, 12.0, 13.0, 13.5]
+    b3 = mkbars(mid, [100.0] * len(mid))
+    ok, why = dd_gate({"code": "sh600000", "_i": len(b3) - 1}, b3, 0.70, 1.30, 250, -0.21)
+    check("lr 不达标 → 剔除（已离底 35%）", not ok and "已离250日低35" in why, why)
+
+    ok, why = dd_gate({"code": "sh600000", "_i": len(b3) - 1}, b3, 0.70, 0, 250, -0.21)
+    check("--dd-lr 0 → 只查 r，同一只放行", ok is True, why)
+
+    # 窗口不足
+    short = mkbars(base[-200:], [100.0] * 200)
+    ok, why = dd_gate({"code": "sh600000", "_i": 199}, short, 0.70, 1.30, 250, -0.21)
+    check("K 线不足窗口 → 剔除（不猜）", not ok and "K线不足" in why, why)
+
+    # 疑似除权：窗口内单日 -30%
+    ex = list(down)
+    ex[200] = ex[199] * 0.70
+    for j in range(201, 260):                 # 除权后价格在新标尺上继续走
+        ex[j] = ex[j - 1] * 1.001
+    bex = mkbars(ex + [ex[-1] * 1.01] * 5, [100.0] * len(ex))
+    ok, why = dd_gate({"code": "sh600000", "_i": len(bex) - 1}, bex, 0.70, 1.30, 250, -0.21)
+    check("窗口内单日 -30% → 判除权、剔除", not ok and "疑似除权" in why, why)
+
+    ok, why = dd_gate({"code": "bj430047", "_i": len(bex) - 1}, bex, 0.70, 1.30, 250, -0.21)
+    check("北交所 → 跳过除权检测（30% 跌停是正常行情）",
+          "疑似除权" not in why, why)
+
+    ok, why = dd_gate({"code": "sh600000", "_i": len(bex) - 1}, bex, 0, 0, 250, -0.21)
+    check("--dd-max 0 → ⑧ 整体关闭", ok is True and why == "", why)
+
 
 def test_reason_cat() -> None:
     print("\nreason_cat")
@@ -213,8 +292,8 @@ def test_reason_cat() -> None:
           reason_cat("未站上 MA20") == "未站上 MA20")
     check("量能比归一", reason_cat("② 启动日放量不足(1.20<1.75)")
           == "② 启动日放量不足(#<#)")
-    check("百分比归一", reason_cat("③ 启动日涨幅0.20%不在[0.5,20.5]")
-          == "③ 启动日涨幅#%不在[#,#]")
+    check("百分比归一", reason_cat("⑧ 距250日高仅跌22.8%（需≥30%）")
+          == "⑧ 距#日高仅跌#%（需≥#%）")
 
 
 def test_reason_label() -> None:
@@ -222,7 +301,7 @@ def test_reason_label() -> None:
     print("\nreason_label")
     cases = ["⑦ 距启动4日 > N=4", "② 启动日放量不足(1.20<1.75)",
              "④ 启动日 MA20 < MA60×0.97",
-             "④ 启动日 MA20 近3日跌逾2.0%",
+             "⑧ 已离250日低35%（需≤30%）",
              "⑤ 次新（2024-05-06 上市，未满3年）",
              "④ 启动日 距MA60 ≥ 0.1"]
     for raw in cases:
@@ -236,6 +315,8 @@ def test_reason_label() -> None:
 def main() -> int:
     test_find_start()
     test_judge()
+    test_ma20_slope_removed()
+    test_dd_gate()
     test_reason_cat()
     test_reason_label()
     print("\n" + "=" * 60)

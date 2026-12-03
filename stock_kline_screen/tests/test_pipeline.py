@@ -6,11 +6,11 @@
     python3 -m stock_kline_screen.tests.test_pipeline
 
 `test_rules` / `test_turnover` / `test_turnaround` 各自测一层；这个文件测的是
-**它们串起来之后**的那条链：粗筛 → 排除集 → K 线 → 裁决 → 次新复检 → 换手 → 标注 → 写盘。
+**它们串起来之后**的那条链：横截面 → 排除集 → K 线 → 裁决 → 次新复检 → 换手 → 标注 → 写盘。
 
 三类断言，每类都对应一次真实故障：
 
-1. **计数自洽**：`粗筛池 == 入选 + 剔除`，且每只股票有且只有一个去向。这条不成立时，
+1. **计数自洽**：`候选池 == 入选 + 剔除`，且每只股票有且只有一个去向。这条不成立时，
    名单会悄悄少几只而报告看起来完全正常（原版遇到过一次）。
 2. **历史不足 ≠ 取数失败**：次新股只有 36 根 K 线时，`ensure_many` 抛
    `InsufficientDepth`。若把它当致命错误，整跑中止——2026-11-14 真跑就是被
@@ -215,9 +215,12 @@ def make_market(tmp: Path, *, drop: str | None = None, deep: str | None = None):
 
 
 def args(n: int = 4) -> argparse.Namespace:
+    # dd_max=0 → ⑧ 关闭。夹具只有 80 来根 K 线，开着 ⑧ 会把所有用例卡在
+    # 「K线不足」，而这里要验的是别的闸门。⑧ 另有用例（test_dd_gate_*）。
     return argparse.Namespace(
-        date=None, n=n, k_vol=1.5, chg_lo=0.5, chg_hi=20.5, turn_pct=0.0,
-        turn_min=5, turn_max=30, ma60_gap=0.0, db=None)
+        date=None, n=n, k_vol=1.5, turn_pct=0.0,
+        turn_min=5, turn_max=30, ma60_gap=0.0, db=None,
+        dd_max=0.0, dd_lr=1.30, dd_window=250)
 
 
 def run_quiet(hub, a, st=None):
@@ -250,10 +253,10 @@ def test_happy_path() -> None:
           str(sorted(p.name for p in outdir.iterdir())) if outdir.exists() else "不存在")
 
     final = st["final"]
-    check("粗筛池 = 入选 + 剔除（计数自洽）",
+    check("候选池 = 入选 + 剔除（计数自洽）",
           st["pool_n"] == len(final) + sum(st["rej_raw"].values()),
           f'{st["pool_n"]} vs {len(final)}+{sum(st["rej_raw"].values())}')
-    check("每只股票都有去向（剔除代码 ∪ 名单 = 粗筛池）",
+    check("每只股票都有去向（剔除代码 ∪ 名单 = 候选池）",
           set(st["rej_code"]) | {x["code"] for x in final} == set(st["pool"]),
           f'{len(set(st["rej_code"]) | {x["code"] for x in final})} vs {len(st["pool"])}')
     check("落库行数 = 名单只数", st.get("n_csv") == len(final), str(len(final)))
@@ -278,6 +281,36 @@ def test_st_excluded() -> None:
     check("剔除代码里 ST 票的去向是 judge 阶段",
           st["rej_code"].get(codes["st"], ["", ""])[0] in ("JD", "FS"),
           str(st["rej_code"].get(codes["st"])))
+
+
+def test_pct_no_longer_gates() -> None:
+    section("涨幅已不参与判定（2026-12-03）：0.2% 的微涨启动也能入选")
+    hub, S, codes = make_market(mkdtemp())
+    flat = "sh600005"
+    cal = hub.cal.days
+    # 结构上是合格的「真上穿」（bars_for 造的），只把 5 天涨幅都设成 0.2%。
+    # 历史上它会被两道东西拦下：先是 `_load_cross` 的池前涨幅过滤（2026-12-03
+    # 已删），再是 ③ 的 [0.5%, 20.5%] 区间（同一天删）。两处都删掉之后，
+    # 它必须一路走到名单里——这正是「不误杀微涨启动」的验收点。
+    hub._kline[flat] = bars_for(cal)
+    # 既然它现在真能入选，就得给它上市日和流通市值——否则会卡在闸 3 的次新判定
+    # 或 [6/6] 的换手计算上（那两道断言是真的会中止整跑的）。
+    hub._profiles[flat] = {"symbol": flat, "list_date": "2010-01-01",
+                           "industry": "公用事业", "is_financial": 0}
+    hub._quotes[flat] = {"symbol": flat, "trade_date": S, "circ_mv": 1e10,
+                         "total_mv": 2e10, "price": 10.5}
+    for d in cal[-5:]:
+        hub._scan[d].append({"date": d, "symbol": flat, "name": "横盘票",
+                             "close": 10.0, "pct_chg": 0.2})
+    st = {}
+    rc, out = run_quiet(hub, args(), st)
+    check("跑通", rc == 0, str(rc))
+    check("进了候选池", flat in st["pool"], str(st["pool"]))
+    check("涨 0.2% 也进了名单，不再被涨幅拦下",
+          flat in {d["code"] for d in st["final"]},
+          str(st["rej_code"].get(flat)))
+    check("计数仍自洽", st["pool_n"] == len(st["final"]) + sum(st["rej_raw"].values()),
+          str(st["pool_n"]))
 
 
 def test_depth_not_fatal() -> None:
@@ -316,19 +349,20 @@ def test_window_too_short() -> None:
     except P.CliError as e:
         check("窗口长于可用历史 → CliError", "交易日不足" in str(e), str(e))
 
+    # --chg-lo / --chg-hi 已于 2026-12-03 下线，参数校验换成 --turn-pct 的边界。
     bad = args()
-    bad.chg_lo, bad.chg_hi = 9.0, 1.0
+    bad.turn_pct = 1.5
     try:
         run_quiet(hub, bad)
-        check("涨幅区间反了 → 报错", False)
+        check("--turn-pct ≥ 1 → 报错", False)
     except P.CliError as e:
-        check("涨幅区间反了 → CliError", "chg-lo" in str(e), str(e))
+        check("--turn-pct ≥ 1 → CliError", "turn-pct" in str(e), str(e))
 
 
 # ---------------------------------------------------------------- 换手分位口径
 
 def make_wide_market(tmp: Path, pool_n: int, *, good_hot: bool = False):
-    """`pool_n` 只票全部通过涨幅粗筛，其中只有 1~2 只是「好票」结构（能入选）。
+    """`pool_n` 只票全在有价横截面里（2026-12-03 起没有涨幅预筛），其中只有 1~2 只是「好票」结构（能入选）。
 
     其余的票最后一根收盘 9.0 < MA20，`find_start` 判「未站上 MA20」被剔。
     它们的 K 线 + 流通市值都在，只是入选不了 —— 这正是换手分位该有的分母成员。
@@ -393,14 +427,14 @@ def make_wide_market(tmp: Path, pool_n: int, *, good_hot: bool = False):
 
 
 def test_turnover_denominator_is_pool() -> None:
-    section("换手分位：分母是整个粗筛池，不是入选名单")
+    section("换手分位：分母是整个候选池，不是入选名单")
     hub, S, good = make_wide_market(mkdtemp(), pool_n=25)
     st = {}
     rc, out = run_quiet(hub, args(), st)
     check("跑通", rc == 0, str(rc))
 
     n = st["turn_meta"]["池内样本"]
-    check("池内样本 = 25（粗筛池全体），不是入选数 1", n == 25,
+    check("池内样本 = 25（候选池全体），不是入选数 1", n == 25,
           f"池内样本={n}，入选={len(st['final'])}")
     qcalls = [c for c in hub.calls if c[0] == "quote"]
     check("quote 是对整个池取的，不只是入选股",
@@ -444,6 +478,7 @@ def test_hard_filter_can_fire() -> None:
 def main() -> int:
     test_happy_path()
     test_st_excluded()
+    test_pct_no_longer_gates()
     test_depth_not_fatal()
     test_hard_fail_aborts()
     test_window_too_short()
