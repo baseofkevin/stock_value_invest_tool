@@ -44,7 +44,7 @@ def build_parser():
                     help="⑧ 距窗口最高收盘的最大比值（0.55 = 至少跌 45%%）；"
                          "0 = 关闭 ⑧")
     ap.add_argument("--dd-lr", type=float, default=DD_LR_MAX,
-                    help="⑧ 距窗口最低收盘的最大比值（1.80 = 从底起来不超过 80%%）；"
+                    help="⑧ 距窗口最低收盘的最大比值（1.50 = 从底起来不超过 50%%）；"
                          "0 = 不查这一半")
     ap.add_argument("--dd-window", type=int, default=DD_WINDOW,
                     help="⑧ 的窗口（交易日）。默认 750（约 3 年）= KLINE_BARS；"

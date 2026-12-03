@@ -26,11 +26,11 @@ profile / 行情，还要写 `results.db`。而调阈值时真正要做的是—
 
 跑法：
 
-    # 默认三档 × 两种窗口
+    # 默认六档（含现行默认 0.55/1.50/750）
     python3 -m stock_kline_screen.scripts.replay_select --date 2026-12-02
     # 自定义阈值组合
     python3 -m stock_kline_screen.scripts.replay_select --date 2026-12-02 \\
-        --configs "0.55/1.80/750,0.60/1.80/750"
+        --configs "0.55/1.50/750,0.55/1.80/750,0.50/1.50/750"
     # 导出名单
     python3 -m stock_kline_screen.scripts.replay_select --date 2026-12-02 --json out.json
 """
@@ -52,7 +52,7 @@ from ..params import C3_RATIO, DD_GAP, KLINE_BARS, MA60_GAP, MIN_HISTORY, NEW_ST
 from ..rules import find_start, judge
 
 DEFAULT_CONFIGS = "0.70/1.30/250,0.55/1.80/250,0.60/1.80/250," \
-                  "0.70/1.30/750,0.55/1.80/750,0.60/1.80/750"
+                  "0.55/1.50/750,0.55/1.80/750,0.60/1.80/750"
 
 
 def parse_configs(text: str) -> list[tuple[float, float, int]]:

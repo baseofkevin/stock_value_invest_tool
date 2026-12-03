@@ -471,7 +471,7 @@ class TestExtremePage(WebCase):
                            "2026-11-17": 121.0})
         html = self.client(with_data=False).get("/extreme?q=600519").get_data(as_text=True)
         self.assertIn('id="price-history-chart"', html)
-        self.assertIn("累计涨跌幅", html)
+        self.assertIn("区间涨跌幅", html)          # 区间卡片（表格列是「累计涨跌」，见下）
         self.assertIn("+21.00%", html)
         self.assertIn("累计涨跌", html)              # 表格新增列
         pts = self._chart_points(html)
