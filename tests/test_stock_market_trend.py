@@ -278,5 +278,61 @@ class AsOfTest(unittest.TestCase):
         self.assertIsNone(out["data_asof"])
 
 
+class SourceTest(unittest.TestCase):
+    """上游 HTTP 层：UA 与重试策略（2026-12-04 修的两处，都是"静默降级"的根因）。"""
+
+    def test_ua_looks_like_a_browser(self):
+        """乐咕只认**完整浏览器 UA**。
+
+        实测（2026-12-04）：同一个 URL、同一个 token，
+        `Mozilla/5.0 (stock_data_fetch.market)` → 403；真 Chrome UA → 200（409,921 字节）。
+        所以"破净率抓取失败（HTTP 403）"从来不是令牌过期。
+        """
+        from stock_data_fetch import market
+
+        self.assertIn("Windows NT", market.UA)
+        self.assertIn("AppleWebKit", market.UA)
+        self.assertIn("Chrome/", market.UA)
+        self.assertNotIn("stock_data_fetch", market.UA)
+
+    def test_get_json_retries_network_errors_with_backoff(self):
+        """断连要重试，且**两次之间必须等**（零等待的重试等于没重试）。"""
+        from unittest import mock
+
+        from stock_data_fetch import market
+
+        seen = {"n": 0}
+
+        def boom(url, **kw):
+            seen["n"] += 1
+            raise market.SourceError("上游连接中断：Remote end closed connection")
+
+        sleeps: list[float] = []
+        with mock.patch.object(market, "_get_text", boom), \
+                mock.patch.object(market.time, "sleep", sleeps.append):
+            with self.assertRaises(market.SourceError):
+                market._get_json("https://example.invalid/kline")
+
+        self.assertEqual(seen["n"], market.RETRY)
+        self.assertEqual(sleeps, list(market.RETRY_WAIT[:market.RETRY - 1]))
+
+    def test_get_json_does_not_retry_4xx(self):
+        """4xx 是「问错了」，重试只会白等；403 属于 UA/权限问题，换 UA 才有用。"""
+        from unittest import mock
+
+        from stock_data_fetch import market
+
+        seen = {"n": 0}
+
+        def forbidden(url, **kw):
+            seen["n"] += 1
+            raise market.SourceError("上游 HTTP 403", status=403)
+
+        with mock.patch.object(market, "_get_text", forbidden):
+            with self.assertRaises(market.SourceError):
+                market._get_json("https://example.invalid/below")
+        self.assertEqual(seen["n"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

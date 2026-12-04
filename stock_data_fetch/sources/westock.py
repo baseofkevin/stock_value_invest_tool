@@ -47,6 +47,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from .. import stmt
 from ..errors import EmptyResult, SourceUnavailable
 from ..need import Need
 from .base import BatchError, Got
@@ -448,6 +449,12 @@ def _kline(codes: list[str], need: Need) -> Got:
 # ---------------------------------------------------------------- finance
 
 def _finance(codes: list[str], need: Need) -> Got:
+    """三表按 `EndDate` 合并成"一期一行"，**缺表的票算失败**（不算取到）。
+
+    缺表判据与理由见 `stock_data_fetch/stmt.py`；这里只负责把它翻译成
+    `Got.errors`，让上层那套已经存在的重试机制（router 三轮回补 /
+    `_fetch_split` 拆半）接管。
+    """
     periods = int(need.extra.get("periods") or need.points or 43)
     got = Got()
     for i in range(0, len(codes), BATCH):
@@ -468,10 +475,25 @@ def _finance(codes: list[str], need: Need) -> Got:
                 got.empty_reason = got.empty_reason or "no_data"
                 continue
             rows = _merge_statements(sym, stmts)
-            if rows:
-                got.rows[sym] = rows
-            else:
+            if not rows:
                 got.empty_reason = got.empty_reason or "no_data"
+                continue
+            gap = stmt.missing(rows)
+            if gap:
+                # **缺表不等于取到**（2026-12-04 修，事故复盘见 `stock_data_fetch/stmt.py`）：
+                # 降级响应只回一张表，合并出来照样有行，旧代码于是当成功落库、
+                # coverage 记成完整覆盖，之后永远命中缓存，`pull()` 只能报
+                # 「利润表为空，稍后重试」——而重试永远拿到同一份残缺缓存。
+                #
+                # 报成**组级失败**（而不是"没数据"）是关键：这样它才会走
+                # `router._fetch_with_retry` 的「冷却 → 只重取这几只」三轮回补
+                # （与选股处理限频同一条路）；批量路径则会被 `_fetch_split` 拆半再取
+                # ——40 只一批被降级时，拆成 20/10 只往往一次就全回（实测）。
+                # **不写进 `got.rows`**：写进去就等于告诉上层"这只成功了"。
+                got.errors.append(BatchError([sym], code="INCOMPLETE_STMT",
+                                             message=stmt.describe(gap)))
+                continue
+            got.rows[sym] = rows
     return got
 
 

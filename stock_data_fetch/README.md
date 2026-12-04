@@ -11,7 +11,7 @@
 >
 > - 版本：2026-11-23（补 `scan` / `annotation` 两个域；`kline` 主源改 `westock`；保留深度 300 → 400）
 > - 代码：本目录（`stock_data_fetch/`）
-> - 状态：schema **v6 / 13 张表**；第 1–7 步全部完成。**911 项离线测试全绿**，13 个文件全部由
+> - 状态：schema **v6 / 13 张表**；第 1–7 步全部完成。**990 项离线测试全绿**，14 个文件全部由
 >   `python3 -m stock_data_fetch.tests` 一次跑完；另有 **10 项**联网用例要 `STOCKHUB_LIVE=1` 才跑
 >   （`test_fetch` 6 条 + `test_westock` 4 条）
 
@@ -124,6 +124,13 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 而不是共同第 3、4 层。`ARCHITECTURE.md` 原则三管的是"联网入口唯一"，不是
 "必须套满整套机制"。
 
+既然是共用传输层，它有两条全仓通用的约定（2026-12-04 改）：
+
+| 约定 | 为什么 |
+|---|---|
+| `UA` 必须像真浏览器 | 旧的 `Mozilla/5.0 (stock_data_fetch.market)` 被乐咕判成机器人直接 403；换 Chrome UA 后**同一个 URL、同一个 token** 立刻 200。**看到 403 先别怀疑 token** |
+| `RETRY=3` + `RETRY_WAIT=(0.8s, 2.0s)` | 原来是 2 次**零等待**：撞在同一个限流窗口里等于没重试。4xx 仍然不重试——那是"问错了"，重试一百次也是同一个 4xx |
+
 ---
 
 ## 3. 数据模型
@@ -166,7 +173,7 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 | 表 | 域 | 粒度 | 每只行数 | 可再生 | 清理 |
 |---|---|---|---|---|---|
 | `stock` | profile | 一股一行 | 1 | R | 跟股票走 |
-| `kline` | kline | 一股一日 | 400 | **R** | 滚动 400 根 |
+| `kline` | kline | 一股一日 | 800 | **R** | 滚动 800 根 |
 | `finance` | finance | 一股一期 | 43 | **W** | **不删** |
 | `finance_revision` | finance | 一股一期一字段 | 0～几条 | W | 不删 |
 | `dividend` | dividend | 一股一除权日 | 10–30 | **W** | **不删** |
@@ -185,9 +192,44 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 `annotation` 由人写、不是取回来的，所以清理策略是"不删"：一条 2024 年核实的标注
 过了事实有效期也只标 `stale`，不抹掉（§3.3）。
 
+#### 另一份库：`results.db`（8 张表，本层只管它的台账命令）
+
+本层的 `shared.db` 只放**上游原件**；四个工具算出来的结论在**另一个文件**里
+（`STOCK_RESULTS_DB`，默认仓库根 `results.db`）。分开的理由见 `ARCHITECTURE.md`
+原则二：`shared.db` 有不变量（只追加 raw、覆盖与数据同事务），`maintain --apply`
+会 VACUUM 并清 coverage，结论若也在里面，一次清理就可能把上周的名单一起带走。
+
+| 表 | 谁写 | 装什么 |
+|---|---|---|
+| `select_result` / `cycle_result` / `quality_result` / `top_result` | 四个工具 | 每批每只一行；`payload` 是完整 JSON（质量/顶部还压着整份报告的 HTML） |
+| `run` | 四个工具 | 运行台账：`tool` / `target_date` / `kind`（`batch` / `single`）/ 起止时间 / 只数与失败数 |
+| `market_regime` | `stock_market_trend` | A股大势周记，一周一行 |
+| `price_stat` | `stock_extreme_point` | 全市场每日摘要（涨跌家数、涨跌停、PE/PB/PS 中位数） |
+| `excluded` | **看板**（唯一一处） | 人在页面上点的「排除」勾；一次 UPSERT、写完就关，不碰工具写的任何表 |
+
+四个 `*_result` 都挂 `run_id` 外键（`on delete cascade`）：删一次运行，结果跟着走。
+跨工具联合查询就是普通 JOIN——这是"一张库而不是四个库"的理由：
+
+```sql
+select t.symbol, t.name, s.pool_turnover_rank, q.conclusion, t.momentum_state
+from (select * from top_result   where run_id=(select max(id) from run where tool='top'))      t
+left join (select * from select_result  where run_id=(select max(id) from run where tool='select')) s on s.symbol=t.symbol
+left join (select * from quality_result where run_id=(select max(id) from run where tool='quality')) q on q.symbol=t.symbol;
+```
+
+台账命令（`results` 是本层的一个只读小工具，给"这周到底跑没跑、跑了几只"用）：
+
+```bash
+python3 -m stock_data_fetch.results                    # 各工具最近一次运行
+python3 -m stock_data_fetch.results --tool top         # 只看顶部判断
+python3 -m stock_data_fetch.results --tool quality --symbol sh600019   # 一只票的历史
+python3 -m stock_data_fetch.results --prune            # 每工具只留最近一次运行
+python3 -m stock_data_fetch.results --dedupe           # 同一批只留最后一次（默认只预览）
+```
+
 ### 3.3 逐表要点
 
-**`kline`** —— 存 raw（不复权），**保留 400 根**（`KLINE_KEEP_BARS`），滚动删除。
+**`kline`** —— 存 raw（不复权），**保留 800 根**（`KLINE_KEEP_BARS`），滚动删除。
 `volume` 入库即换成股：`quote.float_shares` 也是股，换手率一句除法就出来，
 不用在每个消费点记换算。**一处换算好过十处**。
 
@@ -197,10 +239,11 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 这是唯一不依赖"板块 → 单位"硬编码的判据，上游哪天统一单位这里自动跟上；
 拿不到 `amount` 时退回 ×100（历史行为，见 `sources/westock._to_shares`）。
 
-**为什么留 400 而不是 300**：最大消费者 `want.kline(bars=300)`（judge_top 要 250、
-kline_screen 要 71）。留 400 意味着某只票中间停牌 100 天，最近 300 根仍然完整，
-不会出现"要 300 根、库里被裁到 299 根 → 每次去补历史 → 永远补不齐"的抖动。
-每多留 100 根约 +35 MB，所以别把默认值再往上调（理由写在 `config.KLINE_KEEP_BARS`）。
+**为什么是 800**（2026-12-03 由 400 提到 800）：最大的消费者不再是 300 根，而是选股 ⑧
+的「750 日底部位置」（`stock_kline_screen.params.KLINE_BARS = 750`，约 3 年）。留 800
+意味着某只票中间停牌几十天，最近 750 根仍然完整，不会出现"要 750 根、库里被裁到 749 根
+→ 每次去补历史 → 永远补不齐"的抖动。每多留 100 根约 +35 MB，别再往上调
+（理由与体积账写在 `config.KLINE_KEEP_BARS`）。
 
 **`scan`** —— 一交易日一份全市场横截面（约 5,100 行）。**它不是"一股一档"**：
 一行就是"某只股票在某一天"，主键 `(date, symbol)`，查询几乎总是"按日期取整片"，
@@ -317,13 +360,13 @@ fp 一旦表达不出"这是哪一份"，`hit()` 就会拿 A 的覆盖去放行 
 
 | 表 | 策略 | 谁触发 |
 |---|---|---|
-| `kline` | 保留最近 **400 个交易日**（`KLINE_KEEP_BARS`），**按全市场统一日期切** | `hub.prune_kline()` / `maintain --apply` |
+| `kline` | 保留最近 **800 个交易日**（`KLINE_KEEP_BARS`），**按全市场统一日期切** | `hub.prune_kline()` / `maintain --apply` |
 | `scan` | 保留最近 **120** 天（`SCAN_RETENTION_DAYS`，与 `meta['scan_retention_days']` 一致） | `hub.prune_scan()` / `maintain --apply` |
 | `finance` / `dividend` / `valuation` / `annotation` | **不删** | — |
 | `quote` / `snapshot` / `stock` | 覆盖，不增长 | — |
 
-**`kline` 那一行不是"每股各留 400 根"**：实现是「取日历里截至基准日的第 400 个交易日当
-`cutoff`，一条 `DELETE FROM kline WHERE date < cutoff`」。所以长期停牌的票自己那 400 根
+**`kline` 那一行不是"每股各留 800 根"**：实现是「取日历里截至基准日的第 800 个交易日当
+`cutoff`，一条 `DELETE FROM kline WHERE date < cutoff`」。所以长期停牌的票自己那 800 根
 永远凑不满、根数会更少——这是**刻意的**：逐票算"第 N 根"要 5000 次查询，`DELETE` 会退化成
 逐行删，而且同一只票停牌会让"第 N 根"的日期来回跳。
 删完会在**同一事务**里按实际重算 `coverage.start_date` / `n` 并清空 `hole_detail`
@@ -914,8 +957,48 @@ sources.available(domain, need) 的顺序（router.order 直接用它）：
 20 只样票里占 3 只。它走 `empty_reason`（`no_data` / `code_moved` / `param_error`），
 由 `coverage.settle()` 决定记洞还是认账。
 
-> 六个源里有四个在参数写错时返回空表而不报错。所以**空表的原因只能由适配器判断**——
+> 五个源里有四个在参数写错时返回空表而不报错。所以**空表的原因只能由适配器判断**——
 > 上层无法区分"停牌"和"我传错了参数"，而这两者一个该记永久洞、一个该报错。
+
+#### 缺表：`finance` 的"成功"必须是三表齐（2026-12-04）
+
+上游 `data_finance` 在限频/降级时**不返回空表，而是只回其中一张**。旧判据是
+"`_merge_statements()` 合并出一行就算取到"，于是这种残缺响应落库、`coverage` 记成
+`partial=0` 完整覆盖，**从此每次运行都命中缓存**：`sz301368` 26 期只有
+`{"balance": …}`，四个工具拿着缺表的 `raw_json` 算结论，而报错写的是
+「利润表为空（通常为限频，稍后重试）」——缓存里就缺，重试一万次也一样。
+
+判据在 `stmt.py`（**只判 `finance`**：`kline` / `valuation` 没有"表"的概念）：
+
+```python
+stmt.missing(rows)     # 每期 raw_json 缺哪几张表（("income","cashflow") 之类）
+stmt.describe(gap)     # → "缺 利润表、现金流量表"
+```
+
+实测健康的 43 期响应**每期三表齐**，缺表只出现在降级响应里，所以不做"最近 N 期齐
+就算数"的宽松判定——残缺的那期可能正是 cycle 要算同比用的那期。校验落在两层：
+
+| 层 | 行为 |
+|---|---|
+| 适配器 `westock._finance` | 缺表就**不写 `got.rows`**，改记 `BatchError(code="INCOMPLETE_STMT")` → 自动吃到 router 的 3 轮冷却重取 / 批量 40→20→10 拆分 |
+| 入库口 `api._pull` / `ensure_bulk` | 写库**之前**再校一次，缺表 → `mark_partial(why=…, span=…)` + 抛 `PartialData`，**一行都不入库** |
+
+"拦在写之前"是必须的：`_write_finance` 的 `raw_json` 是整块覆盖，一份只有资产负债
+表的 `raw_json` 会把库里原有的完整三表**覆盖掉**，而且不报错。
+
+留痕就是 `hole_detail` 里那条 `{"reason":"missing_stmt:缺 现金流量表","cls":"retry"}`，
+`miss_reasons()` 会照实说「上次取数不完整（缺 现金流量表）」，`doctor` 也看得见；
+数据补齐后 `merge()` 整块重写 `partial=0 + detail=[]`，洞自动消失。
+
+**库里历史遗留的残缺数据要桥接一次**（新校验只管新写入，老数据 `partial=0` 会一直命中缓存）：
+
+```bash
+python3 scripts/mark_stmt_gaps.py            # 只打印：哪些票缺表、缺哪张、多少期
+python3 scripts/mark_stmt_gaps.py --apply    # 只改 coverage（partial=1 + 记洞），不联网
+```
+
+之后下次运行命中不了缓存会自己去重取（cycle 要 44 期、top 要 60 期，一次就补齐）。
+2026-12-04 对全库跑过一次：544 只里 49 只缺表，改写后下次运行自愈。
 
 ---
 
@@ -1111,8 +1194,8 @@ hub = preflight()
 
 | 域 | need 形态 | 深度 | 消费者 |
 |---|---|---|---|
-| `kline` | `want.kline(cal, end, bars=300, min_bars=250)` | 要 300 根（库保留 400） | kline-screen（71）、judge-top（250） |
-| `finance` | `(periods=43)` | 43 期（上游上限） | cycle（40 TTM）、quality（20）、judge（6） |
+| `kline` | `want.kline(cal, end, bars=750, min_bars=71)` | 要 750 根（库保留 800） | kline-screen（71）、judge-top（30） |
+| `finance` | `(periods=44)` | 44 期（上游实际最多回 43 期） | cycle（44）、quality（20）、judge（60） |
 | `dividend` | `(since = kline 起点 − 1 年)` | 覆盖 K 线全程 | judge-top |
 | `valuation` | `(years=10, min_weeks=430)` | **430 周 ≈ 8.3 年**（上游上限 454 周） | quality-screen |
 | `quote` | `(target_date)` | 当期 | kline-screen / quality / judge |
@@ -1179,7 +1262,7 @@ hub = preflight()
 | `doctor` | `--db` / `--calendar` / `--json` / `--quiet`（只打问题，不打概览） |
 | `probe` | 五个探针开关 `--calendar --qfq --dividend --valuation --suspension`（`probe.py:461` 的 `PROBES` 元组，全不传 = 全跑）/ `--symbols a,b`（逗号分隔，默认取库里 K 线最全的 3 只）/ `--db` / `--calendar-file` / `--json` |
 | `repair` | 位置参数只能传 `dividend`（`choices=("dividend",)`）/ `--symbols` / `--years`（默认 `DEFAULT_YEARS`）/ `--db` / `--apply` |
-| `maintain` | `--apply` / `--json` / `--scan-days`（默认 `SCAN_RETENTION_DAYS=120`）/ `--kline-bars`（默认 `KLINE_KEEP_BARS=400`） |
+| `maintain` | `--apply` / `--json` / `--scan-days`（默认 `SCAN_RETENTION_DAYS=120`）/ `--kline-bars`（默认 `KLINE_KEEP_BARS=800`） |
 
 > **`probe` 有 `--calendar` 和 `--calendar-file` 两个参数，语义完全不同**：
 > 前者是"只跑日历探针"的开关，后者才是日历文件路径。`probe.py` 的 `epilog` 专门写了这件事
@@ -1200,8 +1283,8 @@ hub = preflight()
 | ④ | `prune_kline` | `kline` 按**全市场统一日期**留最近 `--kline-bars` 个交易日（`SELECT DISTINCT date` 后取第 `-kline_bars` 天为切点），同事务把受影响 coverage 的 `start_date`/`n` 重算、`holes=0`、`hole_detail='[]'` | K 线不同日期数 ≤ 400 → 0 |
 | ⑤ | `vacuum` | `VACUUM`（必须在事务外），把腾出的页真正还给文件系统 | 失败不抛，记 `失败：<原因>` |
 
-**注意第 ④ 步不是"每股留 400 根"**：切点是全市场统一的日期，所以停牌久的票会剩不到 400 根、
-上市晚的票本来就不到 400 根。按每股算要 5000 次查询，且 `DELETE` 会退化成逐行删，
+**注意第 ④ 步不是"每股留 800 根"**：切点是全市场统一的日期，所以停牌久的票会剩不到 800 根、
+上市晚的票本来就不到 800 根。按每股算要 5000 次查询，且 `DELETE` 会退化成逐行删，
 还会让停牌票的日期切点跳来跳去——统一日期是刻意选的。
 
 它**不删** `finance`/`valuation`/`snapshot`/`quote`，也不删 `finance.raw_json`——
@@ -1231,7 +1314,7 @@ python3 -m stock_data_fetch.doctor --json     # 给脚本
 | 2 | `check_calendar` | 日历存在、跨度、末日距今天 ≤ 30 天（`cal.short`） |
 | 3 | `domain_overview` | 各域行数 / 覆盖数概览 |
 | 4 | `check_invariants` | 四条不变式（下表的"不变式 3"最值钱） |
-| 5 | `check_depths` | 各域深度门槛（300 根 / 43 期 / 430 周…） |
+| 5 | `check_depths` | 各域深度门槛（250 根 / 40 期 / 430 周…） |
 | 6 | `check_watermark` | 分布水位线 |
 | 7 | `check_state` | `meta` 留痕（`current_source`、`intraday_override` 等） |
 | 8 | `check_space` | 磁盘余量 |
@@ -1383,12 +1466,12 @@ python3 -m stock_data_fetch.repair dividend --symbols sh601318 --apply   # 真�
 | 7d | `snapshot` 两个东财补丁子域（`gbalance` / `gcashflow`，schema v3） | ✅ |
 | 7e | 全市场价格/估值快照**拆出**本层（schema 回到 v6，见 §10.1） | ✅ |
 
-**合计 911 项测试全绿**（2026-11-23 实跑，全部离线；再加 10 项真上游用例要 `STOCKHUB_LIVE=1` 才跑，跑了是 921 项）：
+**合计 990 项测试全绿**（2026-12-04 实跑，全部离线；再加 10 项真上游用例要 `STOCKHUB_LIVE=1` 才跑，跑了是 1000 项）：
 
 | 文件 | 项数 | 覆盖 |
 |---|---|---|
 | `test_coverage` | 117 | `need` / `hit` / 洞 / 退避 / `verdict` / `missing_segments` / 落库 |
-| `test_fetch` | 110 | 节流 / 路由 / `ensure` / 瞬断 / 降级（含 6 项联网用例） |
+| `test_fetch` | 120 | 节流 / 路由 / `ensure` / 瞬断 / 降级（含 6 项联网用例） |
 | `test_scan` | 92 | 横截面适配器 / `totalStocks` 截断校验 / 保留 120 天 / `fp` 带日期 |
 | `test_gates` | 65 | 六道闸与边界 / 长日历（含深交所源）/ `Config` 确定性 / 闸 1 新语义 |
 | `test_tencent` | 64 | 无鉴权通道 / 元组顺序坑 / `amount` 缺失 / 逐点对账 |
@@ -1397,15 +1480,16 @@ python3 -m stock_data_fetch.repair dividend --symbols sh601318 --apply   # 真�
 | `test_repair` | 37 | 判据 / 留痕 / dry-run / 幂等 |
 | `test_factor` | 32 | 因子 / qfq / 幂等 / 缓存 |
 | `test_doctor` | 32 | 四条不变式 / 深度 / 短日历 WARN / 输出 |
+| `test_finance` | 28 | 三表判据 `stmt` / 缺表算失败 / 一行都不入库 / 补齐后自愈 |
 | `test_bulk` | 42 | `ensure_bulk` 的增量 / 整段 / 切窗 / 拆半 / 退避 / 根数够时放行 |
 | `test_results` | 28 | 结果库：符号归一 / 写失败不影响主流程 / payload 原样 / 同批去重（`unittest` 风格，`main()` 已接进聚合） |
-| `test_westock` | **214** | 七个域的适配器与写库 / 分红聚合 / 估值深度 / 盘中闸 / 组级重试（含 4 项联网用例） |
+| `test_westock` | **221** | 七个域的适配器与写库 / 分红聚合 / 估值深度 / 盘中闸 / 组级重试（含 4 项联网用例） |
 
 ```bash
 cd ~/MyData/stock_value_invest_tool
-python3 -m stock_data_fetch.tests                 # 一次跑全 13 个文件（945 项），任一失败返回非 0
+python3 -m stock_data_fetch.tests                 # 一次跑全 14 个文件（990 项），任一失败返回非 0
 python3 -m stock_data_fetch.tests.test_results    # 单跑某一个文件也行
-STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests # 连联网用例一起跑（955 项）
+STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests # 连联网用例一起跑（1000 项）
 STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westock 的 4 项真上游用例
 ```
 
@@ -1492,7 +1576,7 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 | 4 | 复权怎么做？ | 只存 raw + `dividend` 算因子，消费侧现算 |
 | 5 | `fp` 含 `src` 吗？ | **不含**。换源作废靠 `meta`，只对 `finance`/`valuation` |
 | 6 | 财报能不能删期？ | **不能**，append-only；门槛 `>= 40` 期 |
-| 7 | K 线保留多深？ | **400 根**（`KLINE_KEEP_BARS`）。最大消费者只要 300（judge 250 / kline-screen 71），多留 100 根让停牌股不抖 |
+| 7 | K 线保留多深？ | **800 根**（`KLINE_KEEP_BARS`）。两个消费者都按 750 根要（选股 ⑧ 的底部位置、judge 的 `pos250`），多留 50 根让停牌股不抖 |
 | 8 | 盘中能跑吗？ | **读库能跑；补历史能联网；取当日不能**：`hit` 命中照常返回，`need.end < 今天` 放行，当日/未来抛 `MarketOpenError`；`quote` 始终拦 |
 | 9 | 建不建 daemon / cron？ | **不建** |
 | 10 | 版本不符怎么办？ | **能自动升就升、不能就拒绝**：白名单（纯新增表 / 加列 / 删索引 / 可重入表重建）逐跳迁移，其余拒绝启动 + 提示重建 |
@@ -1607,7 +1691,7 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 ### 11.3 常用命令
 
 ```bash
-# 跑全部测试（13 个文件 / 909 项，一次跑完；任一失败返回非 0）
+# 跑全部测试（14 个文件 / 990 项，一次跑完；任一失败返回非 0）
 cd ~/MyData/stock_value_invest_tool && python3 -m stock_data_fetch.tests
 
 # 只跑某一组
@@ -1630,7 +1714,7 @@ python3 -m stock_data_fetch.build_calendar --source szse     # 权威腿（深�
 python3 -m stock_data_fetch.doctor
 python3 -m stock_data_fetch.doctor --json --quiet
 
-# 库体积审计与清理：默认只审计，--apply 才删（scan 120 天 / kline 400 根 / VACUUM）
+# 库体积审计与清理：默认只审计，--apply 才删（scan 120 天 / kline 800 根 / VACUUM）
 python3 -m stock_data_fetch.maintain
 python3 -m stock_data_fetch.maintain --apply
 

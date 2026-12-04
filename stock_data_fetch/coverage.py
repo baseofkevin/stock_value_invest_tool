@@ -184,7 +184,14 @@ def miss_reasons(cov: Coverage | None, need: Need) -> list[str]:
     if cov.fp != need.fp:
         out.append(f"口径不符（库 {cov.fp} / 需 {need.fp}）")
     if cov.partial:
-        out.append("上次取数被限频截断")
+        # 缺表这种"有名字的不完整"要说实话：只写"被限频截断"会让人（包括我自己）
+        # 对着一条残缺缓存反复重试，而缓存里就是缺的。见 `mark_partial`。
+        gaps = [h.reason.split(":", 1)[1] for h in cov.detail
+                if h.reason.startswith("missing_stmt:")]
+        if gaps:
+            out.append(f"上次取数不完整（{gaps[-1]}）")
+        else:
+            out.append("上次取数被限频截断")
     if need.end and (cov.end is None or cov.end < need.end):
         out.append(f"末端不足（库 {cov.end} / 需 {need.end}）")
     if cov.blocking:
@@ -447,12 +454,30 @@ def write(conn: sqlite3.Connection, cov: Coverage) -> None:
 
 
 def mark_partial(conn: sqlite3.Connection, domain: str, symbol: str, fp: str,
+                 *, why: str = "", span: tuple[str | None, str | None] | None = None,
                  now: dt.datetime | None = None) -> None:
-    """记"上次被限频截断"。**不推进 end_date**——推进了下次就会被当成完整段。"""
+    """记"上次取数不完整"。**不推进 end_date**——推进了下次就会被当成完整段。
+
+    `why` / `span`（2026-12-04 加）是给"**缺表**"这种局部的、可命名的不完整留痕用的：
+    原来只有一个 `partial=1` 标志位，日志与报告只能笼统说"被限频截断"，而真实原因
+    可能是"这次只回了资产负债表"。现在把原因和区间写进 `hole_detail`（`reason` 以
+    `missing_stmt:` 开头），下次 `miss_reasons()` 能照实说，`doctor` 也看得见。
+
+    洞的 `cls` 用 `retry`：它是"再问一次可能就好了"，不是永久缺陷。数据补齐后
+    `merge()` 会按 `partial=0` + `detail=[]` 整个重写，这条记录随之消失——不需要
+    额外的清理逻辑。同一只票重复标记时只留最新一条，避免每跑一次多一条。
+    """
     cov = read(conn, domain, symbol, fp)
     if cov is None:
         cov = Coverage(domain=domain, symbol=symbol, fp=fp)
     cov.partial = 1
+    if why:
+        start, end = span if span else (None, None)
+        hole = Hole(start=start or cov.start or "", end=end or cov.end or "",
+                    n=0, cls="retry", reason=f"missing_stmt:{why}")
+        cov.detail = [h for h in cov.detail
+                      if not h.reason.startswith("missing_stmt:")] + [hole]
+        cov.holes = len(cov.detail)
     cov.updated_at = (now or dt.datetime.now()).isoformat(timespec="seconds")
     write(conn, cov)
 

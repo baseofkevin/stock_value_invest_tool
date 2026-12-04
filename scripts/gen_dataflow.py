@@ -225,6 +225,8 @@ def s_layer():
                     ("b", "InsufficientDepth 绝不降级返回部分"),
                     ("b", "HoleUnreachable 唯一可逐股跳过"),
                     ("b", "partial 不推进 end_date"),
+                    ("b", "财报缺任一张 = 失败（INCOMPLETE_STMT）"),
+                    ("b", "缺表一行都不入库，标 partial 留洞"),
                 ], tone="layer"),
             ]),
         ],
@@ -236,7 +238,7 @@ def s_layer():
 SHARED_TABLES = [
     ("stock", "档案：名称 / 行业 / 上市日 / 是否金融"),
     ("kline", "日K raw，每股留 800 根；量已换成股"),
-    ("finance", "三表一期一行，43 期，_Q 与 TTM 并列"),
+    ("finance", "三表一期一行，最多 43 期，_Q 与 TTM 并列；缺表整只算失败"),
     ("finance_revision", "上游改数留痕（相对差 >1e-6）"),
     ("dividend", "一股一除权日，每股口径，只增不删"),
     ("valuation", "周频 PE_TTM / PB_MRQ / PS_TTM，≥430 周"),

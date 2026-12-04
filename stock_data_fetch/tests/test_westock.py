@@ -119,8 +119,13 @@ def q_ends(last: str, n: int) -> list[str]:
 
 
 def fin_payload(sym: str, ends: list[str], *, drop_balance: tuple[str, ...] = (),
+                drop_income: tuple[str, ...] = (),
                 scale: float = 1.0, as_str: bool = True) -> dict:
-    """仿 westock `data_finance` 的真实形态：三表各自独立、值是**字符串**。"""
+    """仿 westock `data_finance` 的真实形态：三表各自独立、值是**字符串**。
+
+    `drop_*` 模拟"这次上游只回了部分表"——2026-12-04 的降级响应就是这个样子
+    （`sz301368` 26 期只有 `balance`），见 `stock_data_fetch/stmt.py`。
+    """
 
     def s(v: float):
         return f"{v:.2f}" if as_str else v
@@ -128,21 +133,22 @@ def fin_payload(sym: str, ends: list[str], *, drop_balance: tuple[str, ...] = ()
     income, balance, cash = [], [], []
     for k, e in enumerate(sorted(ends, reverse=True)):
         rev = 1e10 + k * 1e6
-        income.append({
-            "EndDate": e,
-            "OperatingRevenue": s(rev * scale),
-            "OperatingRevenue_Q": s(rev / 4 * scale),
-            "OperatingRevenueTTM": s(rev * 1.1 * scale),
-            "OperatingCost": s(rev * 0.3 * scale),
-            "OperatingCost_Q": s(rev * 0.075 * scale),
-            "OperatingCostTTM": s(rev * 0.33 * scale),
-            "OperatingProfit": s(rev * 0.5 * scale),
-            "OperatingProfit_Q": s(rev * 0.125 * scale),
-            "OperatingProfitTTM": s(rev * 0.55 * scale),
-            "NPParentCompanyOwners": s(rev * 0.4 * scale),
-            "NPParentCompanyOwners_Q": s(rev * 0.1 * scale),
-            "NPParentCompanyOwnersTTM": s(rev * 0.44 * scale),
-        })
+        if e not in drop_income:
+            income.append({
+                "EndDate": e,
+                "OperatingRevenue": s(rev * scale),
+                "OperatingRevenue_Q": s(rev / 4 * scale),
+                "OperatingRevenueTTM": s(rev * 1.1 * scale),
+                "OperatingCost": s(rev * 0.3 * scale),
+                "OperatingCost_Q": s(rev * 0.075 * scale),
+                "OperatingCostTTM": s(rev * 0.33 * scale),
+                "OperatingProfit": s(rev * 0.5 * scale),
+                "OperatingProfit_Q": s(rev * 0.125 * scale),
+                "OperatingProfitTTM": s(rev * 0.55 * scale),
+                "NPParentCompanyOwners": s(rev * 0.4 * scale),
+                "NPParentCompanyOwners_Q": s(rev * 0.1 * scale),
+                "NPParentCompanyOwnersTTM": s(rev * 0.44 * scale),
+            })
         if e not in drop_balance:            # 模拟"这次没回资产负债表"
             balance.append({"EndDate": e, "TotalFixedAsset": s(2e9),
                             "TConstruInProcess": s(3e8), "ContractLiability": s(1e8)})
@@ -367,6 +373,32 @@ def test_adapter() -> None:
         check("45 只按 40 一批拆成 2 次", calls.n == 2, str(calls.n))
         check("第二批只有 5 只", len(calls.calls[1][1]["codes"].split(",")) == 5,
               calls.calls[1][1]["codes"])
+
+    # ---- 2026-12-04 事故回归：降级响应只回一张表 ----
+    #
+    # 现场：sz301368 的 26 期 raw_json 全是 `{"balance": …}`，但合并出来有行，于是
+    # 旧代码当"取到了"落库、coverage 记成完整覆盖，之后每次运行都命中缓存，
+    # `pull()` 只能报"利润表为空（通常为限频，稍后重试）"——而缓存里就是缺的。
+    section("2c. finance 适配器：缺表算失败，不能算取到")
+    ends3 = q_ends("2026-09-30", 3)
+    for drop, want_gap in (((), ""), (("income",), "利润表"), (("balance",), "资产负债表")):
+        kw = {"drop_income": tuple(ends3)} if drop == ("income",) else (
+            {"drop_balance": tuple(ends3)} if drop else {})
+        calls = FakeWestock({"data_finance": lambda a, kw=kw: fin_payload(SYM, ends3, **kw)})
+        with patch(W, "call", calls):
+            got = W.fetch("finance", [SYM], want.finance(TARGET, periods=3))
+        if not want_gap:
+            check("三表齐 → 正常出行、不报错",
+                  len(got.rows.get(SYM, [])) == 3 and not got.errors,
+                  f"{len(got.rows.get(SYM, []))} 行 / {got.errors}")
+            continue
+        check(f"缺 {want_gap} → 不进 got.rows（不告诉上层「成功」）",
+              SYM not in got.rows, str(list(got.rows)))
+        check(f"缺 {want_gap} → 记成 INCOMPLETE_STMT 组级失败",
+              [e.code for e in got.errors] == ["INCOMPLETE_STMT"], str(got.errors))
+        check(f"缺 {want_gap} → 失败原因点名是哪张表",
+              bool(got.errors) and want_gap in got.errors[0].message,
+              got.errors[0].message if got.errors else "（没报错）")
 
     # 分红：逐只（多只一起传会回空，实测）
     calls = FakeWestock({"data_dividend": lambda a: dividend_payload(

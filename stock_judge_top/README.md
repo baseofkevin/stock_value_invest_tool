@@ -137,8 +137,8 @@ CLI 接口不变；`--refresh` 现在透传为 hub 的 `force`（清重试标记
 
 原版分 3 段各拉 1 年（防段间空洞，缺段抛错）。hub 的 kline 是一次连续区间，
 空洞由 `InsufficientDepth` / `HoleUnreachable` 表达，不需要人工分段对账。
-指标实际用的最长窗口是 250 日，库里 300 根即可全量计算；不足 250 根时
-`pos250` / `high250` 一律给 None，动量/量价/市场阶段自动退回 60 日口径
+指标实际用的最长窗口是 250 日；请求 750 根（`KLINE_BARS`）是给停牌、长假留余量。
+不足 250 根时 `pos250` / `high250` 一律给 None，动量/量价/市场阶段自动退回 60 日口径
 （副标题会标明「60日」），不再拿「现有几十根」冒充 250 日高点；不足 30 根才报错。
 
 ## 3. 测试
@@ -146,25 +146,30 @@ CLI 接口不变；`--refresh` 现在透传为 hub 的 `force`（清重试标记
     cd /home/kevin/MyData/stock_value_invest_tool && \
     STOCKHUB_TMP=$PWD/.testtmp python3 -m stock_judge_top.tests
 
-**9 个文件、合计 134 项**（2026-11-23 实跑）。全部离线。
+**10 个文件、合计 143 项**（2026-12-04 实跑）。全部离线。
 
 | 文件 | 用例 | 覆盖 |
 |---|---:|------|
 | `test_indicators.py` | 26 | 四因子的滚动窗口 / `pos250` / `pos60` / 分位 |
-| `test_views.py` | 26 | 四键视图组装与文案 |
+| `test_views.py` | 28 | 四键视图组装与文案 |
 | `test_judgement.py` | 16 | 业绩与环比的二维修正判定 |
 | `test_finance.py` | 15 | `finance_full() → 指标` 的字段映射 |
 | `test_batch.py` | 14 | 批量编排、坏代码跳过（**不致命**）、去重保序 |
 | `test_evaluate.py` | 13 | 端到端评测结构（含 `extras` / `gaps`） |
 | `test_judge.py` | 13 | CLI 参数、参数冲突、退出码映射 |
-| `test_hubdata.py` | 9 | §2.1/§2.2 的映射断言（raw 而非 qfq、换手折算） |
+| `test_hubdata.py` | 12 | §2.1/§2.2 的映射断言（raw 而非 qfq、换手折算） |
 | `test_render.py` | 2 | HTML 渲染骨架（不再断言落盘路径） |
+| `test_plain_reads.py` | 4 | 旁证第三列「一句话解读」的分界（分位 30/70、距目标价 ±2%） |
 
 原版的 `test_mcp` / `test_westock` / `test_data` 随数据层一起删除；
 `test_render` 里绝大部分 HTML 断言随"不落文件"一起删，只留 2 项骨架检查。
 
 > 早先本文写"8 个文件"、名单里漏了 `test_batch`——它是后来补的，
-> 而 `tests/__main__.py` 早就把它接进去了，所以"跑全部"一直是 9 个。
+> 而 `tests/__main__.py` 早就把它接进去了。
+>
+> 2026-12-04 又补一条：`test_plain_reads` 当时**文件在、但没进 `MODULES`**，
+> 4 项从来没跑过（聚合入口报的是"9 个文件全部通过"，它不在那 9 个里）。
+> 现已接入，聚合入口报"10 个测试文件全部通过"。
 
 ## 4. 冒烟记录（2026-11-15）
 

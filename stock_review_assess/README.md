@@ -339,7 +339,7 @@ python3 -m unittest tests.test_web -v              # 页面 + 老的赔率分规
 
 # 全套（含 web 的页面测试）
 python3 -m unittest discover -s tests -t .
-# Ran 213 tests ... OK（2026-11-23 实跑）；/review 200
+# Ran 255 tests ... OK（2026-12-04 实跑）；/review 200
 ```
 
 本模块自己的用例在 `tests/test_review_gates.py`；`tests/test_web.py` 里 19 个用例

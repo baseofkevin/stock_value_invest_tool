@@ -190,7 +190,7 @@ PE/PB/PS 排序时负值（亏损）一律排最后，与中位数只取正值�
 ```bash
 cd /home/kevin/MyData/stock_value_invest_tool
 STOCKHUB_TMP=$PWD/.testtmp python3 -m stock_extreme_point.tests.test_extreme_point
-# 通过 100 项（2026-11-23 实跑）
+# 通过 95 项（2026-12-04 实跑）
 ```
 
 离线、不联网：假 reader 注入 `source.fetch_day(get=...)`（薄壳透传给 `market.market_snapshot`），覆盖解析 / 分页（含

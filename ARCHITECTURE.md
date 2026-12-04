@@ -199,8 +199,8 @@ python3 -m stock_kline_screen.tests && python3 -m stock_judge_top.tests
 
 ## 7. 相关文档
 
-* `README.md` —— 全项目说明、两个数据库、每周五的跑法
+* `README.md` —— 这套工具是什么、一条链、七个模块、往哪读
 * `USAGE.md` —— 每个命令的参数与输出
-* `stock_data_fetch/README.md` —— 数据层内部：六道闸、域、覆盖口径
+* `stock_data_fetch/README.md` —— 数据层内部：表与 `results.db`、六道闸、域、覆盖口径
 * `web/README.md` —— 看板路由与只读约定
 * 各模块 `README.md` —— 该模块的口径、阈值、已知局限

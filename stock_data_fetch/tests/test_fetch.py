@@ -351,6 +351,90 @@ def spec(name: str, prio: int = 0, up: str | None = None) -> SourceSpec:
                       quota=Quota(rows_per_min=0.0))
 
 
+def fspec(name: str, prio: int = 0, up: str | None = None) -> SourceSpec:
+    """finance 域的假源。`spec()` 只声明 kline，拿它测财报会被注册表过滤掉。"""
+    return SourceSpec(name, up or name, "lib", ("finance",), priority=prio, batch=99,
+                      quota=Quota(rows_per_min=0.0))
+
+
+FIN_PERIODS = ["2026-03-31", "2026-06-30", "2026-09-30"]
+
+
+def fin_rows(gap: tuple[str, ...] = ()) -> list[dict]:
+    """finance 表的行形态（只要 `period` + `raw_json`，其余列由 `_write_finance` 兜 None）。
+
+    `gap` 指定"这次上游没回哪几张表"——降级响应就是这样（见 `stock_data_fetch/stmt.py`）。
+    """
+    out = []
+    for p in FIN_PERIODS:
+        parts = {"income": {"OperatingRevenue_Q": "100.00"},
+                 "balance": {"TotalFixedAsset": "200.00"},
+                 "cashflow": {"NetCash": "10.00"}}
+        for g in gap:
+            parts.pop(g, None)
+        out.append({"period": p, "unit": "CNY", "OperatingRevenue_Q": 100.0,
+                    "OperatingCost_Q": 60.0, "ContractLiability": 1.0,
+                    "raw_json": json.dumps(parts, ensure_ascii=False)})
+    return out
+
+
+def test_finance_stmt_gap(tmp: Path) -> None:
+    """2026-12-04 事故的入库口回归：残缺三表**不入库**、标 partial、下次必重取。
+
+    现场：`sz301368` 的 26 期 `raw_json` 全是 `{"balance": …}`，被当成完整覆盖写进
+    coverage，之后每次运行都命中缓存，`pull()` 只能报"利润表为空（通常为限频，
+    稍后重试）"——重试一万次也一样。所以这里要钉三件事：
+
+    1. 缺表 → 抛 `PartialData`，**不写 finance 表**（写了会覆盖库里原有的完整原文）；
+    2. coverage 记 `partial=1` + 一条 `missing_stmt:` 的洞（"留洞记录"）；
+    3. 下次 `ensure` 不命中，仍会去上游；补齐成功后 partial 与洞自动清零。
+    """
+    section("api.ensure(finance)：三表不齐 → 标 partial、不入库、下次重取")
+    need = want.finance("2026-11-14", periods=3, min_points=1)
+    sym = "sz301368"
+
+    hub = make_hub(tmp, "fsg1")
+    fake = FakeSrc(lambda s: fin_rows(gap=("income",)))
+    try:
+        with fake_world({"f": fake}, [fspec("f", 0)]):
+            expect_raise("缺利润表 → PartialData（不是「拿到 3 期」）", PartialData,
+                         hub.ensure, "finance", sym, need)
+            cov = C.read(hub.conn, "finance", sym, need.fp)
+            check("coverage 标了 partial=1", cov is not None and cov.partial == 1,
+                  str(cov.partial if cov else None))
+            check("留了一条洞记录、并点名缺哪张表",
+                  bool(cov) and any(h.reason.startswith("missing_stmt:")
+                                    and "利润表" in h.reason for h in cov.detail),
+                  str([h.to_dict() for h in cov.detail]) if cov else "-")
+            n_row = hub.conn.execute("SELECT COUNT(*) FROM finance").fetchone()[0]
+            check("残缺行一行都没入库", n_row == 0, str(n_row))
+
+            n0 = len(fake.calls)
+            expect_raise("再跑一次不命中残缺缓存（仍去上游）", PartialData,
+                         hub.ensure, "finance", sym, need)
+            check("确实又打了一次上游", len(fake.calls) > n0, str(fake.calls))
+    finally:
+        hub.close()
+
+    hub = make_hub(tmp, "fsg2")
+    state = {"ok": False}
+    fake = FakeSrc(lambda s: fin_rows() if state["ok"] else fin_rows(gap=("income",)))
+    try:
+        with fake_world({"f": fake}, [fspec("f", 0)]):
+            expect_raise("先失败一次", PartialData, hub.ensure, "finance", sym, need)
+            state["ok"] = True
+            r = hub.ensure("finance", sym, need)
+            check("补齐后拿到 3 期", r.n == 3, str(r.n))
+            cov = C.read(hub.conn, "finance", sym, need.fp)
+            check("partial 清零（不再每次重取）", cov is not None and cov.partial == 0,
+                  str(cov.partial if cov else None))
+            check("缺表洞自动清掉（merge 整块重写）",
+                  not any(h.reason.startswith("missing_stmt:") for h in cov.detail),
+                  str([h.to_dict() for h in cov.detail]))
+    finally:
+        hub.close()
+
+
 def test_router(tmp: Path, cal: TradingCalendar) -> None:
     section("router：跳过冷却中的源")
     c = tcfg(tmp / "rt", rate_rows_per_min={"a": 0.0, "b": 0.0})
@@ -761,6 +845,7 @@ def main() -> int:
     test_adapters()
     test_router(tmp, cal)
     test_ensure(tmp, cal)
+    test_finance_stmt_gap(tmp)
     test_partial(tmp, cal)
     test_stop_and_transient(tmp, cal)
     test_concurrent(tmp, cal)

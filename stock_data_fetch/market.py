@@ -40,7 +40,9 @@
 
 1. **中证滞后一到两个交易日**（2026-11-20 实测：东财已有 11-20 收盘，中证最新 11-19）。
    所以结果行里的 `data_asof` 取「最旧的那一路」，页面照实标「数据截至」。
-2. **乐咕用的是页面上的固定 token**，跟 akshare 里那个一样。它变了就 403——
+2. **乐咕用的是页面上的固定 token**，跟 akshare 里那个一样。它变了就 403。
+   **但先别怀疑 token**（2026-12-04 实测）：那次连续几周报 403，token 一个字没变，
+   换成真浏览器 UA 立刻 200——是 UA 被判成了机器人，见 `UA` 的说明。
    这一路失败不影响趋势和估值，降级在调用方（`stock_market_trend.__main__`）。
 3. **东财周K的「当周」是实时更新的**。周五盘后跑拿到完整一周，盘中跑只有半周，
    所以大势这个包只该在盘后跑（`run.py all` 本来就是盘后）。
@@ -55,6 +57,7 @@ from __future__ import annotations
 import datetime as dt
 import http.client
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -67,12 +70,34 @@ TIMEOUT = 20.0
 PERF_TIMEOUT = 90.0
 """中证 `index-perf` 单独放宽：一次回 970KB，20 秒不够（实测偶发 30s+）。"""
 
-RETRY = 2
-"""单个源最多试几次。第二次是给「上游偶发断连」的，不是给限流的——
-限流要退避，而这里只有重试，所以重试次数就该小。"""
+RETRY = 3
+"""单个源最多试几次。
 
-UA = "Mozilla/5.0 (stock_data_fetch.market)"
-"""上游都看 UA。默认的 `Python-urllib/3.13` 在乐咕上直接 403。"""
+原来只有 2 次、且两次之间**零等待**，实测代价很直接：东财 `push2his` 偶发
+`RemoteDisconnected`（连接被掐、不是 4xx），第二次立刻重发往往撞在同一秒的同一个
+限流窗口上，于是整路降级成"沿用上次数据"——而真实原因只是掐了一次连接。
+现在 3 次 + `RETRY_WAIT` 退避，把"偶发"和"真坏了"分开。
+
+**不要因为它像 `router` 的"冷却重试"就把次数加大**：那边一周 5000 只票、有配额桶与
+自适应等待；这边一周只有 5 个请求，多试两次的收益已经到头，再大只会让一条 403 的
+源白等（4xx 不重试，见 `_get_json`）。
+"""
+
+RETRY_WAIT = (0.8, 2.0)
+"""两次重试之间等多久（秒）。第 n 次失败后等 `RETRY_WAIT[min(n, len-1)]`。"""
+
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+"""上游都看 UA。**必须是像样的浏览器 UA**，两个坑都踩过（2026-12-04 实测）：
+
+- 默认的 `Python-urllib/3.13` 在乐咕上直接 403；
+- 原先那个自造的 `Mozilla/5.0 (stock_data_fetch.market)` **现在也 403** ——
+  乐咕只认 `Mozilla/5.0 (…) AppleWebKit/… Chrome/…` 这种完整形态。
+  同一个 URL 换成下面这串就是 200（409,921 字节，2005 至今全历史），token 完全有效。
+
+也就是说 `python -m stock_market_trend` 每周报的「全A破净率 抓取失败（HTTP 403）」
+从来不是令牌过期，是 UA 被当成机器人。改 UA 前先照这个顺序排除，别去动 token。
+"""
 
 BOND_START = "2015-01-01"
 """10Y 国债只取近十年——ERP 的分位窗口就是 10 年，更早的用不上。"""
@@ -113,7 +138,8 @@ def _get_text(url: str, *, referer: str = "", timeout: float = TIMEOUT) -> str:
     而是 `http.client.RemoteDisconnected`，它是 `OSError` 的子类，`URLError` 接不住）。
     漏接就会以一个「看不懂的异常」穿过 CLI 直达用户。
     """
-    headers = {"User-Agent": UA, "Accept": "application/json,*/*"}
+    headers = {"User-Agent": UA, "Accept": "application/json,*/*",
+               "Accept-Language": "zh-CN,zh;q=0.9"}
     if referer:
         headers["Referer"] = referer
     req = urllib.request.Request(url, headers=headers)
@@ -128,10 +154,14 @@ def _get_text(url: str, *, referer: str = "", timeout: float = TIMEOUT) -> str:
 
 def _get_json(url: str, params: dict | None = None, *, referer: str = "",
               timeout: float = TIMEOUT, retry: int = RETRY):
-    """带 UA + 重试的 GET，返回解析后的 JSON（可能是 dict，也可能是数组）。
+    """带 UA + 退避重试的 GET，返回解析后的 JSON（可能是 dict，也可能是数组）。
 
-    第二次重试只针对网络层异常，**不针对 4xx**——4xx 是「问错了」，
-    重试一次只会得到同一个 4xx，白白多等一个超时。
+    重试只针对网络层异常，**不针对 4xx**——4xx 是「问错了」，重试一次只会得到同一个
+    4xx，白白多等一个超时。**403 是例外中的例外**：乐咕的 403 曾经是 UA 被判成机器人
+    （见 `UA`），换成浏览器 UA 就好了，所以它压根不该走到重试这一步。
+
+    两次尝试之间**必须等**（`RETRY_WAIT`）。零等待的重试对"连接被掐"几乎无用：
+    上游限的是单位时间内的请求，立刻重发往往撞在同一个窗口里。
     """
     qs = urllib.parse.urlencode(params or {})
     full = f"{url}?{qs}" if qs else url
@@ -147,7 +177,9 @@ def _get_json(url: str, params: dict | None = None, *, referer: str = "",
             last = e
         if attempt + 1 >= max(1, retry):
             break
-    raise SourceError(f"请求失败：{full[:80]}…（{last}）")
+        pause = RETRY_WAIT[min(attempt, len(RETRY_WAIT) - 1)]
+        time.sleep(pause)
+    raise SourceError(f"请求失败（试了 {max(1, retry)} 次）：{full[:80]}…（{last}）")
 
 
 # ---------------------------------------------------------------- 解析

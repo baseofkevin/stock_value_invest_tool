@@ -432,7 +432,7 @@ stock_value_invest_tool/
     │   ├── stats.py         抽样统计（--stats）
     │   ├── fmt.py           数值格式化（唯一一份，NaN/Inf → —）
     │   └── batch.py         名单解析、并发编排、结果入库
-    ├── tests/               12 个测试文件，全程离线
+    ├── tests/               11 个测试文件，全程离线
     ├── examples/            示例 CSV
     └── data/stock_names.csv 本地名称表（--refresh-names 生成）
 ```

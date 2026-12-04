@@ -47,10 +47,12 @@ from .errors import HubNotReady
 from .need import MIN_VALUATION_WEEKS, fingerprint
 
 KLINE_MIN_BARS = 250
-"""kline 的使用门槛。kline-screen 要 71、judge-top 要 250，取最严的报。"""
+"""kline 的使用门槛。kline-screen 要 71、judge-top 要 30；报 250 是因为 judge 的
+`pos250` 低于 250 根就退 60 日口径（不失败，但结论变粗），这正是该被看见的那种缺口。"""
 
 FINANCE_MIN_PERIODS = 40
-"""财报门槛。cycle 要 40 期 TTM，这是四个工具里最严的。"""
+"""财报门槛。cycle 的 10 年分位窗口要 40 期，不够就整节算不出来（它一次要 44 期，
+多出的 4 期用于同比）；judge 一次要 60 期，但要不到只是分位窗口更短、不会失败。"""
 
 CALENDAR_NEEDED_YEARS = 10
 """日历至少该有多长。低于它，任何"要 5 年以上"的需求都会被静默截断（`build_calendar` 里同理）。"""

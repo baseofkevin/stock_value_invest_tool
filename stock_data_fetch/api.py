@@ -33,6 +33,7 @@ from typing import Iterator
 from . import coverage as C
 from . import db, router as R
 from . import sources as S
+from . import stmt
 from .config import KLINE_KEEP_BARS, SCAN_RETENTION_DAYS
 from .errors import EmptyResult, InsufficientDepth, MarketOpenError, PartialData
 from .need import Need, want
@@ -214,11 +215,15 @@ def _pull(hub, rtr: R.Router, domain: str, symbol: str, need: Need,
     got, spec = rtr.fetch(domain, [symbol], sub)
 
     if got.errors:
+        why = next((e.message for e in got.errors if e.code == "INCOMPLETE_STMT"), "")
         with db.tx(hub.conn):
-            C.mark_partial(hub.conn, domain, symbol, need.fp)
+            C.mark_partial(hub.conn, domain, symbol, need.fp, why=why, span=seg)
+        # 缺表时**一行都没写**（见下面的入库口校验），别照抄"已落库"那句。
+        tail = "残缺数据未入库，补齐后才会写" if why else "已取到的部分已落库"
         raise PartialData(
-            f"{symbol} 的 {domain} 在上游限频后 3 轮重试仍缺。已取到的部分已落库，"
-            "下次运行会继续补齐",
+            f"{symbol} 的 {domain} 在上游限频后 3 轮重试仍缺"
+            + (f"（{why}）" if why else "")
+            + f"。{tail}，下次运行会继续补齐",
             domain=domain, symbol=symbol)
 
     rows = got.rows.get(symbol) or []
@@ -235,6 +240,30 @@ def _pull(hub, rtr: R.Router, domain: str, symbol: str, need: Need,
                 domain=domain, symbol=symbol)
         log.info("%s %s 的 %s..%s 无数据（多半停牌），本次先不报错", domain, symbol, *seg)
         return True
+
+    # ---- 入库口校验：三表不齐就别写 ----
+    #
+    # 适配器已经拦过一次（`westock._finance` 缺表就不给行），这里是**入库口**的兜底：
+    # 换源、以后新写的适配器、批量路径都绕不过这一处。
+    #
+    # **只对 `finance` 生效**：`kline` / `valuation` 的行里根本没有 `raw_json`，
+    # 拿三表判据去量它们会把每一根 K 线都判成"不齐"（改这段时踩过：
+    # `test_fetch` 的用例 1 当场炸在 `sh600519 的 kline 三表不齐`）。
+    #
+    # **必须拦在写之前**，不能"先写再标 partial"：`_write_finance` 的 raw_json 是整块
+    # 覆盖的（`raw_json=COALESCE(?,raw_json)`），一份"只有资产负债表"的 raw_json 会把
+    # 库里原有的完整三表**覆盖掉**——12-03 那批 1665 行残缺数据正是这么来的，
+    # 而且当时没有任何报错。
+    gap = stmt.missing(rows) if domain == "finance" else ()
+    if gap:
+        why = stmt.describe(gap)
+        with db.tx(hub.conn):
+            C.mark_partial(hub.conn, domain, symbol, need.fp, why=why,
+                           span=(rows[0].get("period"), rows[-1].get("period")))
+        raise PartialData(
+            f"{symbol} 的 {domain} 三表不齐（{why}）：上游这次只回了部分报表，"
+            "残缺数据未入库（否则会覆盖掉库里的完整原文），下次运行会重取",
+            domain=domain, symbol=symbol)
 
     with db.tx(hub.conn):
         _write_rows(hub.conn, domain, symbol, rows, spec.upstream)
@@ -528,6 +557,18 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
             if not rows:
                 out.failed[sym] = EmptyResult(
                     f"批量预取未返回 {sym} 的 {domain} 数据（停牌/次新/限频均可能）",
+                    domain=domain, symbol=sym)
+                continue
+            # 入库口校验（同 `_pull`，**只对 finance**）：缺表的票不写库，记进 `failed`
+            # 让调用方走 `ensure_many` 拿正式异常分类，下一轮单只重取时通常就齐了。
+            gap = stmt.missing(rows) if domain == "finance" else ()
+            if gap:
+                why = stmt.describe(gap)
+                with db.tx(conn):
+                    C.mark_partial(conn, domain, sym, need.fp, why=why,
+                                   span=(rows[0].get("period"), rows[-1].get("period")))
+                out.failed[sym] = PartialData(
+                    f"批量预取拿到的 {sym} 三表不齐（{why}），已标 partial，未入库",
                     domain=domain, symbol=sym)
                 continue
             with db.tx(conn):
