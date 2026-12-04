@@ -160,10 +160,14 @@
 </section>
 
 <section class="panel">
-  <h2>最近 {{ batches|length }} 个批次</h2>
+  <h2>最近 {{ batches|length }} 个周五批次</h2>
   <p class="sub">
-    批次只统计<b>批量运行</b>。单只随手的结论（<code>--stock</code>）不进批次统计，
-    只进结果库、在个股页单独看得见（页面只摆最近一份）。同一批重跑会在同一格里留下最新那次。
+    只列<b>基准日是周五</b>的正式批次——那是每周盘后 <code>run.py all</code> 的产物。
+    周五当天没跑、过后用 <code>--date 2026-11-27</code> 补跑的也一样算：判的是基准日，
+    不是哪天按的回车。平时调参、验数据跑出来的批次（周一到周四、周末）算测试数据，
+    这里不列，看板退出时自动清掉；四步没跑齐的周五批次仍然会列出来，缺的那格给补跑命令。
+    批次只统计<b>批量运行</b>：单只随手的结论（<code>--stock</code>）不进批次统计，
+    只进结果库、在个股页单独看得见。同一批重跑会在同一格里留下最新那次。
   </p>
   <div class="scroll batch-scroll">
     <table class="grid batch">
@@ -179,7 +183,8 @@
         {% for b in batches %}
         <tr>
           <td class="name">
-            <a href="/?date={{ b.date }}">{{ b.date }}</a>
+            <a href="{{ url_for('select', date=b.date) }}"
+               title="在这个批次上打开选股页（之后切的模块都停在这一批）">{{ b.date }}</a>
             <small style="color:#94a3b8;margin-left:4px">{{ b.date|weekday }}</small>
             {% if loop.first %}<span class="chip info" style="margin-left:6px">最新</span>{% endif %}
           </td>

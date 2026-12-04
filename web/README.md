@@ -34,13 +34,24 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
   的 `_migrate`）。
 - `tests/test_web.py` 里有 `TestReadOnly` 专门守着这条（2 项）。
 
-## 页面地图（13 条路由）
+**例外只有一处：`/exclude`。** 选股页的「排除」要把票记下来，必须落地，
+于是 `results.db` 里多一张 `excluded` 表（`symbol` 主键 + `name` + `created_at`）：
+
+- 写只走 `connect_rw()`：一次 UPSERT / DELETE，写完立刻关。WAL 下写不挡读，
+  工具那边该写还写。
+- 四张 `*_result` 表、`run`、`price` 一行都不碰；`summary()` / `counts()`
+  也不看这张表——排队/统计口径保持"工具算出多少只就是多少只"。
+- 表不存在（老库、从没排过）时读的一侧按空处理，页面照常开；
+  建表发生在第一次点「排除」的时候。
+
+## 页面地图（14 条路由）
 
 | 路由 | 页面 | 数据来源 | 备注 |
 |---|---|---|---|
 | `/` | — | — | `redirect` 到 `/batches`（保留只为旧书签和 `run.py web` 打印的地址） |
 | `/batches` | **首页** | `run` + 四张结果表 + `market_regime` | 全流程总览 + 每周五那批票四步齐不齐 + 顶部 A股大势横幅 |
-| `/select` | 选股 | `select_result` | 池内换手分位（排序依据）+ 行业分布（名称不可点） |
+| `/select` | 选股 | `select_result` | 池内换手分位（排序依据）+ 行业分布（名称不可点）；名称后有「排除」开关 |
+| `/exclude` | — | 写 `results.db` 的 `excluded` | 排除 / 恢复一只票（`?symbol=&on=1&back=`）；JSON 或 302 回原页 |
 | `/cycle` | 周期 | `cycle_result` + `shared.db.finance` | 三个判断的分布 + 毛利率波动 × 弹性散点；额外挂合同负债限定语 |
 | `/quality` | 质量 | `quality_result` | Q × V 散点（结论用颜色区分）+ 结论分布 |
 | `/top` | 顶部 | `top_result` | 距 250 日高点的横条 + 四因子状态矩阵 |
@@ -75,6 +86,24 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 批次列表只统计 `kind='batch'`，单只随手的结论不混进周五那一批。
 老库（schema v1）没有这一列时按 `batch` 算。
 
+### 正式批次 = 基准日是周五
+
+批次表（`db.batches()`）和"最新批次"（`db.batch_date()`）都只认 `target_date`
+落在**周五**的行：
+
+- 判的是**基准日**，不是 `started_at`。周五当天没跑、下周二用
+  `./run.py all --date 2026-11-27` 补跑，`target_date` 还是那个周五 → 正式批次，
+  照常列、照常留。周六补跑同理。
+- 周一到周四、周末跑出来的批量是**测试批次**（调参、验数据），首页不列，
+  也不当默认批次——否则首页列 11-27，点进选股页却停在 12-03 那个试跑。
+- `stock_data_fetch.results.prune_test_batches()` 负责删：只删 `kind='batch'`
+  且基准日非周五的行，四张 `*_result` 跟着 `on delete cascade` 走；单只运行
+  （`kind='single'`）不碰。
+- 执行时机在 `run.py cmd_web()`：**启动时**扫一次（兜底上次被 kill -9 的残留）、
+  **退出时**（Ctrl-C / SIGTERM / 正常返回）再扫一次。
+- 只在交易日历里"周五休市"的那种周（如国庆）才有例外风险：那天跑出来的基准日
+  是周四，会被当成测试。真遇到了把 `weekday` 参数改掉即可，别为此加特例。
+
 ## 通用查询参数
 
 四个工具页（`/select` `/cycle` `/quality` `/top`）和 `/review` 共用 `_pick()`：
@@ -83,7 +112,22 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 |---|---|
 | `?date=YYYY-MM-DD` | 看**指定批次**。那天没跑过工具时结果为空、页面照常开（`_bar` 上写"基准日 <该日期>"），不会 500 |
 | `?run=<id>` | 看**那一次运行**；`date` 没给时用它的 `target_date` 补上 |
+| `?latest=1` | 回到最新批次，并**忘掉**记住的那一批（清 cookie） |
 | 两者都不给 | 停在最新批次 |
+
+**批次是跟着人走的**：`?date=` / `?run=` 定下来的基准日会写进 cookie
+（`batch_date`，一年期），导航链接因此不用带任何参数——在选股页切到 11-20，
+点「周期」「质量」「顶部」「综合评估」过去还是 11-20。实现见 `_pick()`
++ `_remembered_date()` + `after_request` 的 `remember_batch()`。
+
+两条自我约束：
+
+- **只看最新时不写 cookie**。否则新一批跑出来以后还钉在上一个周五上，
+  首页永远看不到新数据——这比"不记住"更难发现。所以"跟随"只在人主动
+  挑过批次之后成立，`_bar` 上那条「回到最新批次」就是出口。
+- **cookie 里的日期要在 `run` 表里还查得到**（`db.batch_exists()`，且必须是
+  周五批次）。看板每次启停都会清试跑批次，手敲的日期也可能已经没了；
+  拿一个查不到数据的日期去渲染，页面会空得像坏了，所以对不上就退回最新。
 
 `/stock/<code>` 另有 `?focus=top|quality|cycle`（不在 `TAB_TOOLS` 里就当没给），
 `/stock/<code>/report/<tool>` 有 `?run=`，`/extreme` 和 `/trend` 有自己的一套
@@ -103,7 +147,8 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
    的一天，常年比基准日早一到几天（乐咕晚一天 + 周换手要等本周收盘）。把 `数据截至`
    当主词，会让人看着「跑在 11-23、数据截至 11-20」以为面板停在上一行；
 2. **批次卡片列表** — `db.batches(conn, limit=52)`，每个基准日一条，显示
-   `n_tools/4 步`、跑过几次（`runs`）、缺哪几步（`missing` + `miss` 里的补跑命令）；
+   `n_tools/4 步`、跑过几次（`runs`）、缺哪几步（`missing` + `miss` 里的补跑命令）。
+   **只列周五的正式批次**（见上一节），试跑批次由 `run.py` 在看板启停时清掉；
 3. **汇总 / 计数** — `db.summary()` / `db.counts()`。
 
 缺步的提示会区分"能补跑"和"周日/节假日不用补"：`_is_trading_day()` 先读交易日历
@@ -180,6 +225,26 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 `price_dates()` 取的是 `price` 与 `price_stat` 两张表的**并集**，不是"有摘要就只看
 摘要"——`price_stat` 可以缺天（老库、或某天只跑了取数没跑 `--restat`），而那天在
 `price` 里明明有数据；只认摘要的话那些时点会从下拉里凭空消失。
+
+### `/select` 的「排除」（唯一会写库的开关）
+
+名称后面那颗小方块。勾上 → `POST /exclude` → 写 `excluded` 表 → 本页灰显、
+其余页面不显示；取消勾选立刻恢复。
+
+- **选股页必须留着那行**（灰显 + 名称删除线）：勾选框只在这一页，行一藏起来，
+  就再也没有"取消"的入口了。其余四处（周期 / 质量 / 顶部 / 综合评估）由
+  `app.py` 的 `_drop_excluded()` 直接滤掉，是"不显示"，不是"变灰"。
+- **图和计数只算在册的**：散点、行业柱、市值柱、「名单 N 只」都按未排除的票重算。
+  勾/取消时整页**不刷新**（`buildCharts()` 重画三张图），当前的框选 / 行业 /
+  市值筛选状态原样保住——为勾一只票丢掉筛选，比多一次请求难受得多。
+- **筛选值存数值不存像素**：重画后坐标轴会变，框选的矩形由
+  `brushPixels()` 从 `filter.minX…maxY` 反算回来，不会跑位。
+- **不改任何结论**：四张结果表一行不动，取消排除后票原样回来；赔率分那几个
+  计数是过滤之后再算的，所以"名单里没有、标题却算进去"的错位不会出现。
+- 顶栏 `_bar.html` 的「已排除 N 只」是全局提示（`/extreme` 除外：那是全市场
+  价格，排除只管名单，那里一只都不藏）。
+- 无 JS 也能用：`GET /exclude?symbol=sh600519&on=1&back=/select` 走 302 回原页，
+  `back` 只接受站内路径（同 `/mvcap`）。
 
 ### `/review`（综合评估）
 

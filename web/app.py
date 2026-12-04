@@ -11,6 +11,7 @@
     /            跳转到 /batches（首页：批次表 + A股大势；原来的「概览」页已删）
     /batches     首页：全流程总览 + 每周五盘后那一批票四步齐不齐；顶部是 A股大势横幅
     /select      选股：池内换手分位（排序依据）+ 行业分布（名称不可点）
+    /exclude     排除 / 恢复一只票（选股页名称后的勾选框走这里；**唯一写库的入口**）
     /cycle       周期：三个判断的分布 + 毛利率波动 × 弹性散点
     /quality     质量：Q × V 散点（结论用颜色区分）+ 结论分布
     /top         顶部：距 250 日高点的横条（谁在高位）+ 四因子状态矩阵
@@ -33,17 +34,20 @@
   看完仍然不知道该信哪条，不如只摆最新那份。
 
 工具页都接受两个参数：`?date=YYYY-MM-DD` 看指定批次，`?run=<id>` 看那一次运行；
-不给就停在最新批次。页面之间靠股票代码串联，没有登录、没有写操作。
+不给就停在最新批次。页面之间靠股票代码串联，没有登录；**唯一的写操作**是
+`/exclude`——选股页上勾「排除」，把票记进 `results.db` 的 `excluded` 表，
+选股页里灰显、其余四个页面直接不显示，随时可以取消。
 """
 from __future__ import annotations
 
 import datetime as dt
 import os
+import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from flask import (Flask, Response, abort, jsonify, redirect, render_template,
-                   request, url_for)
+from flask import (Flask, Response, abort, g, jsonify, redirect,
+                   render_template, request, url_for)
 
 from . import db, review
 from stock_review_assess import config as review_config
@@ -338,6 +342,16 @@ def _iso_or_none(value):
 MV_CAP_COOKIE = "mv_cap"
 MV_CAP_DEFAULT = 300.0                          # 默认上限：300 亿
 
+#: 上次在批次下拉里挑的那一批，也是 cookie。
+#:
+#: **只有用户真的点了"切换批次"（`?date=`）或打开某一次运行（`?run=`）才写**，
+#: 单纯看"最新"不写——否则新一批跑出来以后，cookie 还钉在上一个周五上，
+#: 首页看不到新数据，比"不记住"更难发现。
+#:
+#: 同样只记日期、不记 `?run=`：换个模块时那张表里未必有同一次运行，
+#: 钉住 run 只会得到一张空名单；日期至少能落到同一批的其它工具上。
+BATCH_COOKIE = "batch_date"
+
 
 def _parse_num(raw) -> float | None:
     """`"100"` / `"100.5"` → 100.0；空串、乱码、负数 → None（= 不限）。"""
@@ -528,6 +542,40 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         finally:
             c.close()
 
+    @app.before_request
+    def load_exclusions():
+        """每个请求读一次排除名单（`results.db` 的 `excluded` 表），放进 `g`。
+
+        放在这里而不是各路由里各读一遍：`_bar.html` 顶部那枚「已排除 N 只」
+        在六个页面上都有，`/extreme` 那条路又压根不建连接——统一在入口读一次，
+        模板里直接用 `excluded`，路由里用 `g.excluded` 决定滤不滤行。
+
+        库不存在 / 表不存在 / 打不开一律当"没有排除"：排除是附加功能，
+        不能因为它把整个看板拦在 500 上。
+        """
+        if request.endpoint == "static":           # 静态文件不渲染模板，别白读一次
+            return
+        try:
+            g.excluded = db.excluded_map(app.config["DB_PATH"])
+        except Exception:                          # noqa: BLE001 - 读不到就当没排除
+            g.excluded = {}
+
+    @app.after_request
+    def remember_batch(resp):
+        """把这次挑的批次写进 cookie（或按 `?latest=1` 清掉）。
+
+        放在 `after_request` 而不是各路由里：`_pick()` 在四个视图里都调，
+        返回值要不要记、记哪个，只有它自己知道（它往 `g` 上放标记）；
+        在这里统一落到响应头上，路由那边一行都不用改。
+        """
+        if getattr(g, "batch_reset", False):
+            resp.delete_cookie(BATCH_COOKIE, samesite="Lax")
+        chosen = getattr(g, "batch_save", "")
+        if chosen:
+            resp.set_cookie(BATCH_COOKIE, chosen,
+                            max_age=365 * 24 * 3600, samesite="Lax")
+        return resp
+
     @app.context_processor
     def inject_globals():
         # 顺序就是看板的取用顺序：先挑批次，再看四个工具，最后看汇总排序。
@@ -539,10 +587,32 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             ("/cycle", "周期"), ("/quality", "质量"), ("/top", "顶部"),
             ("/review", "综合评估"), ("/extreme", "冷热极点"),
             ("/trend", "A股大势"), ("/book", "原书学习"),
-        ]}
+        ], "excluded": getattr(g, "excluded", {}) or {}}
+
+    def _remembered_date(conn) -> str | None:
+        """cookie 里记着的那个基准日——**还在这张批次表里才认**。
+
+        看板每次启停都会清掉试跑批次，手工 `--date` 敲进去的日期也可能已经
+        被删；cookie 是浏览器那头的，库是这头的，两边会对不上。这时当"没记过"，
+        退回最新批次——拿一个查不到数据的日期去渲染，页面会空得像坏了。
+        """
+        raw = (request.cookies.get(BATCH_COOKIE) or "").strip()
+        if not raw or not db.batch_exists(conn, raw):
+            return None
+        return raw
 
     def _pick(conn):
-        """页面当前的批次与运行：`?date=` 看批次，`?run=` 看某一次运行。"""
+        """页面当前的批次与运行：`?date=` > cookie（上次挑的那批）> 最新。
+
+        跟随是这样做到的：在选股页切到 11-20，`?date=2026-11-20` 会被记进
+        cookie；点导航去「周期」「质量」「顶部」「综合评估」时那些链接本身不带
+        参数，`_pick()` 就在 cookie 里把它捞回来，四个模块停在同一批上。
+
+        `?latest=1` 是"回到最新批次"：清掉 cookie，回到"永远跟最新"的状态。
+        """
+        if (request.args.get("latest") or "").lower() in ("1", "true", "on", "yes"):
+            g.batch_reset = True                       # after_request 里删 cookie
+            return None, None
         date = (request.args.get("date") or "").strip() or None
         try:
             run_id = int(request.args.get("run") or 0) or None
@@ -552,6 +622,13 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             meta = db.run_row(conn, run_id)
             if meta:
                 date = date or meta["target_date"]
+        explicit = date is not None
+        if not date:
+            date = _remembered_date(conn)
+        if explicit or run_id:
+            # 只记库里真有的周五批次：手敲的乱码日期、已经被清掉的试跑批次
+            # 记下来也读不回来，反而让"跟随"看起来时灵时不灵。
+            g.batch_save = date if db.batch_exists(conn, date) else ""
         return date, run_id
 
     def _caps_for(c, rows) -> dict:
@@ -560,6 +637,23 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             return {}
         return db.market_caps(c, [r.get("symbol") for r in rows
                                   if r.get("market_cap_yi") is None])
+
+    def _drop_excluded(rows) -> tuple[list[dict], int]:
+        """滤掉被排除的票，返回 `(留下的行, 滤掉几只)`。
+
+        **`/select` 不走这里**：那一页要留着灰色的行——勾选框只在选股页上有，
+        行没了就再也取消不了（用户要的是"变灰"，不是"消失"）。
+        其它四个页面（周期 / 质量 / 顶部 / 综合评估）直接不显示。
+
+        排除只在这一层生效，不回写任何 `*_result` 表：取消排除后票原样回来，
+        工具算的结论一条都没动过。
+        """
+        rows = list(rows or [])
+        excl = getattr(g, "excluded", None) or {}
+        if not excl:
+            return rows, 0
+        keep = [r for r in rows if r.get("symbol") not in excl]
+        return keep, len(rows) - len(keep)
 
     def _page(template: str, tool: str | None = None):
         """工具页的公共壳：批次选择器 + 运行信息 + 结果行。"""
@@ -572,11 +666,21 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             date = date or db.batch_date(c)
             mv = _mv_range()
             rows, hidden = _mv_split(rows, mv, _caps_for(c, rows))
+            # 选股页留着被排除的票（灰显、可取消），其余工具页直接滤掉。
+            # 两边的计数口径要一致：选股页标题里的"N 只"只数在册的，
+            # 所以这里先算一份"本名单里被排除了几只"交给模板——
+            # 让 JS 加载完再改数字，会先闪一下 35 再变 32。
+            if tool == "select":
+                excl = getattr(g, "excluded", None) or {}
+                excl_hidden = sum(1 for r in rows if r.get("symbol") in excl)
+            else:
+                rows, _ = _drop_excluded(rows)
+                excl_hidden = 0
             return render_template(
                 template, rows=rows, meta=meta,
                 batches=db.batches(c), cur_date=date,
                 summary=db.summary(c, date), counts=db.counts(c, date),
-                mv=mv, mv_hidden=hidden)
+                mv=mv, mv_hidden=hidden, excl_hidden=excl_hidden)
 
     @app.errorhandler(404)
     def not_found(_e):
@@ -624,6 +728,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 r["market_cap_yi"] = (r.get("select") or {}).get("market_cap_yi")
             mv = _mv_range()
             rows, hidden = _mv_split(rows, mv, _caps_for(c, rows))
+            # 排除要在 `review.build()` **之前**滤：赔率分、优先研究/待补数据
+            # 那几个计数都是按 `rows` 现算的，滤晚了会出现"名单里没有这只票，
+            # 标题却把它算进去"的错位。
+            rows, _ = _drop_excluded(rows)
             report = review.build(
                 rows, db.moats(), db.financials([r["symbol"] for r in rows]))
             return render_template("review.html", meta=None, cur_date=date,
@@ -775,6 +883,50 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     def select():
         return _page("select.html", "select")
 
+    @app.route("/exclude", methods=["GET", "POST"])
+    def exclude():
+        """排除 / 恢复一只票：写 `results.db` 的 `excluded` 表，然后回原页。
+
+        两种调用方式，各有各的原因：
+          * 选股页那个勾选框走 `fetch` POST + JSON——**不刷新页面**。刷一下
+            当前的框选、行业/市值筛选和滚动位置全没了，勾一只票要从头再筛一遍。
+          * `GET` + `back=` 302 留给没有 JS 的场景（`noscript`）：排除是个开关，
+            不该只有能跑 JS 的浏览器才关得掉。
+
+        参数：`symbol`（必填）、`on`（1/0，缺省按 1）、`name`（可选，记下当初
+        排的是哪只票）、`back`（回跳，只接受站内路径——和 `/mvcap` 同一条规矩）。
+
+        注意这里写的是**名单**，不是结果：`select_result` 那些表一行都没动，
+        取消排除后票原样回来。
+        """
+        data = request.get_json(silent=True) or request.values
+        symbol = str(data.get("symbol") or "").strip()
+        on = str(data.get("on", "1")).strip().lower() not in (
+            "0", "false", "off", "no")
+        name = str(data.get("name") or "").strip() or None
+        wants_json = (request.is_json
+                      or request.headers.get("X-Requested-With") == "fetch"
+                      or (request.args.get("fmt") or "") == "json")
+        if not symbol:
+            if wants_json:
+                return jsonify({"ok": False, "error": "缺少 symbol"}), 400
+            abort(400, description="缺少 symbol")
+        try:
+            rows = db.set_excluded(symbol, on=on, name=name,
+                                   db=app.config["DB_PATH"])
+        except (ValueError, sqlite3.Error, OSError) as exc:
+            if wants_json:
+                return jsonify({"ok": False,
+                                "error": f"写排除名单失败：{exc}"}), 500
+            abort(500, description=f"写排除名单失败：{exc}")
+        if wants_json:
+            return jsonify({"ok": True, "symbol": symbol, "on": on,
+                            "n": len(rows)})
+        back = str(data.get("back") or "/select")
+        if not back.startswith("/") or back.startswith("//"):
+            back = "/select"
+        return redirect(back)
+
     @app.route("/cycle")
     def cycle():
         """周期弹性。比 `_page()` 多一步：给每行挂上合同负债（预收款）。
@@ -792,6 +944,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             date = date or db.batch_date(c)
             mv = _mv_range()
             rows, hidden = _mv_split(rows, mv, _caps_for(c, rows))
+            rows, _ = _drop_excluded(rows)
             cl = db.contract_liability([r["symbol"] for r in rows]) if rows else {}
             for r in rows:
                 r["demand"] = _demand_suffix(r.get("position_label"),
@@ -813,6 +966,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             meta, rows = db.scope(c, "top", date=date, run_id=run_id)
             mv = _mv_range()
             rows, hidden = _mv_split(rows, mv, _caps_for(c, rows))
+            rows, _ = _drop_excluded(rows)
             for r in rows:
                 r["extras"] = (r.get("data") or {}).get("extras") or {}
                 r["gaps"] = (r.get("data") or {}).get("gaps") or []

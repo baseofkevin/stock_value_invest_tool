@@ -38,13 +38,16 @@
 </div>
 
 <section class="panel">
-  <h2>名单（<span id="select-count">{{ rows|length }} 只</span>，池内 {{ rows[0].pool_size or '—' }} 只）</h2>
+  <h2>名单（<span id="select-count">{{ rows|length - excl_hidden }} 只</span>，池内 {{ rows[0].pool_size or '—' }} 只<span id="select-excl-wrap"{% if not excl_hidden %} hidden{% endif %}>，已排除 <span id="select-excl">{{ excl_hidden }}</span> 只</span>）</h2>
   <p class="sub">星级 = 池内换手分位的档位；毛利率改善来自财务域，不参与筛选。
     图表上框选散点，或点击行业横条、市值柱子，可只看对应的股票。</p>
+  <p class="sub">名称后面勾<b>「排除」</b>＝ 这只票在本页变灰、三张图和计数都不再算它，
+    同时周期 / 质量 / 顶部 / 综合评估四个页面也不再显示它；取消勾选即刻恢复。</p>
   <div class="select-filter" id="select-filter" hidden>
     <span id="select-filter-text"></span>
     <button type="button" id="select-filter-clear">显示全部</button>
   </div>
+  <p class="sub excl-hint" id="excl-hint" hidden></p>
   <div class="stock-scroll select-scroll">
     <table class="grid" id="select-table">
       <thead><tr>
@@ -57,14 +60,26 @@
       </tr></thead>
       <tbody>
         {% for r in rows %}
-        <tr class="stock-row"
+        {# 被排除的票**留在这一页**（灰显、勾选框还能点），只是不画进图、
+           不进计数；其余四个页面由 app.py 的 `_drop_excluded()` 直接滤掉。 #}
+        {% set is_ex = r.symbol in excluded %}
+        <tr class="stock-row{{ ' excluded' if is_ex }}"
             data-symbol="{{ r.symbol }}"
+            data-name="{{ r.name or r.symbol }}"
+            data-excluded="{{ '1' if is_ex else '0' }}"
             data-industry="{{ r.industry or '未分类' }}"
             data-x="{{ r.pool_turnover_rank if r.pool_turnover_rank is not none else '' }}"
             data-y="{{ r.turnover20 if r.turnover20 is not none else '' }}"
             data-mcap="{{ r.market_cap_yi if r.market_cap_yi is not none else '' }}">
           <td class="code">{{ r.symbol }}</td>
-          <td class="name">{{ r.name or '—' }}</td>
+          <td class="name">{{ r.name or '—' }}
+            <label class="excl" title="勾上后这只票在本页灰显，周期 / 质量 / 顶部 / 综合评估都不再显示它">
+              <input type="checkbox" class="excl-box"
+                     data-symbol="{{ r.symbol }}"
+                     data-name="{{ r.name or r.symbol }}"{{ ' checked' if is_ex }}>
+              <span>排除</span>
+            </label>
+          </td>
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
           <td>{{ r.industry or '—' }}</td>
           <td class="n">{{ r.pool_turnover_rank|num(1) }}</td>
@@ -98,26 +113,25 @@
 {% block scripts %}
 {% if rows %}
 <script>
-const codes = {{ rows|map(attribute='symbol')|list|tojson }};
-const rawX = {{ rows|map(attribute='pool_turnover_rank')|list|tojson }};
-const rawY = {{ rows|map(attribute='turnover20')|list|tojson }};
-const names = {{ rows|map(attribute='name')|list|tojson }};
-const inds = {{ rows|map(attribute='industry')|list|tojson }};
-const points = rawX.map((x, i) => ({
-  x, y: rawY[i], name: names[i], code: codes[i], industry: inds[i] || '未分类',
-})).filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
+/* 名单的"当前状态"全挂在 <tr> 的 data-* 上：勾「排除」只改 data-excluded，
+   图和计数统一由 computeData() 从 DOM 重读一遍再画。
+   为什么不再用 Jinja 传进来的数组：勾选后要就地重算，DOM 是刷新之外
+   唯一还在的"现场"，而这一页最不该做的就是为了勾一只票整页刷新
+   （框选、行业/市值筛选、滚动位置全会丢）。 */
 
 const tableRows = Array.from(document.querySelectorAll('#select-table tbody tr.stock-row'));
-const total = tableRows.length;
 const countEl = document.getElementById('select-count');
+const exclWrap = document.getElementById('select-excl-wrap');
+const exclCountEl = document.getElementById('select-excl');
 const filterBar = document.getElementById('select-filter');
 const filterText = document.getElementById('select-filter-text');
 const emptyRow = document.getElementById('select-empty');
 const scrollBox = document.querySelector('.select-scroll');
+const hintEl = document.getElementById('excl-hint');
 
-let activeIndustry = null;
-let activeMcap = null;
-let brushRect = null;
+//: 当前筛选（框选 / 行业 / 市值 三选一）。存的是**数值**不是像素：
+//: 勾一次排除，图会按剩下的票重算坐标轴，原来那个像素矩形就对不上了。
+let filter = null;
 let brushDrag = null;
 
 function rowNum(tr, key) {
@@ -127,21 +141,105 @@ function rowNum(tr, key) {
   return Number.isFinite(n) ? n : NaN;
 }
 
+function isExcluded(tr) {
+  return tr.dataset.excluded === '1';
+}
+
+function activeRows() {
+  return tableRows.filter(tr => !isExcluded(tr));
+}
+
+function rowPoint(tr) {
+  const x = rowNum(tr, 'x'), y = rowNum(tr, 'y');
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return {x, y, name: tr.dataset.name, code: tr.dataset.symbol,
+          industry: tr.dataset.industry || '未分类'};
+}
+
+const mcapBins = [
+  {label: '＜20亿', min: -Infinity, max: 20},
+  {label: '20–50亿', min: 20, max: 50},
+  {label: '50–100亿', min: 50, max: 100},
+  {label: '100–300亿', min: 100, max: 300},
+  {label: '300–1000亿', min: 300, max: 1000},
+  {label: '≥1000亿', min: 1000, max: Infinity},
+];
+const mcapLabels = mcapBins.map(b => b.label);
+
+function rowInMcap(tr, bin) {
+  const v = rowNum(tr, 'mcap');
+  return Number.isFinite(v) && v >= bin.min && v < bin.max;
+}
+
+//: 图上的三份数据。被排除的票不进任何一份——散点、行业柱、市值柱和
+//: 「名单 N 只」都是同一个口径：只描述**还在册**的票。
+let points = [];
+let indLabels = [];
+let indCounts = [];
+let mcapCounts = [];
+
+function computeData() {
+  const rows = activeRows();
+  points = rows.map(rowPoint).filter(Boolean);
+  const counts = {};
+  rows.forEach(tr => {
+    const k = tr.dataset.industry || '未分类';
+    counts[k] = (counts[k] || 0) + 1;
+  });
+  indLabels = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+  indCounts = indLabels.map(l => counts[l]);
+  mcapCounts = mcapBins.map(bin =>
+    rows.reduce((n, tr) => (rowInMcap(tr, bin) ? n + 1 : n), 0));
+}
+
 function showFilter(text) {
   filterText.textContent = text;
   filterBar.hidden = false;
 }
 
-function filterRows(predicate) {
+//: 标题里那句"已排除 k 只"。k=0 时整句都不出现，免得 "已排除 0 只" 占地方。
+function countNote() {
+  const k = tableRows.length - activeRows().length;
+  exclCountEl.textContent = k;
+  exclWrap.hidden = !k;
+}
+
+function filterLabelText() {
+  if (!filter) return '';
+  if (filter.type === 'industry') return `行业：${filter.label}`;
+  if (filter.type === 'mcap') return `市值：${filter.bin.label}`;
+  return `散点框选：换手分位 ${filter.minX.toFixed(1)}–${filter.maxX.toFixed(1)}，`
+    + `20 日换手 ${filter.minY.toFixed(2)}%–${filter.maxY.toFixed(2)}%`;
+}
+
+function rowPredicate() {
+  if (!filter) return null;
+  if (filter.type === 'industry') return tr => tr.dataset.industry === filter.label;
+  if (filter.type === 'mcap') return tr => rowInMcap(tr, filter.bin);
+  return tr => {
+    const x = rowNum(tr, 'x'), y = rowNum(tr, 'y');
+    return Number.isFinite(x) && Number.isFinite(y)
+      && x >= filter.minX && x <= filter.maxX
+      && y >= filter.minY && y <= filter.maxY;
+  };
+}
+
+function applyFilter() {
+  const pred = rowPredicate();
   let n = 0;
   for (const tr of tableRows) {
-    const hit = predicate(tr);
-    tr.hidden = !hit;
+    const ex = isExcluded(tr);
+    // 被排除的票永远留在这一页（灰显）：勾选框就在这一行里，行一藏起来
+    // 就再也没有"取消"的入口了。筛选只决定"在册"那些行显不显示，
+    // 命中的只数也只数在册的——跟图上的点同一口径。
+    const hit = !ex && (!pred || pred(tr));
+    tr.hidden = ex ? false : !hit;
     if (hit) n += 1;
   }
   emptyRow.hidden = n > 0;
   countEl.textContent = n + ' 只';
   if (scrollBox) scrollBox.scrollTop = 0;
+  countNote();
   return n;
 }
 
@@ -159,35 +257,40 @@ function setScatterHighlight(predicate) {
   scatter.update('none');
 }
 
+//: 三种高亮各画各的：散点只认框选，两根柱状图只认自己那个"正在看的档"。
+function highlightScatter() {
+  if (filter && filter.type === 'brush') {
+    setScatterHighlight(p => p.x >= filter.minX && p.x <= filter.maxX
+                          && p.y >= filter.minY && p.y <= filter.maxY);
+  } else {
+    setScatterHighlight(null);
+  }
+}
+
 function paintIndustry() {
-  industryChart.data.datasets[0].backgroundColor = labels.map(
-    l => l === activeIndustry ? 'rgba(194,65,12,.85)' : 'rgba(29,78,216,.55)');
+  industryChart.data.datasets[0].backgroundColor = indLabels.map(
+    l => (filter && filter.type === 'industry' && filter.label === l)
+      ? 'rgba(194,65,12,.85)' : 'rgba(29,78,216,.55)');
   industryChart.update('none');
 }
 
 function paintMcap() {
   mcapChart.data.datasets[0].backgroundColor = mcapLabels.map(
-    l => l === activeMcap ? 'rgba(194,65,12,.85)' : 'rgba(15,118,110,.55)');
+    l => (filter && filter.type === 'mcap' && filter.bin.label === l)
+      ? 'rgba(194,65,12,.85)' : 'rgba(15,118,110,.55)');
   mcapChart.update('none');
 }
 
 function resetAll() {
-  activeIndustry = null;
-  activeMcap = null;
-  brushRect = null;
+  filter = null;
   brushDrag = null;
-  for (const tr of tableRows) tr.hidden = false;
-  emptyRow.hidden = true;
   filterBar.hidden = true;
-  countEl.textContent = total + ' 只';
-  if (scrollBox) scrollBox.scrollTop = 0;
-  setScatterHighlight(null);
+  applyFilter();
+  highlightScatter();
   paintIndustry();
   paintMcap();
   scatter.draw();
 }
-
-document.getElementById('select-filter-clear').addEventListener('click', resetAll);
 
 function normRect(a, b) {
   return {
@@ -196,10 +299,21 @@ function normRect(a, b) {
   };
 }
 
+//: 框选的矩形从**数值**反算像素，所以重画一遍图（坐标轴可能变了）也不会跑位。
+function brushPixels() {
+  if (!filter || filter.type !== 'brush' || !scatter) return null;
+  const x1 = scatter.scales.x.getPixelForValue(filter.minX);
+  const x2 = scatter.scales.x.getPixelForValue(filter.maxX);
+  const y1 = scatter.scales.y.getPixelForValue(filter.maxY);
+  const y2 = scatter.scales.y.getPixelForValue(filter.minY);
+  return {left: Math.min(x1, x2), top: Math.min(y1, y2),
+          width: Math.abs(x2 - x1), height: Math.abs(y2 - y1)};
+}
+
 const brushPlugin = {
   id: 'brushRect',
   afterDraw(chart) {
-    const rect = brushDrag ? normRect(brushDrag.start, brushDrag.current) : brushRect;
+    const rect = brushDrag ? normRect(brushDrag.start, brushDrag.current) : brushPixels();
     if (!rect || rect.width < 1 || rect.height < 1) return;
     const ctx = chart.ctx;
     ctx.save();
@@ -213,31 +327,133 @@ const brushPlugin = {
   },
 };
 
-const scatter = new Chart(document.getElementById('scatter'), {
-  type: 'scatter',
-  plugins: [brushPlugin],
-  data: {datasets: [{
-    label: '入选股',
-    data: points,
-    pointRadius: 5, pointHoverRadius: 8,
-    backgroundColor: 'rgba(15,118,110,.65)', borderColor: '#0f766e',
-  }]},
-  options: {
-    maintainAspectRatio: false,
-    animation: false,
-    plugins: {
-      legend: {display: false},
-      tooltip: {callbacks: {label: c => `${c.raw.name} ${c.raw.code}｜分位 ${c.raw.x}｜换手 ${c.raw.y}%`}},
+//: 三张图都是"先销毁再重建"：勾一次排除，行业标签/市值分档的计数都可能变，
+//: 就地 update 数据要处理标签增删、wrapper 高度、高亮数组三件事，
+//: 风险比直接重画高——这点数据量重画一遍连一帧都不到。
+let scatter = null;
+let industryChart = null;
+let mcapChart = null;
+
+function buildCharts() {
+  for (const chart of [scatter, industryChart, mcapChart]) {
+    if (chart) chart.destroy();
+  }
+
+  scatter = new Chart(document.getElementById('scatter'), {
+    type: 'scatter',
+    plugins: [brushPlugin],
+    data: {datasets: [{
+      label: '入选股',
+      data: points,
+      pointRadius: 5, pointHoverRadius: 8,
+      backgroundColor: 'rgba(15,118,110,.65)', borderColor: '#0f766e',
+    }]},
+    options: {
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: {
+        legend: {display: false},
+        tooltip: {callbacks: {label: c => `${c.raw.name} ${c.raw.code}｜分位 ${c.raw.x}｜换手 ${c.raw.y}%`}},
+      },
+      scales: {
+        x: {title: {display: true, text: '池内换手分位（0=最冷）'}, grid: {color: '#eef2f7'}},
+        y: {title: {display: true, text: '20 日换手 %'}, grid: {color: '#eef2f7'}},
+      },
     },
-    scales: {
-      x: {title: {display: true, text: '池内换手分位（0=最冷）'}, grid: {color: '#eef2f7'}},
-      y: {title: {display: true, text: '20 日换手 %'}, grid: {color: '#eef2f7'}},
+  });
+
+  scatterCanvas.style.touchAction = 'none';
+
+  // 行业个数跟着名单走（申万一级 20 来个），全挤在 330px 里 Chart.js 会自动
+  // 丢掉一半标签（autoSkip），看着就是"字只剩一半"。做法同周期页：框固定
+  // 330px 不动（与左边散点图同高），画布按「行数 × 20px」撑高，超出就在框里滚。
+  const ROW_H = 20;
+  const indWrap = document.getElementById('industry').closest('.canvas-wrap');
+  indWrap.firstElementChild.style.height =
+    Math.max(indWrap.clientHeight, indLabels.length * ROW_H) + 'px';
+
+  industryChart = new Chart(document.getElementById('industry'), {
+    type: 'bar',
+    data: {labels: indLabels,
+      datasets: [{
+        data: indCounts,
+        backgroundColor: indLabels.map(() => 'rgba(29,78,216,.55)'),
+        borderRadius: 6,
+      }]},
+    options: {
+      maintainAspectRatio: false, indexAxis: 'y', animation: false,
+      plugins: {legend: {display: false}},
+      onClick: (evt, elements) => {
+        if (!elements.length) return;
+        const label = indLabels[elements[0].index];
+        if (filter && filter.type === 'industry' && filter.label === label) {
+          resetAll();
+          return;
+        }
+        filter = {type: 'industry', label};
+        brushDrag = null;
+        const n = applyFilter();
+        highlightScatter();
+        paintIndustry();
+        paintMcap();
+        showFilter(`${filterLabelText()}；命中 ${n} / ${activeRows().length} 只`);
+        scatter.draw();
+      },
+      onHover: (evt, elements) => {
+        const target = evt.native && evt.native.target;
+        if (target) target.style.cursor = elements.length ? 'pointer' : 'default';
+      },
+      // 横轴放顶上：画布被撑高后底部要滚出来才看得到，放顶上它就一直在。
+      scales: {x: {position: 'top', ticks: {precision: 0}, grid: {color: '#eef2f7'}},
+               y: {grid: {display: false},
+                   ticks: {font: {size: 11}, padding: 3, autoSkip: false}}},
     },
-  },
-});
+  });
+
+  mcapChart = new Chart(document.getElementById('mcap'), {
+    type: 'bar',
+    data: {labels: mcapLabels,
+      datasets: [{
+        data: mcapCounts,
+        backgroundColor: mcapLabels.map(() => 'rgba(15,118,110,.55)'),
+        borderRadius: 6,
+        maxBarThickness: 72,
+      }]},
+    options: {
+      maintainAspectRatio: false, animation: false,
+      plugins: {
+        legend: {display: false},
+        tooltip: {callbacks: {label: c => `${c.raw} 只`}},
+      },
+      onClick: (evt, elements) => {
+        if (!elements.length) return;
+        const bin = mcapBins[elements[0].index];
+        if (filter && filter.type === 'mcap' && filter.bin.label === bin.label) {
+          resetAll();
+          return;
+        }
+        filter = {type: 'mcap', bin};
+        brushDrag = null;
+        const n = applyFilter();
+        highlightScatter();
+        paintIndustry();
+        paintMcap();
+        showFilter(`${filterLabelText()}；命中 ${n} / ${activeRows().length} 只`);
+        scatter.draw();
+      },
+      onHover: (evt, elements) => {
+        const target = evt.native && evt.native.target;
+        if (target) target.style.cursor = elements.length ? 'pointer' : 'default';
+      },
+      scales: {
+        x: {grid: {display: false}, ticks: {font: {size: 11}, autoSkip: false}},
+        y: {beginAtZero: true, ticks: {precision: 0}, grid: {color: '#eef2f7'}},
+      },
+    },
+  });
+}
 
 const scatterCanvas = document.getElementById('scatter');
-scatterCanvas.style.touchAction = 'none';
 
 function eventPoint(evt) {
   const rect = scatterCanvas.getBoundingClientRect();
@@ -290,22 +506,17 @@ function finishBrush(evt) {
   const x2 = scatter.scales.x.getValueForPixel(rect.left + rect.width);
   const y1 = scatter.scales.y.getValueForPixel(rect.top + rect.height);
   const y2 = scatter.scales.y.getValueForPixel(rect.top);
-  const minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
-  const minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
 
-  activeIndustry = null;
-  activeMcap = null;
+  filter = {
+    type: 'brush',
+    minX: Math.min(x1, x2), maxX: Math.max(x1, x2),
+    minY: Math.min(y1, y2), maxY: Math.max(y1, y2),
+  };
+  const n = applyFilter();
+  highlightScatter();
   paintIndustry();
   paintMcap();
-  brushRect = rect;
-  const n = filterRows(tr => {
-    const x = rowNum(tr, 'x'), y = rowNum(tr, 'y');
-    return Number.isFinite(x) && Number.isFinite(y)
-      && x >= minX && x <= maxX && y >= minY && y <= maxY;
-  });
-  setScatterHighlight(p => p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY);
-  showFilter(`散点框选：换手分位 ${minX.toFixed(1)}–${maxX.toFixed(1)}，`
-    + `20 日换手 ${minY.toFixed(2)}%–${maxY.toFixed(2)}%；命中 ${n} / ${total} 只`);
+  showFilter(`${filterLabelText()}；命中 ${n} / ${activeRows().length} 只`);
   scatter.draw();
 }
 
@@ -317,112 +528,57 @@ scatterCanvas.addEventListener('pointercancel', evt => {
   try { scatterCanvas.releasePointerCapture(evt.pointerId); } catch (_) { /* 同上 */ }
 });
 
-const counts = {};
-inds.forEach(x => { const k = x || '未分类'; counts[k] = (counts[k] || 0) + 1; });
-const labels = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+document.getElementById('select-filter-clear').addEventListener('click', resetAll);
 
-// 行业个数跟着名单走（申万一级 20 来个），全挤在 330px 里 Chart.js 会自动
-// 丢掉一半标签（autoSkip），看着就是"字只剩一半"。做法同周期页：框固定
-// 330px 不动（与左边散点图同高），画布按「行数 × 20px」撑高，超出就在框里滚。
-const ROW_H = 20;
-const indWrap = document.getElementById('industry').closest('.canvas-wrap');
-indWrap.firstElementChild.style.height =
-  Math.max(indWrap.clientHeight, labels.length * ROW_H) + 'px';
+/* ---------------------------------------------------------------- 排除开关
+   勾上 → POST /exclude（看板唯一的写操作，写 `excluded` 表）→ 就地变灰、
+   重算三张图和计数。全程不刷新页面：为了勾一只票把当前的筛选丢掉，
+   比"少一次请求"难受得多。 */
 
-const industryChart = new Chart(document.getElementById('industry'), {
-  type: 'bar',
-  data: {labels,
-    datasets: [{
-      data: labels.map(l => counts[l]),
-      backgroundColor: labels.map(() => 'rgba(29,78,216,.55)'),
-      borderRadius: 6,
-    }]},
-  options: {
-    maintainAspectRatio: false, indexAxis: 'y', animation: false,
-    plugins: {legend: {display: false}},
-    onClick: (evt, elements) => {
-      if (!elements.length) return;
-      const label = labels[elements[0].index];
-      if (activeIndustry === label) { resetAll(); return; }
-      activeIndustry = label;
-      activeMcap = null;
-      brushRect = null;
-      brushDrag = null;
-      setScatterHighlight(null);
-      const n = filterRows(tr => tr.dataset.industry === label);
-      paintIndustry();
-      paintMcap();
-      showFilter(`行业：${label}；命中 ${n} / ${total} 只`);
-      scatter.draw();
-    },
-    onHover: (evt, elements) => {
-      const target = evt.native && evt.native.target;
-      if (target) target.style.cursor = elements.length ? 'pointer' : 'default';
-    },
-    // 横轴放顶上：画布被撑高后底部要滚出来才看得到，放顶上它就一直在。
-    scales: {x: {position: 'top', ticks: {precision: 0}, grid: {color: '#eef2f7'}},
-             y: {grid: {display: false},
-                 ticks: {font: {size: 11}, padding: 3, autoSkip: false}}},
-  },
-});
+async function toggleExclude(box) {
+  const tr = box.closest('tr');
+  const on = box.checked;
+  box.disabled = true;
+  hintEl.hidden = true;
+  try {
+    const res = await fetch('/exclude', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Requested-With': 'fetch'},
+      body: JSON.stringify({symbol: box.dataset.symbol, name: box.dataset.name, on}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
 
-const mcapBins = [
-  {label: '＜20亿', min: -Infinity, max: 20},
-  {label: '20–50亿', min: 20, max: 50},
-  {label: '50–100亿', min: 50, max: 100},
-  {label: '100–300亿', min: 100, max: 300},
-  {label: '300–1000亿', min: 300, max: 1000},
-  {label: '≥1000亿', min: 1000, max: Infinity},
-];
-const mcapLabels = mcapBins.map(b => b.label);
-const mcapCounts = mcapBins.map(b => tableRows.reduce((n, tr) => {
-  const v = rowNum(tr, 'mcap');
-  return Number.isFinite(v) && v >= b.min && v < b.max ? n + 1 : n;
-}, 0));
+    tr.dataset.excluded = on ? '1' : '0';
+    tr.classList.toggle('excluded', on);
+    computeData();
+    buildCharts();
+    const n = applyFilter();
+    highlightScatter();
+    paintIndustry();
+    paintMcap();
+    if (filter) showFilter(`${filterLabelText()}；命中 ${n} / ${activeRows().length} 只`);
+    scatter.draw();
+  } catch (err) {
+    // 服务端没记住，界面也不能装作记住了：勾选框退回去，再明说一句。
+    box.checked = !on;
+    hintEl.textContent = `「排除」没保存成功：${err.message || err}。刷新后可以重试。`;
+    hintEl.hidden = false;
+  } finally {
+    box.disabled = false;
+  }
+}
 
-const mcapChart = new Chart(document.getElementById('mcap'), {
-  type: 'bar',
-  data: {labels: mcapLabels,
-    datasets: [{
-      data: mcapCounts,
-      backgroundColor: mcapLabels.map(() => 'rgba(15,118,110,.55)'),
-      borderRadius: 6,
-      maxBarThickness: 72,
-    }]},
-  options: {
-    maintainAspectRatio: false, animation: false,
-    plugins: {
-      legend: {display: false},
-      tooltip: {callbacks: {label: c => `${c.raw} 只`}},
-    },
-    onClick: (evt, elements) => {
-      if (!elements.length) return;
-      const bin = mcapBins[elements[0].index];
-      if (activeMcap === bin.label) { resetAll(); return; }
-      activeMcap = bin.label;
-      activeIndustry = null;
-      brushRect = null;
-      brushDrag = null;
-      setScatterHighlight(null);
-      const n = filterRows(tr => {
-        const v = rowNum(tr, 'mcap');
-        return Number.isFinite(v) && v >= bin.min && v < bin.max;
-      });
-      paintIndustry();
-      paintMcap();
-      showFilter(`市值：${bin.label}；命中 ${n} / ${total} 只`);
-      scatter.draw();
-    },
-    onHover: (evt, elements) => {
-      const target = evt.native && evt.native.target;
-      if (target) target.style.cursor = elements.length ? 'pointer' : 'default';
-    },
-    scales: {
-      x: {grid: {display: false}, ticks: {font: {size: 11}, autoSkip: false}},
-      y: {beginAtZero: true, ticks: {precision: 0}, grid: {color: '#eef2f7'}},
-    },
-  },
-});
+for (const box of document.querySelectorAll('.excl-box')) {
+  box.addEventListener('change', () => toggleExclude(box));
+}
+
+computeData();
+buildCharts();
+applyFilter();
+highlightScatter();
+paintIndustry();
+paintMcap();
 </script>
 {% endif %}
 {% endblock %}

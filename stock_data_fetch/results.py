@@ -648,6 +648,85 @@ def dedupe(conn: sqlite3.Connection, *, apply: bool = False,
     return out
 
 
+#: 正式批次的基准日：周五（Python `date.weekday()` 的 4）。
+OFFICIAL_WEEKDAY = 4
+
+
+def is_official_batch(target_date, weekday: int = OFFICIAL_WEEKDAY) -> bool:
+    """基准日是不是"正式批次"的那一天——**周五**。
+
+    为什么用基准日、不用"几点跑的"：周五收盘后跑的那批票，四个工具的
+    `target_date` 都是那个周五，这是同一批的身份；周六补跑、周一补跑
+    仍然属于那一批。反过来说，周三为了调参跑的那一遍，基准日也是周三，
+    它不该跟周五的批次混在一张表里。
+
+    解析不了日期的一律算**非正式**（调用方据此只是"不列、不清"两件事里
+    选择；`prune_test_batches()` 的删除白名单用的是同一个判断）。
+    """
+    try:
+        return dt.date.fromisoformat(str(target_date).strip()).weekday() == weekday
+    except (TypeError, ValueError):
+        return False
+
+
+def prune_test_batches(conn: sqlite3.Connection, *, apply: bool = False,
+                       weekday: int = OFFICIAL_WEEKDAY) -> dict:
+    """删掉基准日不是周五的**批量**运行，返回计划/结果。
+
+    背景：正式批次每周五盘后跑一次（`./run.py all`），平时调参、验数据也会
+    跑几遍，那些 run 的基准日是**当天**（周二、周四……）。它们对看板没有意义，
+    却会让首页批次表一周多出好几行，分不清哪一行才是"这周的票"。
+
+    边界（都很具体，别随手放宽）：
+
+    * 只删 `kind='batch'`。单只是"我现在看看这只票"，跑在任何一天都合理，
+      而且个股页只摆最近一份，删掉就看不回来了。
+    * 只按**基准日**判，不看 `started_at`：周六补跑周五那批，基准日仍是周五，
+      必须留着。
+    * 删 `run` 台账，四张 `*_result` 靠 `on delete cascade` 跟着走；删完再扫
+      一遍孤儿行（`foreign_keys` 被外部关掉时 cascade 会静默失效）。
+    * **默认只算不删**（`apply=False`）：先让调用方看清"要删哪几天、多少行"。
+
+    返回 `{dates, runs, rows, applied, orphans}`：`dates` 是被点名的基准日。
+    """
+    if not conn.execute("pragma foreign_keys").fetchone()[0]:
+        conn.execute("pragma foreign_keys=on")
+    rows = conn.execute(
+        "select id, tool, target_date from run where kind='batch' "
+        "order by target_date, id").fetchall()
+    drop = [(rid, date) for rid, _tool, date in rows
+            if not is_official_batch(date, weekday)]
+    ids = [rid for rid, _date in drop]
+    dates = sorted({date for _rid, date in drop})
+
+    child = 0
+    if ids:
+        marks = ",".join("?" * len(ids))
+        for tool in TOOLS:
+            child += conn.execute(
+                f"select count(*) from {TABLE[tool]} where run_id in ({marks})",
+                ids).fetchone()[0]
+
+    out = {"dates": dates, "runs": len(ids), "rows": child,
+           "applied": False, "orphans": 0}
+    if not apply or not ids:
+        return out
+
+    orphans = 0
+    with conn:                                     # 单事务：要么全删要么不删
+        for start in range(0, len(ids), 500):      # SQLite 参数上限 999
+            part = ids[start:start + 500]
+            marks = ",".join("?" * len(part))
+            conn.execute(f"delete from run where id in ({marks})", part)
+        for tool in TOOLS:
+            orphans += conn.execute(
+                f"delete from {TABLE[tool]} where run_id not in "
+                "(select id from run)").rowcount or 0
+    out["applied"] = True
+    out["orphans"] = orphans
+    return out
+
+
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(

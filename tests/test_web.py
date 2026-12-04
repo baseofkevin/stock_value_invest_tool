@@ -624,23 +624,28 @@ class TestBatches(WebCase):
         """没选股名单时，顶部不能直接 --from-select；要先把选股命令一起给出。"""
         client = self.client(with_data=False)
         results_db.save("quality", [{"symbol": "sz000001", "name": "平安银行"}],
-                        "2026-11-16", argv="test", db=self.db_path)
+                        "2026-11-20", argv="test", db=self.db_path)
         html = client.get("/batches").get_data(as_text=True)
-        self.assertIn("缺少 2026-11-16 的选股名单", html)
+        self.assertIn("缺少 2026-11-20 的选股名单", html)
         self.assertIn("顶部判断不能直接批量补跑", html)
-        self.assertIn("./run.py select --date 2026-11-16", html)
-        self.assertIn("./run.py top --from-select --date 2026-11-16", html)
+        self.assertIn("./run.py select --date 2026-11-20", html)
+        self.assertIn("./run.py top --from-select --date 2026-11-20", html)
 
-    def test_sunday_batch_explains_why_it_cannot_run(self):
-        """2026-11-15 是周日：选股/顶部都要说明不能补跑，不能给假命令。"""
+    def test_holiday_friday_explains_why_it_cannot_run(self):
+        """2026-10-02 是国庆里的周五：批次会列出来，但四步都不能补跑，不能给假命令。
+
+        非交易日那一支只剩"周五正好休市"这一种走法了——周中试跑的批次
+        既不列也不留（`batches()` 只看周五）。
+        """
         client = self.client(with_data=False)
         results_db.save("quality", [{"symbol": "sz000001", "name": "平安银行"}],
-                        "2026-11-15", argv="test", db=self.db_path)
+                        "2026-10-02", argv="test", db=self.db_path)
         html = client.get("/batches").get_data(as_text=True)
-        self.assertIn("2026-11-15 是周日", html)
+        self.assertIn("2026-10-02 是周五", html)
+        self.assertIn("不在交易日历", html)
         self.assertIn("不能补跑选股", html)
         self.assertIn("不能补跑顶部判断", html)
-        self.assertNotIn("./run.py select --date 2026-11-15", html)
+        self.assertNotIn("./run.py select --date 2026-10-02", html)
 
     def test_single_run_does_not_join_batch(self):
         """单只跑（kind=single）不进批次统计，也不覆盖批量那一次。"""
@@ -1702,6 +1707,242 @@ class DaySeriesTest(unittest.TestCase):
         self.assertEqual(nxt["first"], full["points"][100]["date"])
         # 边界：已经从最新往后翻，db_last 还是全表最大日期
         self.assertEqual(nxt["db_last"], full["db_last"])
+
+
+class TestExclude(WebCase):
+    """选股页名称后的「排除」：本页灰显、其余页面不显示、随时能取消。
+
+    这一条的语义值得钉死——它是**唯一会写 `results.db` 的入口**：
+      * 写的只有 `excluded` 一张表，工具结果表一行都不能动；
+      * 选股页必须留着那行（否则勾了就再也找不到取消的入口）；
+      * 周期 / 质量 / 顶部 / 综合评估是"不显示"，不是"变灰"。
+    """
+
+    SYMBOL = "sh600019"
+
+    def _exclude(self, client, on=True):
+        return client.post("/exclude", json={"symbol": self.SYMBOL,
+                                             "name": "宝钢股份", "on": on})
+
+    def test_select_keeps_the_row_and_shows_the_box(self):
+        """勾选框常驻；初次打开是没勾的、行也不灰。"""
+        html = self.client().get("/select").get_data(as_text=True)
+        self.assertIn("excl-box", html)
+        self.assertIn('data-excluded="0"', html)
+        self.assertNotIn('data-excluded="1"', html)
+
+    def test_excluded_row_turns_grey_but_stays(self):
+        """排除之后：行还在、标成 excluded、勾选框是选中状态。"""
+        client = self.client()
+        self.assertTrue(self._exclude(client).get_json()["ok"])
+        html = client.get("/select").get_data(as_text=True)
+        self.assertIn('data-excluded="1"', html)
+        self.assertIn("stock-row excluded", html)
+        self.assertRegex(html, r'data-name="宝钢股份"\s+checked')
+        self.assertIn("已排除 <span id=\"select-excl\">1</span>", html)
+
+    def test_other_pages_drop_the_stock(self):
+        """四个工具页 + 综合评估：这只票直接不出现（不是灰显）。"""
+        client = self.client()
+        self._exclude(client)
+        for page in ("/cycle", "/quality", "/top", "/review"):
+            with self.subTest(page=page):
+                html = client.get(page).get_data(as_text=True)
+                self.assertNotIn(self.SYMBOL, html)
+                self.assertIn("已排除 1 只", html)      # 顶栏得说一声少了几只
+
+    def test_restore_brings_it_back(self):
+        """取消排除：五处全部回到原样，`excluded` 表里不留行。"""
+        client = self.client()
+        self._exclude(client)
+        self.assertEqual(self._exclude(client, on=False).get_json()["n"], 0)
+        for page in ("/select", "/cycle", "/quality", "/top", "/review"):
+            with self.subTest(page=page):
+                self.assertIn(self.SYMBOL, client.get(page).get_data(as_text=True))
+        from web import db as webdb
+        self.assertEqual(webdb.excluded_map(self.db_path), {})
+
+    def test_result_tables_are_untouched(self):
+        """排除只写 `excluded`，工具的结论表一行都不能少。"""
+        client = self.client()
+        self._exclude(client)
+        conn = results_db.connect(self.db_path)
+        try:
+            before = conn.execute("select count(*) from select_result").fetchone()[0]
+            has = conn.execute("select count(*) from sqlite_master "
+                               "where type='table' and name='excluded'").fetchone()[0]
+            name = conn.execute("select name from excluded where symbol=?",
+                                (self.SYMBOL,)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(before, 1)
+        self.assertEqual(has, 1)
+        self.assertEqual(name, "宝钢股份")
+
+    def test_get_form_redirects_back(self):
+        """无 JS 的场景：GET 也能排除，然后 302 回站内页。"""
+        client = self.client()
+        r = client.get(f"/exclude?symbol={self.SYMBOL}&on=1&back=/quality")
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(r.headers["Location"].endswith("/quality"))
+        self.assertNotIn(self.SYMBOL,
+                         client.get("/quality").get_data(as_text=True))
+
+    def test_open_redirect_is_ignored(self):
+        """`back=//evil.com` 不许跳出去，退回选股页。"""
+        client = self.client()
+        r = client.get(f"/exclude?symbol={self.SYMBOL}&on=1&back=//evil.com")
+        self.assertTrue(r.headers["Location"].endswith("/select"))
+
+    def test_missing_symbol_rejected(self):
+        client = self.client()
+        r = client.post("/exclude", json={"on": True})
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(r.get_json()["ok"])
+
+
+class TestFridayBatches(WebCase):
+    """批次列表只认周五：平时试跑的日期既不列，也不当"最新批次"。
+
+    周五盘后那一批是正式结论；周三为了调参跑的那遍、周日补验的那遍，
+    基准日就是当天。混在一张表里，"这周的票是哪一行"就得靠推理。
+    """
+
+    def _two_batches(self):
+        _save_demo(self.db_path, date="2026-11-11")   # 周三：试跑
+        _save_demo(self.db_path, date="2026-11-13")   # 周五：正式
+
+    def test_only_friday_is_listed(self):
+        self._two_batches()
+        html = self.client(with_data=False).get("/batches").get_data(as_text=True)
+        self.assertIn("2026-11-13", html)
+        self.assertNotIn("2026-11-11", html)
+
+    def test_latest_batch_skips_the_test_date(self):
+        """工具页的默认批次也跳过试跑：否则首页停在周五，点进选股却停在周三。"""
+        self._two_batches()
+        html = self.client(with_data=False).get("/select").get_data(as_text=True)
+        self.assertIn("2026-11-13", html)
+        self.assertNotIn("2026-11-11", html)
+
+    def test_backfilled_friday_still_counts(self):
+        """周五当天没跑、过几天用 `--date 2026-11-06` 补跑：基准日仍是那个周五，
+        所以照样是正式批次——不列不删的话，补跑就白跑了。
+
+        `_save_demo()` 的 `started_at` 是"现在"（不是 11-06），正是补跑的形态：
+        判定只看基准日，不看是哪天按的回车。
+        """
+        _save_demo(self.db_path, date="2026-11-06")
+        conn = results_db.connect(self.db_path)
+        try:
+            self.assertEqual(
+                results_db.prune_test_batches(conn, apply=True)["runs"], 0)
+        finally:
+            conn.close()
+        html = self.client(with_data=False).get("/batches").get_data(as_text=True)
+        self.assertIn("2026-11-06", html)
+
+    def test_prune_deletes_only_non_friday_batch(self):
+        """`prune_test_batches()`：周五的批量一行不动，非周五的批量连结果一起删；
+        单只运行（kind='single'）不在清理范围里。"""
+        self._two_batches()
+        _save_demo(self.db_path, date="2026-11-18", kind="single")   # 周三单只
+        conn = results_db.connect(self.db_path)
+        try:
+            preview = results_db.prune_test_batches(conn, apply=False)
+            self.assertEqual(preview["dates"], ["2026-11-11"])
+            self.assertFalse(preview["applied"])
+
+            out = results_db.prune_test_batches(conn, apply=True)
+            self.assertTrue(out["applied"])
+            self.assertEqual(out["runs"], 4)          # 四个工具各一次
+            left = {r[0] for r in conn.execute(
+                "select target_date from run where kind='batch'").fetchall()}
+            self.assertEqual(left, {"2026-11-13"})
+            singles = conn.execute(
+                "select count(*) from run where kind='single'").fetchone()[0]
+            self.assertEqual(singles, 4)
+            # 再跑一次：没有可删的，不该报错也不该动周五那批
+            self.assertEqual(results_db.prune_test_batches(conn, apply=True)["runs"], 0)
+        finally:
+            conn.close()
+
+
+class TestBatchFollow(WebCase):
+    """批次选择要**跟着人走**：在选股页挑了 11-20，点去周期/质量也停在 11-20。
+
+    这是跨模块的状态，只能是 cookie（跟市值过滤同一套理由）。不带 cookie 时
+    每个模块各自退回"最新一批"，四个模块就对不上同一个时点了。
+    """
+
+    def _two_batches(self):
+        _save_demo(self.db_path, "2026-11-20")
+        _save_demo(self.db_path, "2026-11-27")
+
+    @staticmethod
+    def _selected(html: str) -> str:
+        m = re.search(r'<option value="([\d-]+)"\s+selected', html)
+        return m.group(1) if m else ""
+
+    def test_default_is_latest(self):
+        client = self.client(with_data=False)
+        self._two_batches()
+        for path in ("/select", "/quality", "/cycle", "/top", "/review"):
+            self.assertEqual(self._selected(client.get(path).get_data(as_text=True)),
+                             "2026-11-27", path)
+
+    def test_pick_follows_across_modules(self):
+        client = self.client(with_data=False)
+        self._two_batches()
+        resp = client.get("/select?date=2026-11-20")
+        self.assertIn("batch_date=2026-11-20", resp.headers.get("Set-Cookie", ""))
+        # 导航链接本身不带 ?date=：能停在 11-20 全靠 cookie
+        for path in ("/quality", "/cycle", "/top", "/review", "/select"):
+            html = client.get(path).get_data(as_text=True)
+            self.assertEqual(self._selected(html), "2026-11-20", path)
+
+    def test_single_run_remembers_its_date(self):
+        client = self.client(with_data=False)
+        self._two_batches()
+        conn = results_db.connect(self.db_path)
+        try:
+            run_id = conn.execute(
+                "select id from run where target_date='2026-11-20'"
+                " and kind='batch' order by id limit 1").fetchone()[0]
+        finally:
+            conn.close()
+        client.get(f"/select?run={run_id}")
+        self.assertEqual(self._selected(client.get("/quality").get_data(as_text=True)),
+                         "2026-11-20")
+
+    def test_latest_link_forgets_the_pick(self):
+        client = self.client(with_data=False)
+        self._two_batches()
+        client.get("/select?date=2026-11-20")
+        resp = client.get("/quality?latest=1")
+        self.assertEqual(self._selected(resp.get_data(as_text=True)), "2026-11-27")
+        self.assertIn("batch_date=;", resp.headers.get("Set-Cookie", "").replace(
+            "batch_date=; ", "batch_date=;"))
+        # 清掉之后默认回到最新，不用再点一次
+        self.assertEqual(self._selected(client.get("/top").get_data(as_text=True)),
+                         "2026-11-27")
+
+    def test_stale_cookie_falls_back_to_latest(self):
+        """cookie 记着的那批被清掉了（试跑批次），不能拿它去渲染一张空表。"""
+        client = self.client(with_data=False)
+        self._two_batches()
+        client.set_cookie("batch_date", "2026-11-06",
+                          domain="localhost")
+        html = client.get("/quality").get_data(as_text=True)
+        self.assertEqual(self._selected(html), "2026-11-27")
+        self.assertIn("宝钢股份", html)
+
+    def test_viewing_latest_does_not_pin_the_cookie(self):
+        """只是看了一眼最新批，不该写成"以后都看这批"，否则新一批跑了会被挡住。"""
+        client = self.client(with_data=False)
+        self._two_batches()
+        resp = client.get("/select")
+        self.assertNotIn("batch_date=", resp.headers.get("Set-Cookie", ""))
 
 
 if __name__ == "__main__":

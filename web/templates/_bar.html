@@ -30,8 +30,22 @@
     <a class="pick-mv-off" href="{{ url_for('mvcap', on=0, back=request.full_path) }}">取消过滤</a>
   </span>
   {% endif %}
+  {# 批次是"跟着人走"的（存在 cookie 里，见 app.py 的 BATCH_COOKIE）：
+     在这里挑了哪一批，点「周期」「质量」过去也停在同一批。
+     这条链接是唯一的出口——带上 `latest=1`，cookie 清掉，之后默认又跟最新。 #}
   {% if cur_date and cur_date != batches[0].date %}
-  <a class="pick-latest" href="{{ request.path }}">回到最新批次</a>
+  <a class="pick-latest" href="{{ request.path }}?latest=1"
+     title="清除记住的批次，之后各模块默认都看最新一批">回到最新批次</a>
+  {% endif %}
+  {# 排除名单是全局的（写在 results.db 里，换浏览器也还在），四个工具页和
+     综合评估都按它滤行，所以得说一声"少了几只"——不说，名单凭空少两行
+     只会被当成数据丢了。恢复只能在选股页那一排勾选框里做，这里给个入口。
+     `/extreme` 不算：它是全市场价格，排除只管"名单"，那里一只都不藏。 #}
+  {% if excluded and request.path != '/extreme' %}
+  <span class="pick-meta pick-mv pick-excl">
+    <span class="chip muted">已排除 {{ excluded|length }} 只</span>
+    <a class="pick-mv-off" href="{{ url_for('select') }}">去选股页取消</a>
+  </span>
   {% endif %}
 </form>
 {% endif %}

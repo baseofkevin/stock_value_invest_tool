@@ -1030,11 +1030,50 @@ def cmd_single(action: str):
 # 看板
 # ---------------------------------------------------------------------------
 
+def _prune_test_batches(when: str) -> None:
+    """清掉非周五的批量结果（看板启停时各扫一次）。
+
+    为什么放在看板的启停上、而不是定时任务：这台机器上"系统关闭"就是
+    `./run.py web` 那个进程结束。周五盘后跑完 all、看完、Ctrl-C——那一下
+    正好是"这一批要收尾了"的时刻，顺手把周四调参留下的那几个批次清掉，
+    下次打开首页就只剩周五的行。
+
+    启动时也扫一遍是为了兜底：上次被 kill -9（或者直接关终端）时 finally
+    没跑到，残留的试跑批次会跟着进这一轮。清理按基准日判断，只动
+    `kind='batch'`，个股页的单只结果不受影响。
+
+    失败只 warn 不抛：看板都起来了，不该因为清理没成功就退出。
+    """
+    try:
+        from stock_data_fetch import results as results_db
+        conn = results_db.connect(DB_PATH)
+    except Exception as exc:                       # noqa: BLE001 - 清不了不影响看板
+        say(f"（{when}清理试跑批次失败：{exc}）")
+        return
+    try:
+        out = results_db.prune_test_batches(conn, apply=True)
+    except Exception as exc:                       # noqa: BLE001 - 同上
+        say(f"（{when}清理试跑批次失败：{exc}）")
+        return
+    finally:
+        conn.close()
+    if out["runs"]:
+        days = "、".join(out["dates"])
+        say(f"🧹 {when}清理试跑批次：{days}（非周五）· "
+            f"{out['runs']} 次运行 / {out['rows']} 行结果已删")
+
+
 def cmd_web(args) -> int:
     """起本地看板。
 
     **不套 Tee**：Tee 是给"跑完就退出"的四步用的，看板是长驻进程，
     套上它反而让 Ctrl-C 退出后日志文件留着半截。Flask 自己的访问日志够用。
+
+    进入前和退出后各清一次非周五的试跑批次（见 `_prune_test_batches`）。
+    退出那条路要照顾好三种结束方式：Ctrl-C（`KeyboardInterrupt`）、
+    `kill`（SIGTERM，默认不抛异常也不走 finally，得自己转成 KeyboardInterrupt）、
+    以及 `app.run()` 自己返回——所以清理放在 `finally` 里，SIGTERM 只是
+    把它"叫醒"。
     """
     try:
         from web.app import create_app
@@ -1044,9 +1083,22 @@ def cmd_web(args) -> int:
         say(f"   {sys.executable} -m pip install flask")
         return 2
     app = create_app(DB_PATH)
+    _prune_test_batches("启动时")
+
+    def _on_term(_signum, _frame):
+        raise KeyboardInterrupt
+
+    try:
+        signal.signal(signal.SIGTERM, _on_term)
+    except (ValueError, OSError):                  # 非主线程 / 平台不支持
+        pass
     say(f"看板：http://{args.host}:{args.port}   结果库 {DB_PATH}")
-    say("       Ctrl-C 退出")
-    app.run(host=args.host, port=args.port, debug=getattr(args, "debug", True))
+    say("       Ctrl-C 退出（退出时会清掉非周五的试跑批次）")
+    try:
+        app.run(host=args.host, port=args.port,
+                debug=getattr(args, "debug", True))
+    finally:
+        _prune_test_batches("退出时")
     return 0
 
 

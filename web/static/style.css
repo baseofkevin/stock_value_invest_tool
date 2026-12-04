@@ -237,6 +237,33 @@ a:hover{text-decoration:underline}
   padding:3px 9px}
 .select-filter button:hover{background:#ccfbf1}
 .select-empty{padding:26px;text-align:center;color:var(--muted);font-size:12.5px}
+.excl-hint{color:#b45309;font-weight:600}
+/* 名称后面的「排除」：一颗空心小方块 + 两个字，常驻但压得很轻——
+   它是随时可点的开关，不该跟股票名抢注意力。勾上后变成实心灰。 */
+.excl{display:inline-flex;align-items:center;gap:4px;margin-left:8px;
+  font-size:11px;font-weight:500;color:#94a3b8;cursor:pointer;
+  user-select:none;vertical-align:2px;transition:color .15s ease}
+.excl:hover{color:#b45309}
+.excl-box{appearance:none;-webkit-appearance:none;width:12px;height:12px;
+  margin:0;border:1px solid #cbd5e1;border-radius:3px;background:#fff;
+  cursor:pointer;position:relative;flex:0 0 auto;transition:background .15s ease,
+  border-color .15s ease}
+.excl-box:hover{border-color:#f0b27a}
+.excl-box:checked{background:#94a3b8;border-color:#94a3b8}
+.excl-box:checked::after{content:"";position:absolute;left:3px;top:0;
+  width:4px;height:8px;border:solid #fff;border-width:0 1.6px 1.6px 0;
+  transform:rotate(45deg)}
+.excl-box:focus-visible{outline:2px solid #b45309;outline-offset:2px}
+.excl-box:disabled{cursor:progress;opacity:.5}
+/* 被排除的行：整行压灰（跟 .dim 一个灰度），但**留在原位**——
+   这一页的勾选框是唯一能取消的地方，行一旦藏了就再没有入口。
+   名称那道删除线是刻意的：不说"灰了"也可能只是一条普通状态。 */
+tr.stock-row.excluded td{color:#94a3b8;opacity:.62}
+tr.stock-row.excluded td.code{color:#b6c0cd}
+tr.stock-row.excluded td.name{text-decoration:line-through;
+  text-decoration-color:#cbd5e1;text-decoration-thickness:1px}
+tr.stock-row.excluded td.name .excl{opacity:1;color:#94a3b8}
+tr.stock-row.excluded .quote-link{color:#b6c0cd}
 table.grid{width:100%;border-collapse:collapse;font-size:13px}
 table.grid th{
   text-align:left;font-weight:600;font-size:11.5px;color:var(--muted);

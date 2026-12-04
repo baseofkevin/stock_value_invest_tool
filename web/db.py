@@ -6,11 +6,14 @@
 
 三条约定：
 
-1. **一律只读**（`mode=ro`）。网站不该成为第二个写库的进程：`results.db`
+1. **取数一律只读**（`mode=ro`）。网站不该成为第二个写库的进程：`results.db`
    是 WAL 模式，工具在写、Front 在读，很容易踩到 "database is locked"。
    只读连接不会加写锁，也不会顺手把 -wal 文件 checkpoint 掉。
    连 schema 升级（`results.py` 的 `_migrate`）也不在这里做——老库缺 `kind`
    列时这里退化成"全按批量算"，页面照常开，升级交给下一次跑工具。
+   **唯一的写**是 `excluded` 表（个人排除名单）：那是人在页面上点的，
+   不落盘就白点了。写只走 `connect_rw()`，一次 UPSERT / DELETE、写完就关，
+   而且不碰工具写的任何表——工具在跑的时候点一下排除，也不会卡住它。
 2. **批次 = 基准日**（`run.target_date`）。每周五盘后那一批票是一个批次，
    看板默认停在最新批次，也能往上翻历史批次。批次只统计 `kind='batch'`
    的运行，单只随手的结论不混进周五那一批。
@@ -89,6 +92,108 @@ def connect(db: str | Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+# ------------------------------------------------------- 排除名单（本层唯一的写）
+
+EXCLUDED_TABLE = "excluded"
+"""个人排除名单：`symbol` 主键，只影响看板**显示**。
+
+为什么要有这张表：四个工具的结果是机器算的，但"这只票我不看了"是人的判断，
+跨页面、跨批次都得成立。它不属于任何一次运行，所以不能塞进 `run` / `*_result`
+的 payload（下一次跑就被覆盖），也不该只存在 cookie 里（换个浏览器就没了）。
+
+为什么它**不参与裁决**：`summary()` / `counts()` / 工具自己的名单都不看它，
+只在渲染前把行滤掉。所以"取消排除"永远能把票原样看回来——库里一条结论
+都没动过，也没有"排除后重跑一遍"这种副作用。
+"""
+
+
+def connect_rw(db: str | Path | None = None) -> sqlite3.Connection:
+    """可写连接，**只给排除名单用**（`set_excluded()`）。
+
+    模块开头那条"取数一律只读"的规矩不为它破例：页面读数据仍然全走
+    `mode=ro`；这里开的是**短命**读写连接，一次 UPSERT / DELETE，用完立刻关。
+    WAL 下写不挡读，工具那边该写还写。
+    """
+    p = Path(db or DEFAULT_DB)
+    conn = sqlite3.connect(str(p), timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def excluded(conn) -> dict[str, dict]:
+    """排除名单 `{symbol: {"name":…, "created_at":…}}`。
+
+    表还没建（老库 / 从没排除过任何票）→ 空 dict，页面照常开。
+    这也是 `set_excluded()` 才建表的原因：读的一侧不能因为"少一张表"报错。
+    """
+    if conn is None or not _has(conn, EXCLUDED_TABLE):
+        return {}
+    try:
+        rows = conn.execute(
+            f"select symbol, name, created_at from {EXCLUDED_TABLE}").fetchall()
+    except sqlite3.Error:
+        return {}
+    return {r["symbol"]: {"name": r["name"], "created_at": r["created_at"]}
+            for r in rows}
+
+
+def excluded_map(db: str | Path | None = None) -> dict[str, dict]:
+    """自己开只读连接读一遍再关：给"每个请求只要一份"的场景用。
+
+    页面里的取数走路由那条连接（`excluded(conn)`）；这个包一层是给
+    `before_request` 准备的——那条路没有现成连接，也不该把连接挂到 `g` 上。
+    """
+    try:
+        conn = connect(db)
+    except (FileNotFoundError, sqlite3.Error):
+        return {}
+    try:
+        return excluded(conn)
+    finally:
+        conn.close()
+
+
+def set_excluded(symbol: str, on: bool = True, name: str | None = None,
+                 db: str | Path | None = None) -> dict[str, dict]:
+    """排除 / 恢复一只票，返回**操作之后**的整份名单。
+
+    `on=False` 走 DELETE，不打个 `done=0` 的标记留着：这张表只回答
+    "现在哪些票被排除了"，恢复就是"没有这一行"，留历史只会让下次读的人
+    还要多判断一次。
+
+    返回整份名单是为了让路由直接回给前端（`n` = 现在的排除只数），
+    省一次"写完再读"的额外请求。
+    """
+    sym = str(symbol or "").strip()
+    if not sym:
+        raise ValueError("symbol 不能为空")
+    conn = connect_rw(db)
+    try:
+        with conn:                                # 只管提交/回滚，不关连接
+            conn.execute(
+                f"create table if not exists {EXCLUDED_TABLE} ("
+                "  symbol     text primary key,"
+                "  name       text,"
+                "  created_at text not null)")
+            if on:
+                # 重复点排除不该报错，也不该把 created_at 冲掉：那记的是
+                # "我什么时候开始不看它"，比最后一次点击有意义。
+                # `name` 用参数再传一次而不是 `excluded.name`——表名恰好和
+                # UPSERT 里那张伪表同名，写着容易看错（谁指谁全凭上下文）。
+                conn.execute(
+                    f"insert into {EXCLUDED_TABLE}(symbol, name, created_at)"
+                    " values(?,?,?)"
+                    " on conflict(symbol) do update set name=coalesce(?, name)",
+                    (sym, (name or "").strip() or None,
+                     dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                     (name or "").strip() or None))
+            else:
+                conn.execute(f"delete from {EXCLUDED_TABLE} where symbol=?", (sym,))
+    finally:
+        conn.close()
+    return excluded_map(db)
 
 
 # ---------------------------------------------------------------- 共享库（只读）
@@ -643,13 +748,46 @@ def summary(conn, date: str | None = None) -> list[dict]:
 
 # ------------------------------------------------------------------ 批次
 
+#: 正式批次的基准日：周五（`date.weekday()` 的 4）。
+#: 其它日期的批量运行是平时调参试跑，首页不列、也不当"最新批次"，
+#: 看板退出时由 `run.py` 清掉（`stock_data_fetch.results.prune_test_batches`）。
+OFFICIAL_WEEKDAY = 4
+
+
+def is_official_batch(date) -> bool:
+    """基准日是不是周五。解析不了的日期一律算"不是"（宁可不列，也不误导）。"""
+    try:
+        return dt.date.fromisoformat(str(date).strip()).weekday() == OFFICIAL_WEEKDAY
+    except (TypeError, ValueError):
+        return False
+
+
+def batch_exists(conn, date) -> bool:
+    """这个基准日还在不在批次表里（且是周五的正式批次）。
+
+    只给"cookie 里记着的批次还用不用得上"这一件事用：库被清理过、或者
+    cookie 是从另一台机器带过来的，记着的日期可能已经查不到任何结果。
+    """
+    if not date or not is_official_batch(date):
+        return False
+    row = conn.execute(
+        f"select 1 from run r where {_kind_expr(conn)}=? and r.target_date=?"
+        " limit 1", (KIND_BATCH, str(date).strip())).fetchone()
+    return row is not None
+
+
 def batch_date(conn, skip: int = 0) -> str | None:
-    """最新（或第 skip 新）的批次基准日。"""
+    """最新（或第 skip 新）的**正式**批次基准日（周五）。
+
+    跳过试跑批次不是洁癖：首页列的是周五那批，点进选股页却默认停在周三的
+    试跑批次上，人会以为"这周的名单变了"。两边必须是同一个"最新批次"。
+    """
     rows = conn.execute(
         f"select distinct r.target_date from run r "
-        f"where {_kind_expr(conn)}=? order by r.target_date desc limit ?",
-        (KIND_BATCH, skip + 1)).fetchall()
-    return rows[-1][0] if len(rows) > skip else None
+        f"where {_kind_expr(conn)}=? order by r.target_date desc",
+        (KIND_BATCH,)).fetchall()
+    dates = [r[0] for r in rows if is_official_batch(r[0])]
+    return dates[skip] if len(dates) > skip else None
 
 
 #: 历史表**表头**的阈值说明（悬停看）。写在这里而不是模板里：阈值是这套方法的
@@ -1277,12 +1415,16 @@ def day_series(n: int = TURNOVER_DAYS, db: str | Path | None = None,
 
 
 def batches(conn, limit: int = 52) -> list[dict]:
-    """批次列表（每个基准日一条），新的在前。
+    """批次列表（每个基准日一条），新的在前。**只列周五的正式批次。**
 
     "批次"取的是**基准日**而不是"某天几点跑的"：周五盘后那一批票，
     四个工具的 `target_date` 都是那个周五，这就是同一批。同一批次里
     重复跑（改了参数重算）会追加新的 run，这里只取每个工具的最新一次，
     但"跑过几次"单独记下来——重跑本身是值得知道的信息。
+
+    非周五的批量结果是平时调参、验数据跑出来的**测试批次**：它们混在这张表里
+    只会让"这周的票是哪一行"变成一道推理题。所以这里直接跳过——
+    库那边由 `run.py` 在看板启停时清掉（`results.prune_test_batches`）。
     """
     rows = conn.execute(
         f"select r.id, r.tool, r.target_date, r.started_at, r.n_ok, r.n_fail, "
@@ -1292,6 +1434,8 @@ def batches(conn, limit: int = 52) -> list[dict]:
     groups: dict[str, dict] = {}
     for row in rows:
         date = row["target_date"]
+        if not is_official_batch(date):
+            continue                                # 平时试跑的，不进批次列表
         g = groups.get(date)
         if g is None:
             if len(groups) >= limit:
