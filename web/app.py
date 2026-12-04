@@ -15,7 +15,7 @@
     /cycle       周期：三个判断的分布 + 毛利率波动 × 弹性散点
     /quality     质量：Q × V 散点（结论用颜色区分）+ 结论分布
     /top         顶部：距 250 日高点的横条（谁在高位）+ 四因子状态矩阵
-    /review      综合评估：硬门槛（只做标识）+ 赔率分（排序），标出「可以开始研究」的票
+    /review      评估：硬门槛（只做标识）+ 赔率分（排序），标出「可以开始研究」的票
     /extreme       冷热极点：**results.db** 的全市场价格/估值（按日横截面 + 每日摘要）
     /book        原书学习：《成功投资的五条法则》全书页（static 下的自包含 HTML，
                  只在末尾补一个「返回看板」浮标，正文一个字不动）
@@ -585,8 +585,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         return {"nav": [
             ("/batches", "首页"), ("/select", "选股"),
             ("/cycle", "周期"), ("/quality", "质量"), ("/top", "顶部"),
-            ("/review", "综合评估"), ("/extreme", "冷热极点"),
-            ("/trend", "A股大势"), ("/book", "原书学习"),
+            ("/review", "评估"), ("/trend", "A股大势"),
+            ("/extreme", "冷热极点"), ("/book", "原书学习"),
         ], "excluded": getattr(g, "excluded", {}) or {}}
 
     def _remembered_date(conn) -> str | None:
@@ -792,6 +792,24 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 turnover_day=db.day_series(),
                 start=start or "", end=end or "",
                 cur_date=db.batch_date(c), batches=db.batches(c), meta=None)
+
+    @app.route("/trend/week.json")
+    def trend_week_json():
+        """`/trend` 周视图翻页 / 换跨度 / 跳日期时按需取的那一段。
+
+        周线从 2015-03 起已经 600 多根，首屏只画最近 260 根（5 年）：想往回看
+        2015–2021，光有"最近 N 根"够不着，所以跟日视图一样开一个按窗口取数的口子。
+        翻页时不重刷整页——滚动位置、当前周/日视图、表格的日期筛选都得留着。
+
+        口径与首屏那个 `db.turnover_series()` 是**同一个函数**，不存在两套算法。
+        参数脏了（非日期、起止颠倒、n 离谱）一律退回默认窗口，不给 500。
+        """
+        n = request.args.get("n", type=int) or db.TURNOVER_WEEKS
+        start = _iso_or_none(request.args.get("start"))
+        end = _iso_or_none(request.args.get("end"))
+        if start and end and start > end:
+            start, end = end, start
+        return jsonify(db.turnover_series(n=n, start=start, end=end))
 
     @app.route("/trend/day.json")
     def trend_day_json():

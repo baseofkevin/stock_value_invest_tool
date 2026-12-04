@@ -1157,8 +1157,9 @@ def _quantile(values: list[float], pct: float) -> float:
 
 
 def turnover_series(n: int = TURNOVER_WEEKS, db: str | Path | None = None,
-                    today: str | None = None) -> dict:
-    """沪深300 最近 n 周换手率 + 逐周三档线 + 周收盘价。读不到就给空壳。
+                    today: str | None = None, *, start: str | None = None,
+                    end: str | None = None) -> dict:
+    """沪深300 某一段**周线**换手率 + 逐周三档线 + 周收盘价。读不到就给空壳。
 
     `dry_line` 是一个数（1%）；`low` / `high` / `heavy` 都是**逐周**的值——
     缩量线 / 放量线 / 天量线 = 该周往前 52 周的换手中位数 × 0.9 / 1.1 / 1.5，
@@ -1170,6 +1171,22 @@ def turnover_series(n: int = TURNOVER_WEEKS, db: str | Path | None = None,
 
     `partial_index` 指向「本周还没走完」的那根（周中才有，周五盘后为 None）。
     它照样画（价格是真的），但量能不能按它判，页面上画成空心点、悬停说明。
+
+    为什么要能指定区间
+    ------------------
+    周线从 2015-03 起已经 600 多根，页面只画最近 260 根（5 年），更早的一直
+    够不着。所以窗口的四种口子和 `day_series()` 完全一致：
+
+    | 传入 | 画哪一段 |
+    |---|---|
+    | 都不传 | 最后 `n` 周（默认 260 根，和以前一样） |
+    | 只给 `end` | `end`（含）往前 `n` 周 |
+    | 只给 `start` | `start`（含）往后 `n` 周 |
+    | 两个都给 | 这段区间里的全部，`n` 只作上限 |
+
+    **滚动线一律向左多取 52 周**：窗口最左那根的三条线也要有完整窗口，否则
+    图左端会出现一段"窗口不够、线偏低"的假台阶。所以任何一段的图都自洽，
+    不因为"从哪儿开始看"而改变线的位置。
     """
     empty = {"weeks": [], "q10": None, "q90": None, "q95": None,
              "dry_line": TURNOVER_DRY_LINE,
@@ -1177,7 +1194,8 @@ def turnover_series(n: int = TURNOVER_WEEKS, db: str | Path | None = None,
              "low_series": [], "high_series": [], "heavy_series": [],
              "median52": None, "partial_index": None,
              "n": 0, "latest": None, "latest_value": None,
-             "latest_close": None, "close_min": None, "close_max": None}
+             "latest_close": None, "close_min": None, "close_max": None,
+             "first": None, "db_first": None, "db_last": None}
     p = Path(db or SHARED_DB)
     if not p.exists():
         return empty
@@ -1185,38 +1203,77 @@ def turnover_series(n: int = TURNOVER_WEEKS, db: str | Path | None = None,
         conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
     except sqlite3.Error:
         return empty
+    n = max(TURNOVER_HEAVY_WIN, min(int(n), WEEK_MAX_N))
+    cols = "date, turnover, pct_chg, close"
+    base = ("from market_index_week "
+            "where symbol='sh000300' and turnover is not null")
     try:
-        # 多取 52 行再截掉：最早画出来的那根周线，它的三条线也要有完整的 52 周
-        # 窗口，否则图的左端会是一段"窗口不够、线偏低"的假台阶。
-        rows = conn.execute(
-            "select date, turnover, pct_chg, close from market_index_week "
-            "where symbol='sh000300' and turnover is not null "
-            "order by date desc limit ?",
-            (int(n) + TURNOVER_HEAVY_WIN,)).fetchall()
+        bounds = conn.execute(f"select min(date), max(date) {base}").fetchone()
+        db_first, db_last = bounds[0], bounds[1]
+
+        # 四种窗口各捞各的，共同点：都靠 desc + limit 命中尾部（或头部），
+        # 再 reverse 成正序，最后按 offset 切掉为了算线而多捞的那截。
+        if start and end:
+            span = conn.execute(
+                f"select count(*) {base} and date >= ? and date <= ?",
+                (start, end)).fetchone()[0]
+            rows = conn.execute(
+                f"select {cols} {base} and date <= ? order by date desc limit ?",
+                (end, span + TURNOVER_HEAVY_WIN)).fetchall()
+            rows.reverse()
+            offset = max(0, len(rows) - span)
+        elif start:
+            # 往后翻：`start` 之前多捞 52 周纯为算线，不画。
+            pre = conn.execute(
+                f"select {cols} {base} and date < ? order by date desc limit ?",
+                (start, TURNOVER_HEAVY_WIN)).fetchall()
+            pre.reverse()
+            body = conn.execute(
+                f"select {cols} {base} and date >= ? order by date asc limit ?",
+                (start, n)).fetchall()
+            rows = pre + body
+            offset = len(pre)
+        elif end:
+            rows = conn.execute(
+                f"select {cols} {base} and date <= ? order by date desc limit ?",
+                (end, n + TURNOVER_HEAVY_WIN)).fetchall()
+            rows.reverse()
+            offset = max(0, len(rows) - n)   # 数据不足 n 根时 offset 会是负数，别去裁左端
+        else:
+            rows = conn.execute(
+                f"select {cols} {base} order by date desc limit ?",
+                (n + TURNOVER_HEAVY_WIN,)).fetchall()
+            rows.reverse()
+            offset = max(0, len(rows) - n)   # 数据不足 n 根时 offset 会是负数，别去裁左端
     except sqlite3.Error:
         return empty
     finally:
         conn.close()
-    if not rows:
+    if not rows or offset >= len(rows):
         return empty
 
-    rows.reverse()
     vals = [float(t) for _, t, _, _ in rows]
     total = len(rows)
-    # 最后一根如果是「本周至今」，它自己的三天换手不能参与自己的 52 周中位——
+    # 最后一根如果是「本周至今」，它自己的几天换手不能参与自己的 52 周中位——
     # 那是拿一天的量去拉低水位。按"不含它自己"算，等于这条线停在上一完整周，
     # 与 `rules.split_partial` 摘掉它再判的口径完全一致。
-    part_idx = total - 1 if _running_week(str(rows[-1][0]), today) else None
+    # 只认**全表最后一根**：翻到 2019 年的窗口时，末尾那根早就定稿了。
+    part_idx = (total - 1
+                if str(rows[-1][0]) == str(db_last)
+                and _running_week(str(rows[-1][0]), today) else None)
     lines = [_volume_lines(vals[:i] if i == part_idx else vals[:i + 1])
              for i in range(total)]
     low = [None if x is None else x["low"] for x in lines]
     high = [None if x is None else x["high"] for x in lines]
     heavy = [None if x is None else x["heavy"] for x in lines]
-    cut = slice(-int(n), None)
+    cut = slice(offset, None)
     rows, vals = rows[cut], vals[cut]
     low, high, heavy = low[cut], high[cut], heavy[cut]
-    # 截断后再把下标挪回窗口内
-    part_idx = None if part_idx is None else part_idx - max(0, total - len(rows))
+    # 截断后再把下标挪回窗口内（`offset` 之前那截只用来算线）
+    if part_idx is not None:
+        part_idx -= offset
+        if part_idx < 0:
+            part_idx = None
     closes = [float(c) for _, _, _, c in rows if c is not None]
     recent = vals[-TURNOVER_HEAVY_WIN:]
     return {
@@ -1242,7 +1299,19 @@ def turnover_series(n: int = TURNOVER_WEEKS, db: str | Path | None = None,
         "latest_close": None if rows[-1][3] is None else round(float(rows[-1][3]), 2),
         "close_min": round(min(closes), 2) if closes else None,
         "close_max": round(max(closes), 2) if closes else None,
+        # 这一段的两头，外加全表的两头——前端靠后者决定"前一段/后一段"置不置灰。
+        "first": str(rows[0][0]),
+        "db_first": str(db_first) if db_first else None,
+        "db_last": str(db_last) if db_last else None,
     }
+
+
+WEEK_MAX_N = 2000
+"""周线窗口一次最多画多少根（`start` + `end` 都给了时作上限）。
+
+260 周摊在 1000px 上已经 3.8px/根，再多就只剩一团墨；2000 根只是防呆上限
+（全表 600 多根），别指望真用它看全体历史——那是表格和翻页的事。
+"""
 
 
 DAY_MAX_N = 1300
@@ -1349,13 +1418,13 @@ def day_series(n: int = TURNOVER_DAYS, db: str | Path | None = None,
                 f"select {cols} {base} and date <= ? order by date desc limit ?",
                 (end, n + TURNOVER_DAY_WIN)).fetchall()
             rows.reverse()
-            offset = len(rows) - n
+            offset = max(0, len(rows) - n)   # 数据不足 n 根时 offset 会是负数，别去裁左端
         else:
             rows = conn.execute(
                 f"select {cols} {base} order by date desc limit ?",
                 (n + TURNOVER_DAY_WIN,)).fetchall()
             rows.reverse()
-            offset = len(rows) - n
+            offset = max(0, len(rows) - n)   # 数据不足 n 根时 offset 会是负数，别去裁左端
     except sqlite3.Error:
         return empty
     finally:

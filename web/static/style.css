@@ -723,8 +723,10 @@ table.grid td .quote-link{white-space:nowrap;font-size:12px}
 .turn-note{font-size:11.5px;color:var(--muted)}
 .turn-note.dim{color:#94a3b8}
 
-/* 日视图的区间浏览器：只在「日线」下出现（切回周线时整行 hidden）。
-   三条路（‹›翻页 / 换跨度 / 跳日期）都只换"看哪一段"，不换口径。 */
+/* 日视图 / 周视图的区间浏览器：各自一行，只在对应视图下出现（另一个 hidden）。
+   三条路（‹›翻页 / 换跨度 / 跳日期）都只换"看哪一段"，不换口径。
+   跨度按钮分两套类名（.span-btn 归日线、.wspan-btn 归周线），因为两套状态各存
+   各的——共用一套类会让日线的"1 年"和周线的"1 年"互相点亮。 */
 .turn-range{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
   margin:0 0 8px;font-size:11.5px;color:var(--muted)}
 .turn-range[hidden]{display:none}
@@ -737,11 +739,11 @@ table.grid td .quote-link{white-space:nowrap;font-size:12px}
 .rng-span i{font-style:normal;color:#94a3b8;margin-left:4px}
 .rng-sep{width:1px;height:16px;background:var(--line)}
 .rng-label{color:#94a3b8}
-.span-btn{border:1px solid var(--line);background:#fff;padding:3px 9px;
+.span-btn,.wspan-btn{border:1px solid var(--line);background:#fff;padding:3px 9px;
   font:inherit;font-size:11.5px;color:var(--muted);cursor:pointer}
-.span-btn + .span-btn{margin-left:-1px}
-.span-btn.on{background:var(--ink);color:#fff;border-color:var(--ink)}
-.span-btn:hover:not(.on){color:var(--ink);background:var(--muted-bg)}
+.span-btn + .span-btn,.wspan-btn + .wspan-btn{margin-left:-1px}
+.span-btn.on,.wspan-btn.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.span-btn:hover:not(.on),.wspan-btn:hover:not(.on){color:var(--ink);background:var(--muted-bg)}
 .rng-date{border:1px solid var(--line);background:#fff;padding:3px 8px;
   font:inherit;font-size:11.5px;color:var(--ink);border-radius:6px}
 

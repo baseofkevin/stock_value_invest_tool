@@ -55,9 +55,10 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/cycle` | 周期 | `cycle_result` + `shared.db.finance` | 三个判断的分布 + 毛利率波动 × 弹性散点；额外挂合同负债限定语 |
 | `/quality` | 质量 | `quality_result` | Q × V 散点（结论用颜色区分）+ 结论分布 |
 | `/top` | 顶部 | `top_result` | 距 250 日高点的横条 + 四因子状态矩阵 |
-| `/review` | 综合评估 | `db.merged()` + `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算 |
+| `/review` | 评估 | `db.merged()` + `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算 |
 | `/extreme` | 冷热极点 | `results.db` 的 `price` / `price_stat` / `index_price` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
-| `/trend` | A股大势 | `results.db.market_regime` + `shared.db.market_index_week` / `market_index_day` | 全量历史表 + 量能曲线（周/日两个视图，日线可翻历史区间） |
+| `/trend` | A股大势 | `results.db.market_regime` + `shared.db.market_index_week` / `market_index_day` | 全量历史表 + 量能曲线（周/日两个视图，各自可翻历史区间） |
+| `/trend/week.json` | 同上 | `shared.db.market_index_week` | 周视图翻页/换跨度/跳日期时按需取的一段（JSON） |
 | `/trend/day.json` | 同上 | `shared.db.market_index_day` | 日视图翻页/换跨度/跳日期时按需取的一段（JSON） |
 | `/stock/<code>` | 个股 | 四张结果表（按 `db.ORDER`） | 四边结论并排、标签切换；`?focus=` 决定打开时停在哪一页 |
 | `/stock/<code>/report/<tool>` | 原版单股报告 | `payload.report_html` | 解压后原样返回；`?run=` 指定哪一次 |
@@ -65,7 +66,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/dataflow` | 代码执行流程 | 仓库根的 `dataflow.html` | 同上，补另一个配色的浮标 |
 
 导航（`nav`，9 项，写在 `context_processor` 里）：
-首页 / 选股 / 周期 / 质量 / 顶部 / 综合评估 / 冷热极点 / A股大势 / 原书学习。
+首页 / 选股 / 周期 / 质量 / 顶部 / 评估 / A股大势 / 冷热极点 / 原书学习。
 
 `/` 与 `/dataflow` **不在**导航里：前者只是跳转，后者是"给自己看的流程图"。
 高亮判据是 `request.path == href` 或 `request.path.startswith(href)`
@@ -117,7 +118,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 
 **批次是跟着人走的**：`?date=` / `?run=` 定下来的基准日会写进 cookie
 （`batch_date`，一年期），导航链接因此不用带任何参数——在选股页切到 11-20，
-点「周期」「质量」「顶部」「综合评估」过去还是 11-20。实现见 `_pick()`
+点「周期」「质量」「顶部」「评估」过去还是 11-20。实现见 `_pick()`
 + `_remembered_date()` + `after_request` 的 `remember_batch()`。
 
 两条自我约束：
@@ -178,20 +179,31 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 `market_index_day` 不存在时 `day_series()` 返回 `available=False`，"日"按钮置灰并
 提示补跑命令，而不是画一张空图。
 
-**日视图自带区间浏览器**（周图没有——它是 260 周固定背景）。日K 从 2014-07 起
-3000 根，默认只画最近 250 根；想看更早的（"2025-11-12 以前那段"）有三条路：
+**两个视图各有一条区间浏览器。** 周线从 2015-03 起 600 多根，默认只画 260 根（5 年）；
+日K 从 2014-07 起 3000 根，默认只画 250 根。想看更早的，两边都是同样三条路：
 
-- `‹ 前一段 / 后一段 ›`：按当前跨度整段整段地翻（`first - 1 天` / `latest + 1 天`
-  做锚点，交易日个数 SQL 自己数）；
-- 跨度 `1 / 3 / 5 年`：250 / 750 / 1250 个交易日（`DAY_MAX_N = 1300` 封顶——不是怕慢，
+- `‹ 前一段 / 后一段 ›`：按当前跨度整段整段地翻，**紧邻不重叠**
+  （`first - 1 天` / `latest + 1 天` 做锚点，交易日/周由 SQL 自己找）；
+- 跨度：周线 `5 / 3 / 1 年` = 260 / 156 / 52 周；日线 `1 / 3 / 5 年`
+  = 250 / 750 / 1250 个交易日（`DAY_MAX_N = 1300` 封顶——不是怕慢，
   是 1300 根摊在 1000px 上已经 1.3 点/像素，再密只剩一团墨）；
-- 「看这天以前」日期框：`end=那天` 往前取一整段。
+- 「看这周 / 这天以前」日期框：`end=那天` 往前取一整段；周线另有「回最新」。
 
-翻页走 `/trend/day.json?n=&start=&end=` 按需取那一段，不整页刷新——口径与首屏
-`db.day_series()` 是**同一个函数**，参数脏了退回默认窗口不 500。每点多带一个
-`rank`：相对**它自己往前 252 个交易日**的分位，不是相对所选窗口——否则跨度从
-1 年切到 5 年，悬停里那句"近 1 年 X% 分位"就跟着窗口漂成假话。控件只在"日线"
-下出现，切回周线整行 `hidden`（`syncRange()`）。
+两条工具条**各管各的**（`.span-btn` 归日线、`.wspan-btn` 归周线）：共用一套会让
+日线的"1 年"和周线的"1 年"互相点亮。切到哪个视图就只出现哪一条（`syncRange()` /
+`syncWeek()`），跨视图时各自记住自己翻到哪儿，不会被对方带着走。
+
+翻页分别走 `/trend/week.json` 与 `/trend/day.json?n=&start=&end=`，按需取那一段、
+不整页刷新——口径与首屏是**同一个函数**，参数脏了或落在数据之外就给空壳（前端保持
+当前这一屏，不把图清空），不 500。日视图每点多带一个 `rank`：相对**它自己往前
+252 个交易日**的分位，不是相对所选窗口——否则跨度从 1 年切到 5 年，悬停里那句
+"近 1 年 X% 分位"就跟着窗口漂成假话。
+
+窗口的四种口子两个函数完全一致：都不给 = 最后 n 根 / 只给 `end` = 以它为末根往前 n /
+只给 `start` = 以它为首根往后 n / 两个都给 = 这段全部。**滚动线一律向左多取一个窗口**
+（周 52 根、日 252 根），否则窗口左端会出现"窗口不够、线偏低"的假台阶。
+两处 `offset` 都写成 `max(0, len(rows) - n)`：数据不足 n 根时减法结果是负数，
+`slice` 会从**左边**裁掉一截，窗口凭空少一段（2026-12-04 修的就是这个）。
 
 ### `/extreme`（冷热极点）
 
@@ -232,7 +244,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 其余页面不显示；取消勾选立刻恢复。
 
 - **选股页必须留着那行**（灰显 + 名称删除线）：勾选框只在这一页，行一藏起来，
-  就再也没有"取消"的入口了。其余四处（周期 / 质量 / 顶部 / 综合评估）由
+  就再也没有"取消"的入口了。其余四处（周期 / 质量 / 顶部 / 评估）由
   `app.py` 的 `_drop_excluded()` 直接滤掉，是"不显示"，不是"变灰"。
 - **图和计数只算在册的**：散点、行业柱、市值柱、「名单 N 只」都按未排除的票重算。
   勾/取消时整页**不刷新**（`buildCharts()` 重画三张图），当前的框选 / 行业 /
@@ -246,7 +258,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 - 无 JS 也能用：`GET /exclude?symbol=sh600519&on=1&back=/select` 走 302 回原页，
   `back` 只接受站内路径（同 `/mvcap`）。
 
-### `/review`（综合评估）
+### `/review`（评估）
 
 不查任何新表：`db.merged(conn, date)` 把四个工具的结论并成一只票一行，然后交给
 `stock_review_assess.build(rows, moats, financials)` 现算。三类外部数据里只有两项

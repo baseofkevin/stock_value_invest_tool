@@ -34,7 +34,10 @@
         分位（近 5 年排第几）仍在悬停里给出来当参考。
         周中打开这张图时，最右那根是<b>空心点</b>——它只累计了几个交易日的量
         （价格是真的，量能不是），所以量能档位不判它、按上一完整周算。
-        这张图是<b>固定背景</b>，不随下面的日期筛选变化。
+        默认画最近 260 周（5 年）；更早的历史用下面那条<b>前一段 / 后一段</b>
+        翻过去（周线从 2015-03 起有 600 多根）。翻页只换"看哪一段"，不改判定口径：
+        每根周线仍按它自己往前 52 周的中位数分档。
+        这张图是<b>独立窗口</b>，不随下面的日期筛选变化。
       </p>
     </div>
     <div class="regime-when">
@@ -59,9 +62,30 @@
     {% endif %}
   </div>
 
-  {#- 日视图的区间浏览器。只在「日线」下出现：周图是 260 周的固定背景，
-      不该跟着这段区间动，所以切回周线时整行隐藏（见 syncRange）。
-      三条路都只换"看哪一段"，不换口径——四条线永远按各点往前 252 个交易日算。 #}
+  {#- 周视图的区间浏览器。周线从 2015-03 起 600 多根，默认只画最近 260 周（5 年），
+      想往回看就靠这条翻。语义与下面日线那条**完全一致**：前一段 = 到当前首周的
+      前一周结束，后一段 = 从当前末周的下周开始，紧邻不重叠。
+      两条工具条各管各的：切到日线时这条隐藏，切回周线时下面那条隐藏。 #}
+  <div class="turn-range" id="weekRange" hidden>
+    <button type="button" class="rng-btn" id="wkPrev">‹ 前一段</button>
+    <span class="rng-span"><b id="wkFirst">—</b> ~ <b id="wkLast">—</b><i id="wkCount"></i></span>
+    <button type="button" class="rng-btn" id="wkNext">后一段 ›</button>
+    <span class="rng-sep"></span>
+    <span class="rng-label">跨度</span>
+    <span role="group" aria-label="周线跨度">
+      <button type="button" class="wspan-btn on" data-weeks="260" aria-pressed="true">5 年</button>
+      <button type="button" class="wspan-btn" data-weeks="156" aria-pressed="false">3 年</button>
+      <button type="button" class="wspan-btn" data-weeks="52" aria-pressed="false">1 年</button>
+    </span>
+    <span class="rng-sep"></span>
+    <span class="rng-label">看这周以前</span>
+    <input type="date" class="rng-date" id="wkEnd" aria-label="周线窗口的截止周">
+    <button type="button" class="rng-btn" id="wkGo">跳</button>
+    <button type="button" class="rng-btn latest" id="wkLatest">回最新</button>
+  </div>
+
+  {#- 日视图的区间浏览器。只在「日线」下出现：周图有自己的那一条（上面），
+      两条互斥——周图翻页时不该被日线的跨度按钮带着走，反之亦然。 #}
   <div class="turn-range" id="turnRange" hidden>
     <button type="button" class="rng-btn" id="rngPrev">‹ 前一段</button>
     <span class="rng-span"><b id="rngFirst">—</b> ~ <b id="rngLast">—</b><i id="rngCount"></i></span>
@@ -94,11 +118,13 @@
   <div class="turn-wrap"><canvas id="turnChart"></canvas></div>
 
   {# 两处"断崖"的说明：图上只留 ①② 小圆点，正文挪到图下面。
-     260 根周的图本来就密，说明框压在线上等于把要看的曲线盖住——读图优先。 #}
+     260 根周的图本来就密，说明框压在线上等于把要看的曲线盖住——读图优先。
+     每条都带 data-date：翻到别的窗口时，不在窗口里的那几条跟着隐藏，
+     否则会出现"图上没有 ②、下面却写着 ②"的错位。 #}
   <ol class="cliff-notes" id="cliffNotes">
-    <li><span class="k">①</span><b>2025-01-27 周 · 换手 0.44%（单周 −80%）</b>
+    <li data-date="2025-01-27"><span class="k">①</span><b>2025-01-27 周 · 换手 0.44%（单周 −80%）</b>
       该周只有 1 个交易日（1/28 除夕起休市），日均换手 0.44% 与前一周 0.45% 持平——断崖是日历，不是资金撤出。</li>
-    <li><span class="k">②</span><b>2026-10-09 周 · 换手 1.16%（六周 −62%）</b>
+    <li data-date="2026-10-09"><span class="k">②</span><b>2026-10-09 周 · 换手 1.16%（六周 −62%）</b>
       最后两周只有 3 天 / 2 天（国庆长假）；9 月起科技去泡沫、观望情绪浓，日均换手 0.61% → 0.48%，放缓但没崩塌。</li>
   </ol>
 </section>
@@ -215,14 +241,19 @@
     return v.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0});
   };
 
-  // 周视图是固定的 260 周背景，做成常量；日视图的"画面"取决于 dayT 是哪一段，
-  // 所以每次现拼一份（形状完全一致，绘图代码不用分叉）。
-  const VIEWS = {
-    week: {T: W, pts: W.weeks || [], unit: '周', winLabel: '近 52 周',
-           rankLabel: '近 5 年', digits: 1, xstep: 9,
-           note: '判定口径 · 近 ' + (W.n || 0) + ' 周（约 ' + Math.round((W.n || 0) / 52)
-                 + ' 年），表格里的档位就按这条线判'}
-  };
+  // 周视图的"画面"也是一个窗口（默认最近 260 周），翻页/换跨度都只改 weekT；
+  // 日视图同理改 dayT。两边形状完全一致，绘图代码不用分叉。
+  let weekT = W;
+
+  function weekView(){
+    const T = weekT;
+    return {
+      T: T, pts: T.weeks || [], unit: '周', winLabel: '近 52 周',
+      rankLabel: '本窗口内', digits: 1, xstep: 9,
+      note: '窗口 ' + fmtDate(T.first) + ' ~ ' + fmtDate(T.latest)
+            + '（' + (T.n || 0) + ' 周）；判定口径不变：每根周线按它往前 52 周的中位数分档'
+    };
+  }
 
   function dayView(){
     const T = dayT;
@@ -260,8 +291,14 @@
     dt.setUTCDate(dt.getUTCDate() + 1);
     return dt.toISOString().slice(0, 10);
   }
+  function prevDay(d){
+    const p = d.split('-').map(Number);
+    const dt = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
+    dt.setUTCDate(dt.getUTCDate() - 1);
+    return dt.toISOString().slice(0, 10);
+  }
   function syncRange(){
-    // 只切"日线"才有这行控件；周图是 260 周固定背景，不该跟着区间动。
+    // 周/日各有一条自己的工具条，只有当前视图那条出现。
     if (rangeEl) rangeEl.hidden = (mode !== 'day');
     if (!dayT || !dayT.available) return;
     if (rngFirst) rngFirst.textContent = fmtDate(dayT.first);
@@ -278,6 +315,7 @@
   }
 
   function applyDay(next){
+    if (!next || !next.points || !next.points.length) return;   // 同理：窗口外保持原样
     dayT = next;
     render('day');
     syncRange();
@@ -323,6 +361,95 @@
     });
   }
 
+  // —— 周视图的区间浏览器：语义与日线完全一致（紧邻不重叠），刻度换成"周"。
+  // `wspan` 是当前跨度（周数），翻页/换跨度/跳日期都只改 weekT，不改任何阈值。
+  const weekRangeEl = document.getElementById('weekRange');
+  const wkFirst = document.getElementById('wkFirst');
+  const wkLast = document.getElementById('wkLast');
+  const wkCount = document.getElementById('wkCount');
+  const wkEnd = document.getElementById('wkEnd');
+  const wkPrev = document.getElementById('wkPrev');
+  const wkNext = document.getElementById('wkNext');
+  const wkGo = document.getElementById('wkGo');
+  const wkLatest = document.getElementById('wkLatest');
+  const wspanBtns = Array.prototype.slice.call(
+      document.querySelectorAll('.wspan-btn'));
+  let wspan = (W.n || 0) || 260;
+  let wbusy = false;
+
+  function syncWeek(){
+    if (weekRangeEl) weekRangeEl.hidden = (mode !== 'week');
+    if (!weekT) return;
+    if (wkFirst) wkFirst.textContent = fmtDate(weekT.first);
+    if (wkLast) wkLast.textContent = fmtDate(weekT.latest);
+    if (wkCount) wkCount.textContent = ' · ' + (weekT.n || 0) + ' 周';
+    // 翻到头/翻到尾就置灰。判据是全表两头，不是"隔壁还有没有数据"——
+    // 周线连续，中间没有空洞，所以两头够用。
+    const atFirstEdge = !weekT.db_first || weekT.first <= weekT.db_first;
+    const atLastEdge = !weekT.db_last || weekT.latest >= weekT.db_last;
+    if (wkPrev) wkPrev.disabled = atFirstEdge;
+    if (wkNext) wkNext.disabled = atLastEdge;
+    if (wkLatest) wkLatest.disabled = atLastEdge;
+    if (wkEnd) wkEnd.value = weekT.latest || '';
+    wspanBtns.forEach(function(b){
+      const on = Number(b.dataset.weeks) === wspan;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  function applyWeek(next){
+    // 窗口外（跳到 2015 年之前、参数脏了）后端给空壳：保持当前这一屏，
+    // 别把图清空——图上还留着上一段，工具条却写"— ~ —"最容易被当成坏了。
+    if (!next || !next.weeks || !next.weeks.length) return;
+    weekT = next;
+    render('week');
+    syncWeek();
+  }
+
+  function loadWeek(params, cb){
+    if (wbusy) return;
+    wbusy = true;
+    const qs = Object.keys(params).map(function(k){
+      return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
+    }).join('&');
+    fetch('/trend/week.json?' + qs)
+      .then(function(r){ return r.json(); })
+      .then(function(d){ wbusy = false; cb(d); })
+      .catch(function(){ wbusy = false; });
+  }
+
+  if (weekRangeEl) {
+    wkPrev.addEventListener('click', function(){
+      if (wkPrev.disabled || !weekT.first) return;
+      // 用"当前首周的前一天"当 end，日历/节假日的事交给 SQL 找最近的周线。
+      loadWeek({n: wspan, end: prevDay(weekT.first)}, function(d){ applyWeek(d); });
+    });
+    wkNext.addEventListener('click', function(){
+      if (wkNext.disabled || !weekT.latest) return;
+      loadWeek({n: wspan, start: nextDay(weekT.latest)}, function(d){ applyWeek(d); });
+    });
+    wkGo.addEventListener('click', function(){
+      if (!wkEnd.value) return;
+      loadWeek({n: wspan, end: wkEnd.value}, function(d){ applyWeek(d); });
+    });
+    wkEnd.addEventListener('keydown', function(e){
+      if (e.key === 'Enter') { e.preventDefault(); wkGo.click(); }
+    });
+    // 回最新 = 不带任何窗口参数，后端按"最后 wspan 周"给。
+    wkLatest.addEventListener('click', function(){
+      loadWeek({n: wspan}, function(d){ applyWeek(d); });
+    });
+    wspanBtns.forEach(function(b){
+      b.addEventListener('click', function(){
+        wspan = Number(b.dataset.weeks);
+        // 换跨度时钉住当前窗口的末周：正翻着历史不会因为换跨度被弹回最新。
+        const keep = weekT.latest;
+        loadWeek({n: wspan, end: keep || undefined}, function(d){ applyWeek(d); });
+      });
+    });
+  }
+
   let chart = null;
   let mode = 'week';
   // 日视图的"看哪一段"：span = 当前跨度（交易日根数），翻页/换跨度/跳日期都只改
@@ -355,6 +482,12 @@
     {date: '2025-01-27', no: 1},
     {date: '2026-10-09', no: 2}
   ];
+
+  // 只画落在**当前窗口**里的断崖：翻到 2015 年时 ①② 都不在其中，一个点都不该有。
+  function activeCliff(){
+    const dates = (weekT.weeks || []).map(function(w){ return w.date; });
+    return CLIFF_NOTES.filter(function(n){ return dates.indexOf(n.date) >= 0; });
+  }
 
   const cliffNotes = {
     id: 'cliffNotes',
@@ -498,7 +631,7 @@
         interaction: {mode: 'index', intersect: false},
         plugins: {
           legend: {display: false},
-          cliffNotes: {items: v.unit === '周' ? CLIFF_NOTES : []},
+          cliffNotes: {items: v.unit === '周' ? activeCliff() : []},
           tooltip: {callbacks: {
             title: function(items){ return pts[items[0].dataIndex].date + ' 那' + v.unit; },
             label: function(c){
@@ -571,21 +704,33 @@
 
   function render(next){
     mode = next;
-    // 周视图是常量；日视图每次按当前 dayT 现拼（翻页/换跨度后 dayT 已换）。
-    const v = next === 'day' ? dayView() : VIEWS.week;
+    // 两张图都是"窗口"：周视图用 weekT（默认最近 260 周，可前后翻），
+    // 日视图用 dayT（默认最近 250 个交易日，同样可翻）。
+    const v = next === 'day' ? dayView() : weekView();
     if (!v.pts.length) return;
     paintLegend(v);
     if (chart) { chart.destroy(); chart = null; }
     chart = new Chart(box, build(v));
-    // 断崖注脚只在周视图有意义（日视图是另一段窗口，两点不在其中）
+    // 断崖注脚只跟着**当前窗口**走：图上没画 ② 的时候，下面就不该还挂着 ②。
+    // 日视图根本不画这两点，整块隐藏，等切回周线再按窗口判一次。
     const cn = document.getElementById('cliffNotes');
-    if (cn) cn.hidden = (mode !== 'week');
+    if (cn) {
+      let shown = 0;
+      cn.querySelectorAll('li[data-date]').forEach(function(li){
+        const hit = mode === 'week'
+          && (weekT.weeks || []).some(function(w){ return w.date === li.dataset.date; });
+        li.hidden = !hit;
+        if (hit) shown += 1;
+      });
+      cn.hidden = (shown === 0);
+    }
     document.querySelectorAll('.seg-btn').forEach(function(b){
       const on = b.dataset.mode === mode;
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     syncRange();
+    syncWeek();
   }
 
   document.querySelectorAll('.seg-btn').forEach(function(b){

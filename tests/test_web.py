@@ -966,7 +966,7 @@ class TestReviewPage(WebCase):
         resp = client.get("/review")
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
-        self.assertIn("综合评估", html)
+        self.assertIn("评估 · 这一批谁值得看", html)
         self.assertIn("优先研究", html)
 
     def test_empty_db_does_not_crash(self):
@@ -996,8 +996,8 @@ class TestNavAndLinks(WebCase):
     def test_nav_order_and_removed_pages(self):
         html = self.client().get("/review").get_data(as_text=True)
         self.assertEqual(self.nav_labels(html),
-                         ["首页", "选股", "周期", "质量", "顶部", "综合评估",
-                          "冷热极点", "A股大势", "原书学习"])
+                         ["首页", "选股", "周期", "质量", "顶部", "评估",
+                          "A股大势", "冷热极点", "原书学习"])
         self.assertNotIn("运行记录", html)
 
     def test_book_page_is_served_whole_with_back_home(self):
@@ -1395,6 +1395,31 @@ class ContractLiabilityTest(unittest.TestCase):
         self.assertIsNone(v["yoy"])
 
 
+def _make_shared_db(weeks: int = 200) -> str:
+    """造一个只有 `market_index_week` 的 `shared.db`（周线从 2020-01-03 起，全是周五）。
+
+    放在模块级而不是测试类里：周线窗口和"周线翻页"两组用例都要用它，
+    继承着复用会把父类的用例再跑一遍。
+    """
+    import datetime as dt
+    import sqlite3
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("create table market_index_week(symbol text, date text, "
+                     "turnover real, pct_chg real, close real)")
+        start = dt.date(2020, 1, 3)
+        conn.executemany(
+            "insert into market_index_week values(?,?,?,?,?)",
+            [("sh000300", (start + dt.timedelta(weeks=i)).isoformat(),
+              float(i % 50 + 1), 0.5, 3000.0 + i * 3) for i in range(weeks)])
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
 class TurnoverSeriesTest(unittest.TestCase):
     """`/trend` 顶部那张量能图的数据源。
 
@@ -1404,23 +1429,7 @@ class TurnoverSeriesTest(unittest.TestCase):
     """
 
     def _make_shared(self, n: int = 200) -> str:
-        import datetime as dt
-        import sqlite3
-        fd, path = tempfile.mkstemp(suffix=".db")
-        os.close(fd)
-        conn = sqlite3.connect(path)
-        try:
-            conn.execute("create table market_index_week(symbol text, date text, "
-                         "turnover real, pct_chg real, close real)")
-            start = dt.date(2020, 1, 3)
-            conn.executemany(
-                "insert into market_index_week values(?,?,?,?,?)",
-                [("sh000300", (start + dt.timedelta(weeks=i)).isoformat(),
-                  float(i % 50 + 1), 0.5, 3000.0 + i * 3) for i in range(n)])
-            conn.commit()
-        finally:
-            conn.close()
-        return path
+        return _make_shared_db(n)
 
     def test_takes_last_n_weeks(self):
         from web import db as webdb
@@ -1707,6 +1716,100 @@ class DaySeriesTest(unittest.TestCase):
         self.assertEqual(nxt["first"], full["points"][100]["date"])
         # 边界：已经从最新往后翻，db_last 还是全表最大日期
         self.assertEqual(nxt["db_last"], full["db_last"])
+
+
+class WeekWindowTest(WebCase):
+    """周线也要能翻页：数据从 2015 起 600 多根，只画最近 260 根等于扔掉了大半。
+
+    窗口的四种口子与 `day_series()` **完全同构**（都不给 = 最后 n 根 / 只给 end /
+    只给 start / 两个都给），前端那对「前一段 / 后一段」就是靠它们翻的。这里钉三件事：
+    翻页能落到正确的区间、跨窗口时三条线不自相矛盾、全表两头始终可见（置灰用）。
+    """
+
+    def test_default_window_is_last_n_weeks(self):
+        from web import db as webdb
+        path = _make_shared_db(400)
+        try:
+            out = webdb.turnover_series(n=260, db=path)
+        finally:
+            os.remove(path)
+        self.assertEqual(out["n"], 260)
+        self.assertEqual(out["latest"], out["db_last"])
+        self.assertLess(out["first"], out["latest"])
+        self.assertEqual(len(out["low_series"]), out["n"])
+
+    def test_end_window_pages_back(self):
+        """只给 `end`：以那一周为**末根**往前 n 根（「前一段」就是这么发的）。
+
+        翻到最左那一屏时会不足 n 根——数据没了就没了，不该把空壳当错误。
+        """
+        from web import db as webdb
+        path = _make_shared_db(400)
+        try:
+            full = webdb.turnover_series(n=260, db=path)
+            back = webdb.turnover_series(n=260, end=full["first"], db=path)
+        finally:
+            os.remove(path)
+        self.assertEqual(back["latest"], full["first"])     # end 是闭区间
+        self.assertEqual(back["first"], back["db_first"])
+        self.assertLess(back["n"], 260)
+        self.assertEqual(back["db_last"], full["db_last"])
+
+    def test_start_window_pages_forward(self):
+        from web import db as webdb
+        path = _make_shared_db(400)
+        try:
+            weeks = webdb.turnover_series(n=400, db=path)["weeks"]
+            nxt = webdb.turnover_series(n=52, start=weeks[100]["date"], db=path)
+        finally:
+            os.remove(path)
+        self.assertEqual(nxt["n"], 52)
+        self.assertEqual(nxt["first"], weeks[100]["date"])
+        self.assertEqual(nxt["latest"], weeks[151]["date"])
+
+    def test_window_edges_are_exposed(self):
+        """前端靠 `db_first` / `db_last` 决定「前一段 / 后一段」置不置灰。"""
+        from web import db as webdb
+        path = _make_shared_db(120)
+        try:
+            first_page = webdb.turnover_series(n=52, start="2020-01-03", db=path)
+            last_page = webdb.turnover_series(n=52, db=path)
+        finally:
+            os.remove(path)
+        self.assertEqual(first_page["first"], first_page["db_first"])
+        self.assertEqual(last_page["latest"], last_page["db_last"])
+        self.assertLess(first_page["db_first"], first_page["db_last"])
+
+    def test_nonsense_window_returns_empty_shell(self):
+        """落在数据之外（或脏参数）不给 500，给空壳——页面据此保留上一屏。"""
+        from web import db as webdb
+        path = _make_shared_db(120)
+        try:
+            out = webdb.turnover_series(n=52, end="2010-01-01", db=path)
+        finally:
+            os.remove(path)
+        self.assertEqual(out["n"], 0)
+        self.assertIsNone(out["first"])
+
+    def test_week_json_route_pages_back(self):
+        """路由层：`/trend/week.json` 得把 `start` / `end` 转给同一个取数函数。"""
+        import datetime as dt
+        from web import db as webdb
+        path = _make_shared_db(400)
+        old = webdb.SHARED_DB
+        webdb.SHARED_DB = Path(path)
+        try:
+            client = self.client()
+            head = client.get("/trend/week.json?n=52").get_json()
+            prev_day = (dt.date.fromisoformat(head["first"])
+                        - dt.timedelta(days=1)).isoformat()
+            back = client.get(f"/trend/week.json?n=52&end={prev_day}").get_json()
+        finally:
+            webdb.SHARED_DB = old
+            os.remove(path)
+        self.assertEqual(head["n"], 52)
+        self.assertEqual(back["n"], 52)
+        self.assertLess(back["latest"], head["first"])   # 紧邻不重叠
 
 
 class TestExclude(WebCase):
