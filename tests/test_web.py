@@ -113,10 +113,18 @@ class WebCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="web-test-")
         self.db_path = os.path.join(self.tmp, "results.db")
+        self.shared_path = os.path.join(self.tmp, "shared.db")
         self._old = os.environ.get("STOCK_RESULTS_DB")
         os.environ["STOCK_RESULTS_DB"] = self.db_path
+        # 价格 2026-12-04 起只存 shared.db，看板那个模块级常量要指到临时库，
+        # 否则用例会去读项目根的真实 shared.db。
+        from web import db as _webdb
+        self._old_shared = _webdb.SHARED_DB
+        _webdb.SHARED_DB = Path(self.shared_path)
 
     def tearDown(self):
+        from web import db as _webdb
+        _webdb.SHARED_DB = self._old_shared
         if self._old is None:
             os.environ.pop("STOCK_RESULTS_DB", None)
         else:
@@ -380,15 +388,17 @@ class TestPages(WebCase):
 
 
 class TestExtremePage(WebCase):
-    """冷热极点页读 `results.db` 的 price + price_stat，不读 shared.db。
+    """冷热极点页：价格读 `shared.db`（原件），摘要读 `results.db`（派生）。
 
     这里造的是 `stock_extreme_point` 落库后同形状的数据；页面只读，不写任何东西。
     """
 
     def _seed(self, days=("2026-11-13", "2026-11-16"), index=True, closes=None):
         from stock_extreme_point import store
+        shared = store.connect(self.shared_path)
         conn = store.connect(self.db_path)
         try:
+            store.ensure(shared, "shared")
             store.ensure(conn, "results")
             for day in days:
                 rows = [
@@ -402,12 +412,14 @@ class TestExtremePage(WebCase):
                      "pb_mrq": 0.52, "ps_ttm": 1.71,
                      "total_mv": 2.17e11, "circ_mv": 2.17e11},
                 ]
-                store.write_day(conn, day, rows, with_stat=True, src="test")
+                store.write_day(shared, day, rows, src="test")
                 if index:
-                    store.write_index(conn, day, {
+                    store.write_index(shared, day, {
                         "date": day, "symbol": "sh000300", "name": "沪深300",
                         "close": 3979.80, "pct_chg": -0.91, "src": "test"})
+            store.sync(shared, conn)              # 摘要从原件算出来落到结果库
         finally:
+            shared.close()
             conn.close()
 
     def test_empty_price_table_degrades_to_hint(self):
@@ -416,21 +428,55 @@ class TestExtremePage(WebCase):
         self.assertEqual(resp.status_code, 200)
         self.assertIn("还没有全市场行情", resp.get_data(as_text=True))
 
-    def test_reads_results_db_not_shared_db(self):
-        """结果库有价格、共享库故意指向不存在的文件：页面仍要出数据。"""
+    def test_price_from_shared_stat_from_results(self):
+        """价格只认原件库：结果库里残留的旧 price 不该被读到（2026-12-04 前它才是真相）。
+
+        造一份"结果库里的旧复制品"（收盘价 999），页面必须显示 shared.db 里的
+        1453.90，同时摘要（四张卡）仍从结果库读。
+        """
+        from stock_extreme_point import store
         self._seed()
-        self._old_shared = os.environ.get("STOCK_SHARED_DB")
-        os.environ["STOCK_SHARED_DB"] = os.path.join(self.tmp, "nope-shared.db")
+        conn = store.connect(self.db_path)
         try:
-            html = self.client(with_data=False).get("/extreme").get_data(as_text=True)
+            conn.execute("CREATE TABLE IF NOT EXISTS price(date TEXT, symbol TEXT, "
+                         "name TEXT, close REAL, pct_chg REAL, pe_ttm REAL, pb_mrq REAL, "
+                         "ps_ttm REAL, total_mv REAL, circ_mv REAL, src TEXT, "
+                         "updated_at TEXT, PRIMARY KEY(date, symbol))")
+            conn.execute("INSERT OR REPLACE INTO price(date,symbol,name,close,pct_chg,"
+                         "updated_at) VALUES('2026-11-16','sh600519','贵州茅台',999,0,'x')")
+            conn.commit()
         finally:
-            if self._old_shared is None:
-                os.environ.pop("STOCK_SHARED_DB", None)
-            else:
-                os.environ["STOCK_SHARED_DB"] = self._old_shared
-        self.assertIn("贵州茅台", html)
+            conn.close()
+        html = self.client(with_data=False).get("/extreme").get_data(as_text=True)
+        self.assertIn("1,453.90", html)
+        self.assertNotIn("999.00", html)
         self.assertIn("2026-11-16", html)
         self.assertIn("上涨 / 下跌", html)          # price_stat 的四张卡
+
+    def test_dates_union_reads_both_libraries(self):
+        """`price_dates` 的摘要列必须从结果库读，而不是只读价格那个连接。
+
+        2026-12-04 把价格挪进 `shared.db` 之后，这里一开始只传了价格连接：
+        `_has(conn, "price_stat")` 在 shared.db 里永远为假，于是**摘要列恒为空**
+        （`n_up` / `pe_median` 全是 None）。页面只用到 `n`（由 price 行数兜底），
+        所以没症状、也没人报错——但返回结构承诺了那一组列，这里守住它。
+        """
+        from stock_extreme_point import store
+        from web import db as wdb
+        self._seed()
+        shared = store.connect(self.shared_path)
+        conn = store.connect(self.db_path)
+        try:
+            dates = wdb.price_dates(shared, conn)
+        finally:
+            shared.close()
+            conn.close()
+        self.assertEqual([d["date"] for d in dates], ["2026-11-16", "2026-11-13"])
+        first = dates[0]
+        self.assertEqual(first["n"], 2)           # 明细两行
+        self.assertEqual(first["n_up"], 1)        # 茅台 +1.30% / 亏损银行 -0.89%
+        self.assertEqual(first["n_down"], 1)
+        self.assertIsNotNone(first["pe_median"])  # 摘要确实读过来了
 
     def test_index_card_shows_hs300(self):
         """第五张卡：沪深300 收盘 + 当日涨跌幅 + 000300.SH。"""
@@ -493,7 +539,8 @@ class TestExtremePage(WebCase):
         self._seed(days=("2026-11-13", "2026-11-16", "2026-11-17"),
                    closes={"2026-11-13": 100.0, "2026-11-16": 110.0,
                            "2026-11-17": 121.0})
-        data = webdb.extreme_page(q="600519", db=self.db_path)
+        data = webdb.extreme_page(q="600519", db=self.shared_path,
+                                  stat_db=self.db_path)
         self.assertEqual([r["date"] for r in data["rows"]],
                          ["2026-11-13", "2026-11-16", "2026-11-17"])
         self.assertEqual([r["cum"] for r in data["rows"]],
@@ -524,16 +571,16 @@ class TestExtremePage(WebCase):
         from stock_extreme_point import store
         self._seed(days=("2026-11-13", "2026-11-16"),
                    closes={"2026-11-13": 100.0, "2026-11-16": 110.0})
-        conn = store.connect(self.db_path)
+        shared = store.connect(self.shared_path)
         try:
-            store.write_day(conn, "2026-11-14", [{
+            store.write_day(shared, "2026-11-14", [{
                 "date": "2026-11-14", "symbol": "sz000001", "name": "亏损银行",
                 "close": 12.0, "pct_chg": 1.0, "pe_ttm": -5.0,
                 "pb_mrq": 0.52, "ps_ttm": 1.71,
                 "total_mv": 2.17e11, "circ_mv": 2.17e11,
-            }], with_stat=True, src="test")
+            }], src="test")
         finally:
-            conn.close()
+            shared.close()
         html = self.client(with_data=False).get("/extreme?q=600519").get_data(as_text=True)
         pts = self._chart_points(html)
         self.assertEqual(len(pts), 3)
@@ -1279,23 +1326,32 @@ class TestReadOnly(WebCase):
         """看板只读：打开几个页面后，库文件的 mtime 与大小都不变。"""
         from stock_extreme_point import store
         client = self.client()                    # 先落四个工具的演示数据
+        shared = store.connect(self.shared_path)
         conn = store.connect(self.db_path)
         try:
+            store.ensure(shared, "shared")
             store.ensure(conn, "results")
-            store.write_day(conn, "2026-11-13", [
+            store.write_day(shared, "2026-11-13", [
                 {"date": "2026-11-13", "symbol": "sh600519", "name": "贵州茅台",
                  "close": 1453.9, "pct_chg": 1.30, "pe_ttm": 22.12,
                  "pb_mrq": 6.70, "ps_ttm": 10.42,
-                 "total_mv": 1.82e12, "circ_mv": 1.82e12}], with_stat=True)
+                 "total_mv": 1.82e12, "circ_mv": 1.82e12}])
+            store.sync(shared, conn)
         finally:
+            shared.close()
             conn.close()
         before = Path(self.db_path).stat()
+        before_shared = Path(self.shared_path).stat()
         for url in ("/review", "/top", "/extreme", "/extreme?q=600519",
                     "/stock/sh600019", "/stock/sh600019?focus=cycle"):
             client.get(url)
         after = Path(self.db_path).stat()
+        after_shared = Path(self.shared_path).stat()
         self.assertEqual(before.st_size, after.st_size)
         self.assertEqual(before.st_mtime_ns, after.st_mtime_ns)
+        # 原件库也不许动：页面只读，连 -wal 的 checkpoint 都不该发生
+        self.assertEqual(before_shared.st_size, after_shared.st_size)
+        self.assertEqual(before_shared.st_mtime_ns, after_shared.st_mtime_ns)
 
     def test_missing_tool_does_not_break_page(self):
         """只有选股结果时，周期/质量/顶部三页要各自给"还没有"的提示。"""
@@ -1368,17 +1424,22 @@ class DemandSuffixTest(unittest.TestCase):
 
 
 class ContractLiabilityTest(unittest.TestCase):
-    """`db.contract_liability()` 只算两个数：同比、占年化营收。"""
+    """`load.contract_liability()` 只算两个数：同比、占年化营收。
+
+    取数层 2026-12-04 从 `web/db.py` 搬到了 `stock_review_assess/load.py`：
+    页面只显示，派生属于评估包。这条用例留在 web 侧，是因为它守的是
+    "周期页那一列不要算错"，而那一列是页面直接消费的。
+    """
 
     def _call(self, fin):
-        from web import db
-        orig = db.financials
-        db.financials = lambda symbols, _db=None: {
+        from stock_review_assess import load as review_load
+        orig = review_load.financials
+        review_load.financials = lambda symbols, _db=None: {
             "sh600000": fin} if symbols else {}
         try:
-            return db.contract_liability(["sh600000"])["sh600000"]
+            return review_load.contract_liability(["sh600000"])["sh600000"]
         finally:
-            db.financials = orig
+            review_load.financials = orig
 
     def test_yoy_and_share(self):
         v = self._call({"cl": 2e8, "cl_prev": 1e8, "rev_q": 5e8})
@@ -1432,7 +1493,7 @@ class TurnoverSeriesTest(unittest.TestCase):
         return _make_shared_db(n)
 
     def test_takes_last_n_weeks(self):
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = self._make_shared(200)
         try:
             out = webdb.turnover_series(n=156, db=path)
@@ -1444,7 +1505,7 @@ class TurnoverSeriesTest(unittest.TestCase):
 
     def test_quantiles_are_ordered(self):
         """三条线必须 q10 < q90 ≤ q95，否则图上的虚线会自己交叉。"""
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = self._make_shared(200)
         try:
             out = webdb.turnover_series(n=156, db=path)
@@ -1454,18 +1515,14 @@ class TurnoverSeriesTest(unittest.TestCase):
         self.assertLessEqual(out["q90"], out["q95"])
 
     def test_lines_match_rules(self):
-        """图上的三条线必须和 `rules` 的分档口径逐字相同。
+        """图上的三条线必须来自 `rules.volume_lines`，不能另算一份。
 
-        两边各存一份（web 不 import 命令行包），所以要用测试把它们钉在一起：
-        地量线比常量，另外三条比**算法**——它们都是逐周现算的，不是一个数。
+        2026-12-04 之前 web 里存着**第二份实现**（常量 + `_volume_lines`），
+        靠"两边常量相等"的断言钉住；现在实现只有一份，这条改成守
+        "序列确实调的是那一份"——谁再往展示层塞算法，这里会挂。
         """
         from stock_market_trend import rules
-        from web import db as webdb
-        self.assertEqual(webdb.TURNOVER_DRY_LINE, rules.TURNOVER_DRY)
-        self.assertEqual(webdb.TURNOVER_LOW_MULT, rules.TURNOVER_LOW_MULT)
-        self.assertEqual(webdb.TURNOVER_HIGH_MULT, rules.TURNOVER_HIGH_MULT)
-        self.assertEqual(webdb.TURNOVER_HOT_MULT, rules.TURNOVER_HOT_MULT)
-        self.assertEqual(webdb.TURNOVER_HEAVY_WIN, rules.TURNOVER_HEAVY_WIN)
+        from stock_market_trend import series as webdb
         path = self._make_shared(120)
         try:
             out = webdb.turnover_series(n=80, db=path)
@@ -1480,7 +1537,7 @@ class TurnoverSeriesTest(unittest.TestCase):
 
     def test_lines_are_per_week(self):
         """三条线逐周不同：图上是三条跟着水位走的折线，不是平线。"""
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = self._make_shared(200)
         try:
             out = webdb.turnover_series(n=60, db=path)
@@ -1502,7 +1559,7 @@ class TurnoverSeriesTest(unittest.TestCase):
         """
         import datetime as dt
         import sqlite3
-        from web import db as webdb
+        from stock_market_trend import series as webdb
 
         fd, path = tempfile.mkstemp(suffix=".db")
         os.close(fd)
@@ -1526,9 +1583,12 @@ class TurnoverSeriesTest(unittest.TestCase):
         self.assertEqual(done["partial_index"], None)
 
     def test_running_week_matches_rules(self):
-        """「本周至今」的判据必须和 `rules.split_partial` 一致，两边各存一份。"""
+        """「本周至今」的判据只有一份：`rules.is_running_week`。
+
+        图（标空心点）与判定（`split_partial` 摘掉它）必须同一个判据，
+        所以这里直接对 `is_running_week` 与 `split_partial` 的结论。
+        """
         from stock_market_trend import rules
-        from web import db as webdb
         cases = [("2026-11-23", "2026-11-23"),   # 周一：未走完
                  ("2026-11-23", "2026-11-27"),   # 同一周的周五：走完
                  ("2026-11-23", "2026-11-29"),   # 周日：走完
@@ -1538,16 +1598,17 @@ class TurnoverSeriesTest(unittest.TestCase):
             with self.subTest(day=day, today=today):
                 weeks = [{"date": day, "turnover": 1.0}]
                 _, part = rules.split_partial(weeks, today)
-                self.assertEqual(part is not None, webdb._running_week(day, today))
+                self.assertEqual(part is not None, rules.is_running_week(day, today))
 
     def test_missing_file_returns_empty(self):
-        from web import db as webdb
+        from stock_market_trend import rules
+        from stock_market_trend import series as webdb
         out = webdb.turnover_series(db="/nonexistent/shared.db")
         self.assertEqual(out["weeks"], [])
         self.assertIsNone(out["q90"])
         self.assertIsNone(out["latest"])
         # 图还能画：地量线是常量，其余三条没有数据就不画
-        self.assertEqual(out["dry_line"], webdb.TURNOVER_DRY_LINE)
+        self.assertEqual(out["dry_line"], rules.TURNOVER_DRY)
         for key in ("low_line", "high_line", "heavy_line"):
             self.assertIsNone(out[key], key)
         for key in ("low_series", "high_series", "heavy_series"):
@@ -1555,7 +1616,7 @@ class TurnoverSeriesTest(unittest.TestCase):
 
     def test_price_series_aligns_with_turnover(self):
         """周收盘和换手必须同长同序——两条线共用一根横轴，错一位整张图就错。"""
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = self._make_shared(200)
         try:
             out = webdb.turnover_series(n=156, db=path)
@@ -1570,7 +1631,7 @@ class TurnoverSeriesTest(unittest.TestCase):
     def test_week_without_close_keeps_the_week(self):
         """个别周没收盘价时点位给 null（图上是个断点），整周不能被吞掉。"""
         import sqlite3
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = self._make_shared(80)
         try:
             conn = sqlite3.connect(path)
@@ -1619,7 +1680,7 @@ class DaySeriesTest(unittest.TestCase):
         return path
 
     def test_takes_last_n_days(self):
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = self._make_shared(300)
         try:
             out = webdb.day_series(db=path)
@@ -1636,35 +1697,35 @@ class DaySeriesTest(unittest.TestCase):
         """日线必须用日口径：252 日窗口 + 0.2% 地量线 + 0.01% 粒度。
 
         用周口径（52 / 1.0 / 0.1）算会得到完全不同的数——这条断言就是防止
-        `_volume_lines()` 的默认值被顺手复用到日线上。
+        `volume_lines()` 的默认值被顺手复用到日线上。
 
         取 `n = 252` 不是随手写的：`day_series()` 每次多抓一个窗口再截断，
         只有 n 正好等于窗口时，"最后一根的窗口"才与"截断后的整条序列"重合，
         才能拿同一条序列去对期望值（否则会差两天、中位数就差一格）。
         """
-        from web import db as webdb
+        from stock_market_trend import rules
+        from stock_market_trend import series as webdb
         path = self._make_shared(300)
         try:
-            out = webdb.day_series(n=webdb.TURNOVER_DAY_WIN, db=path)
+            out = webdb.day_series(n=252, db=path)
         finally:
             os.remove(path)
-        self.assertEqual(out["dry_line"], webdb.TURNOVER_DAY_DRY_LINE)
+        # 期望值用**字面量**而不是模块常量：口径就是 252 日 / 0.2% / 0.01% / 0.05%，
+        # 拿模块自己的常量去对，等于让实现给自己判卷。
+        self.assertEqual(out["dry_line"], 0.2)
         turns = [p["turnover"] for p in out["points"]]
-        day = webdb._volume_lines(turns, win=webdb.TURNOVER_DAY_WIN,
-                                  dry=webdb.TURNOVER_DAY_DRY_LINE,
-                                  step=webdb._DAY_STEP,
-                                  heavy_step=webdb._DAY_HEAVY_STEP)
+        day = rules.volume_lines(turns, win=252, dry=0.2, step=100, heavy_step=20)
         self.assertEqual(out["low_line"], day["low"])
         self.assertEqual(out["high_line"], day["high"])
         self.assertEqual(out["heavy_line"], day["heavy"])
         # 日口径取整到 0.01%，周口径取整到 0.1%：同一个中位数两边不该相等
-        week = webdb._volume_lines(turns)
+        week = rules.volume_lines(turns)
         self.assertNotEqual(out["low_line"], week["low"])
 
     def test_missing_table_returns_unavailable(self):
         """没有日K 表（还没跑过新版 trend）→ 页面把"日"置灰，不是画空图也不是 500。"""
         import sqlite3
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         fd, path = tempfile.mkstemp(suffix=".db")
         os.close(fd)
         sqlite3.connect(path).close()
@@ -1679,7 +1740,7 @@ class DaySeriesTest(unittest.TestCase):
 
     def test_end_window_and_rank(self):
         """区间浏览器的两个核心：`end` 取往前 n 根、每点 `rank` 随点不随窗口。"""
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = self._make_shared(300)
         try:
             # 默认：最后 250 根
@@ -1703,7 +1764,7 @@ class DaySeriesTest(unittest.TestCase):
 
     def test_start_window_rolls_forward(self):
         """只给 `start`：从那天往后取，给"后一段"翻页用。"""
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = self._make_shared(300)
         try:
             full = webdb.day_series(db=path)
@@ -1727,7 +1788,7 @@ class WeekWindowTest(WebCase):
     """
 
     def test_default_window_is_last_n_weeks(self):
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = _make_shared_db(400)
         try:
             out = webdb.turnover_series(n=260, db=path)
@@ -1743,7 +1804,7 @@ class WeekWindowTest(WebCase):
 
         翻到最左那一屏时会不足 n 根——数据没了就没了，不该把空壳当错误。
         """
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = _make_shared_db(400)
         try:
             full = webdb.turnover_series(n=260, db=path)
@@ -1756,7 +1817,7 @@ class WeekWindowTest(WebCase):
         self.assertEqual(back["db_last"], full["db_last"])
 
     def test_start_window_pages_forward(self):
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = _make_shared_db(400)
         try:
             weeks = webdb.turnover_series(n=400, db=path)["weeks"]
@@ -1769,7 +1830,7 @@ class WeekWindowTest(WebCase):
 
     def test_window_edges_are_exposed(self):
         """前端靠 `db_first` / `db_last` 决定「前一段 / 后一段」置不置灰。"""
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = _make_shared_db(120)
         try:
             first_page = webdb.turnover_series(n=52, start="2020-01-03", db=path)
@@ -1782,7 +1843,7 @@ class WeekWindowTest(WebCase):
 
     def test_nonsense_window_returns_empty_shell(self):
         """落在数据之外（或脏参数）不给 500，给空壳——页面据此保留上一屏。"""
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = _make_shared_db(120)
         try:
             out = webdb.turnover_series(n=52, end="2010-01-01", db=path)
@@ -1794,10 +1855,12 @@ class WeekWindowTest(WebCase):
     def test_week_json_route_pages_back(self):
         """路由层：`/trend/week.json` 得把 `start` / `end` 转给同一个取数函数。"""
         import datetime as dt
-        from web import db as webdb
+        from stock_market_trend import series as webdb
         path = _make_shared_db(400)
-        old = webdb.SHARED_DB
-        webdb.SHARED_DB = Path(path)
+        # 序列按需读 `config.shared_db()`（不是模块级常量），所以替换这一个函数
+        # 就能把取数指到临时库；顺带证明"库路径是每次调用时才解析的"。
+        old = webdb.config.shared_db
+        webdb.config.shared_db = lambda explicit=None: Path(path)
         try:
             client = self.client()
             head = client.get("/trend/week.json?n=52").get_json()
@@ -1805,7 +1868,7 @@ class WeekWindowTest(WebCase):
                         - dt.timedelta(days=1)).isoformat()
             back = client.get(f"/trend/week.json?n=52&end={prev_day}").get_json()
         finally:
-            webdb.SHARED_DB = old
+            webdb.config.shared_db = old
             os.remove(path)
         self.assertEqual(head["n"], 52)
         self.assertEqual(back["n"], 52)

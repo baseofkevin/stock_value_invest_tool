@@ -109,6 +109,24 @@ def _iso_week(day: str) -> tuple[int, int]:
     return d.isocalendar()[:2]
 
 
+def is_running_week(day: str, today: str | None = None) -> bool:
+    """这根周线是不是「本周还没走完」。
+
+    判据只有三条：`day` 不晚于 `today`、两者落在同一个 ISO 周、`today` 还没到周五。
+    节假日前最后一个交易日（周三/周四）当天跑会被保守判成"未走完"——代价只是
+    那一周的档位晚一周生效，不会错判。
+
+    **两处共用这一个判据**：`split_partial()`（判定前摘掉它）与看板量能图
+    （把它画成空心点）。2026-12-04 之前第二条是照抄的一份，改判据要改两处。
+    """
+    ref = today or dt.date.today().isoformat()
+    try:
+        return (day <= ref and _iso_week(day) == _iso_week(ref)
+                and dt.date.fromisoformat(ref).weekday() < 4)
+    except ValueError:
+        return False
+
+
 def split_partial(weeks: list[dict], today: str | None = None) -> tuple[list[dict], dict | None]:
     """把末尾「本周还没走完」的那根周线摘出来，返回 `(完整周, 未完成周 or None)`。
 
@@ -129,12 +147,7 @@ def split_partial(weeks: list[dict], today: str | None = None) -> tuple[list[dic
     ref = today or dt.date.today().isoformat()
     last = weeks[-1]
     day = str(last.get("date") or "")
-    try:
-        running = (day <= ref and _iso_week(day) == _iso_week(ref)
-                   and dt.date.fromisoformat(ref).weekday() < 4)
-    except ValueError:
-        return weeks, None
-    if not running:
+    if not is_running_week(day, ref):
         return weeks, None
     return weeks[:-1], {"date": day, "turnover": last.get("turnover"),
                         "close": last.get("close"),
@@ -153,7 +166,9 @@ def _median(values: list[float]) -> float:
     return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
 
 
-def volume_lines(turns: list[float]) -> dict | None:
+def volume_lines(turns: list[float], *, win: int = TURNOVER_HEAVY_WIN,
+                 dry: float = TURNOVER_DRY, step: int = 10,
+                 heavy_step: int = 2) -> dict | None:
     """量能四条线，**全部从同一个水位派生**：近 52 周换手中位数 M。
 
         M     = 近 52 周中位           ← 基准水位，四条线都从它算
@@ -161,27 +176,30 @@ def volume_lines(turns: list[float]) -> dict | None:
         放量线 = 1.1M，向上取整到 0.1%  ← 高于这条 = 比平常明显放
         天量线 = 1.5M，向上取整到 0.5%
 
-    `turns` 是按日期升序的周换手率（%）。窗口不足半年（26 周）就返回 None，
+    `turns` 是按日期升序的换手率（%）。窗口不足半年（`win // 2`）就返回 None，
     让调用方自己决定"没有线"怎么说——宁可不说，也不拿半个窗口硬算。
+
+    `win` / `dry` / `step` / `heavy_step` 是**日口径**的旋钮（一年 = 252 个交易日、
+    地量线 0.2%、取整到 0.01% / 0.05%）。默认值就是周口径，也就是判定用的那一套；
+    看板的日线图传另一组参数但走**同一个函数**——两套刻度，一份算法。
 
     取整方向不是随手定的：界值都是闭区间，上限向上取整、下限向下取整，
     让「平稳」这一档尽量宽、两头的标签宁缺勿滥。
 
-    缩量线会被地量线（1% 绝对值）兜住：`max(TURNOVER_DRY, ...)`。市场整体
-    缩到 1.1% 上下时，缩量线就贴到 1.0%，**「缩量」这一档会被「地量」吃掉**——
-    这是对的：整个市场都蹲在地板上，"比平常再缩一点"没有增量信息。
+    缩量线会被地量线兜住：`max(dry, ...)`。市场整体缩到 1.1% 上下时，缩量线就贴到
+    1.0%，**「缩量」这一档会被「地量」吃掉**——这是对的：整个市场都蹲在地板上，
+    "比平常再缩一点"没有增量信息。
     """
-    win = turns[-TURNOVER_HEAVY_WIN:]
-    if len(win) < TURNOVER_HEAVY_WIN // 2:
+    window = turns[-win:]
+    if len(window) < win // 2:
         return None
-    m = _median(win)
+    m = _median(window)
     # `_EPS` 抵掉浮点噪声：2.0×1.1×10 在二进制里是 22.000000000000004，
     # 直接 ceil 会得到 2.3 而不是 2.2；同理 floor 侧可能少一格。
-    low = max(TURNOVER_DRY,
-              math.floor(m * TURNOVER_LOW_MULT * 10 + _EPS) / 10)
-    high = max(low, math.ceil(m * TURNOVER_HIGH_MULT * 10 - _EPS) / 10)
+    low = max(dry, math.floor(m * TURNOVER_LOW_MULT * step + _EPS) / step)
+    high = max(low, math.ceil(m * TURNOVER_HIGH_MULT * step - _EPS) / step)
     return {"median": m, "low": low, "high": high,
-            "heavy": math.ceil(m * TURNOVER_HOT_MULT * 2 - _EPS) / 2}
+            "heavy": math.ceil(m * TURNOVER_HOT_MULT * heavy_step - _EPS) / heavy_step}
 
 
 def heavy_line(turns: list[float]) -> float | None:
@@ -359,8 +377,8 @@ def sentiment(below: list[dict], weeks: list[dict],
             "turnover": _r(latest),
             # 分位只当参考值（"这周在近 5 年里排第几"），不参与分档
             "turnover_pct": _pct(window, latest),
-            "turnover_q10": _r(_quantile(window, 10)),
-            "turnover_q90": _r(_quantile(window, 90)),
+            "turnover_q10": _r(quantile(window, 10)),
+            "turnover_q90": _r(quantile(window, 90)),
             "dry_line": TURNOVER_DRY,
             "low_line": _r(None if lines is None else lines["low"]),
             "high_line": _r(None if lines is None else lines["high"]),
@@ -374,8 +392,12 @@ def sentiment(below: list[dict], weeks: list[dict],
     return out
 
 
-def _quantile(values: list[float], pct: float) -> float:
-    """窗口内的 pct 分位值。与看板上那条虚线的取法完全一致。"""
+def quantile(values: list[float], pct: float) -> float:
+    """窗口内的 pct 分位值（取法：向下取整的位置，不插值）。
+
+    看板量能图上的 q10/q90 与这里的 `turnover_q10/q90` 必须逐字一致，
+    否则同一天的"分位"在表和图上会给出两个数——所以只有一个实现。
+    """
     v = sorted(values)
     return v[max(0, min(len(v) - 1, int(len(v) * pct / 100) - 1))]
 

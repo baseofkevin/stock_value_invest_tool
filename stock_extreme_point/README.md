@@ -32,13 +32,13 @@ python3 -m stock_extreme_point --code 002096 --date 2026-11-03  # 只补一只�
 ```text
 上游（东财 RPT_VALUEANALYSIS_DET 按日横截面 6 个请求 + 沪深300 日 K 1 个请求）
   └─ shared.db  price + index_price          原件：整天整份替换
-       └─ results.db price + index_price     复制品（看板只读它）
-            + price_stat                     摘要：与 price 同事务写入
+       └─ results.db  price_stat             派生：涨跌家数 / 三档中位数
 ```
 
-**先写原件、再从原件复制**，而不是「抓一次写两个库」。复制这一步就是 `--sync`
-的那段代码，结果库缺一天永远能用同一个动作补上，而且不联网。抓取失败也不会
-影响两个库里已经存下来的历史。
+**原件归 shared、结论归 results**（2026-12-04 改）。结果库只放算出来的东西，
+价格不再复制过去——同一份原始数据存两处，改了一边忘了另一边就出现两套口径，
+而且谁都得先问"我看的这份是不是旧的"。算摘要这一步就是 `--sync` 那段代码，
+结果库缺一天永远能用同一个动作补上，而且不联网。抓取失败也不会影响已经存下来的历史。
 
 `--code` 是例外下的**单只 upsert**：只改 `(date, symbol)` 这一行，不执行整天替换，
 因此不会把同一天的其它股票删掉；结果库的 `price_stat` 会按当天已有全部行重算。
@@ -47,12 +47,12 @@ python3 -m stock_extreme_point --code 002096 --date 2026-11-03  # 只补一只�
 |---|---|---|
 | `shared.db` | `price` | 一天 × 一股（约 5500 行/天） |
 | `shared.db` | `index_price` | 一天 × 一个指数（目前只有沪深300） |
-| `results.db` | `price` | 同上（看板读这份） |
-| `results.db` | `index_price` | 同上（看板读这份） |
-| `results.db` | `price_stat` | 一天一行（摘要） |
+| `results.db` | `price_stat` | 一天一行（摘要，派生） |
 
-`price` 两个库都有是**刻意的冗余**：一份是原件，一份是看板要的复制品。看板只读
-`results.db`，所以上游清理、抓取失败都不会让页面上的历史时点跟着消失。
+`results.db` 里**不再有** `price` / `index_price`。看板「冷热极点」页同时读两个库：
+价格读 `shared.db`，摘要读 `results.db`——页面本来就是只读的，多一个只读连接
+比多存一份原件干净。老库里残留的两张表没有任何代码读写，确认无用后手工
+`DROP TABLE` 即可。
 
 ## 表结构
 
@@ -126,7 +126,7 @@ python3 -m stock_extreme_point --code 002096 --date 2026-11-03  # 只补一只�
   北交所。按前缀剔除，不用白名单（交易所新增代码段时白名单会静默漏新股）。
 - **PS 只有这条路**：腾讯 `data_quote` 只给 PE/PB；东财 `push2` 行情接口只有
   「营业收入」，自己除等于再打 5000 次。
-- **连接中断**：连续请求后东财会直接掐连接（`RemoteDisconnected`），`source._get`
+- **连接中断**：连续请求后东财会直接掐连接（`RemoteDisconnected`），`market._get_text`
   接住并转成 `SourceError`，不会让一个看不懂的异常穿过 CLI。
 
 ## CLI
@@ -136,8 +136,8 @@ python3 -m stock_extreme_point --code 002096 --date 2026-11-03  # 只补一只�
 | `--date YYYY-MM-DD` | 指定交易日；不给就用交易日历定（今天过 15:05 且是交易日才算今天） |
 | `--code CODE` | **只抓这一只**（`002096` / `sz002096` / `002096.SZ`）并 upsert 到 `price`；保留当天其它行，重算 `price_stat`。补单票缺口的唯一入口 |
 | `--force` | 忽略库里已有的那天，重取（整天整份替换） |
-| `--restat` | 只按结果库已有的 `price` 重算 `price_stat`，**不联网**；配 `--date` 只算一天 |
-| `--sync` | 把 `shared.db` 已有的日子（`price` + `index_price`）复制/覆盖到 `results.db`，**不联网** |
+| `--restat` | 只按 `shared.db` 已有的 `price` 重算 `results.db` 的 `price_stat`，**不联网**；配 `--date` 只算一天 |
+| `--sync` | 把 `shared.db` 已有的日子重算成 `results.db` 的 `price_stat`，**不联网** |
 | `--prune-keep N` | 取完后删掉 N 天之前的行；**0 = 不清理（默认）** |
 | `--shared-db` / `--results-db` | 换库路径调试 |
 | `--calendar` | 换交易日历 JSON |
@@ -193,7 +193,7 @@ STOCKHUB_TMP=$PWD/.testtmp python3 -m stock_extreme_point.tests.test_extreme_poi
 # 通过 100 项（2026-11-23 实跑）
 ```
 
-离线、不联网：假 reader 注入 `source.fetch_day(get=...)`，覆盖解析 / 分页（含
+离线、不联网：假 reader 注入 `source.fetch_day(get=...)`（薄壳透传给 `market.market_snapshot`），覆盖解析 / 分页（含
 `MAX_PAGES = 30` 上限）/ B 股剔除 / 混日期拦截 / 摘要口径 / 两库落库 / CLI /
 建表脚本。临时库放在仓库内 `.testtmp/`（这台机器 `/tmp` 只有 10MB tmpfs）。
 
@@ -207,5 +207,13 @@ python3 -m stock_extreme_point --date <最近交易日> \
   --shared-db .testtmp/smoke/shared.db --results-db .testtmp/smoke/results.db
 ```
 
-这个包不经过数据层的盘中闸（它不 import `stock_data_fetch`）：日期由 `--date` 或
+这个包不经过数据层的盘中闸（它不 import hub / `preflight`）：日期由 `--date` 或
 交易日历定，数据有没有由上游回答。
+
+**但取数是走数据层的**（2026-12-04 起）：`source.py` 现在只是
+`stock_data_fetch/market.py` 的薄壳，HTTP、分页、解析、`SourceError` 全在那个模块里。
+理由见 `ARCHITECTURE.md` 原则三：全仓只能有一份 HTTP 实现——之前
+`stock_market_trend` 与本包各写了一份，同一个东财 `push2his` 接口、
+同一套 UA / 超时 / Referer，`RemoteDisconnected` 只在其中一侧被接住。
+**库、表、摘要口径仍然全在本包**（`schema.py` / `store.py` / `stat.py`），
+数据层那边的 schema 版本闸与本包无关。

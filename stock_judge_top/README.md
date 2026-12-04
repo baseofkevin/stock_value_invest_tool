@@ -82,7 +82,7 @@
 |---|---|
 | `data_kline` fq="qfq"，3 段×1 年 limit=300，缺段抛错 | `ensure_many("kline", ...)` 取 **raw**（不转 qfq，见 §2.1） |
 | 换手率 `exchange` 上游直接给 | **折算**：`amount ÷ 流通市值 × 100`；无市值时用成交额自身分位（见 §2.2） |
-| `data_finance` fields=all num=60 | `ensure_many("finance", ...)` + `finance_full()["income"]` |
+| `data_finance` fields=all num=60 | `finance.pull(hub, code, periods=60, target=end)["income"]`（统一入口） |
 | `data_quote` 取名称/存在性 | profile 域（`stock` 表） |
 | 单股 JSON 缓存 `cache/top_*.json` | 删除，缓存归 hub（coverage 闸） |
 | westock 令牌 / MCP URL / 外部 CLI 回退 | 删除，`preflight()` 六道闸 |

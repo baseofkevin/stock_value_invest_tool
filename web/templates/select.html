@@ -7,11 +7,18 @@
   <div class="eyebrow">stock_kline_screen</div>
   <h1>选股名单</h1>
   <p>
-    <b style="color:#fff">池</b>：最近 5 个交易日里，任一天涨幅落在 0.5%–20.5%。
-    <b style="color:#fff">形态</b>：真上穿 MA20、启动日放量 ≥ 1.5 倍、MA20 ≥ MA60 × 0.95。
-    <b style="color:#fff">风控</b>：非 ST、上市满 3 年、距启动不超过 4 个交易日。
-    财务（毛利率改善）和行业只做标注、不参与取舍；
-    名单按<b style="color:#fff">池内换手分位升序</b>排列：最冷门的在前。
+    <b style="color:#fff">池</b>：全市场——最近 5 个交易日里有成交价的股票都进池，
+    <b style="color:#fff">不做涨幅预筛</b>，涨幅不参与任何取舍。
+    <b style="color:#fff">形态</b>：启动日 = 从基准日往回数「连续站上 MA20」那一段的第一天
+    （前一天必须真的在 MA20 之下）；启动日放量 ≥ 1.0 倍（对前 5 日均量）、
+    MA20 ≥ MA60 × 0.95。
+    <b style="color:#fff">位置</b>：现价 ÷ <b style="color:#fff">近 750 日（约 3 年）最高收盘</b> ≤ 0.55，
+    且 现价 ÷ 同窗口最低收盘 ≤ 1.50——跌得够深，又还没从底部弹起来；
+    窗口内单日跌幅 &lt; −21% 判疑似除权即剔，K 线不够深（不足 750 根）同样剔。
+    <b style="color:#fff">风控</b>：非 ST、上市满 3 年（启动日与基准日各查一次），
+    距启动不超过 4 个交易日。
+    <b style="color:#fff">换手</b>（20 日均成交额 ÷ 流通市值）只做<b style="color:#fff">池内分位排序</b>与星级：
+    前 20% 三星、前 40% 两星、前 60% 一星，不剔除任何票。
   </p>
 </section>
 
@@ -39,7 +46,7 @@
 
 <section class="panel">
   <h2>名单（<span id="select-count">{{ rows|length - excl_hidden }} 只</span>，池内 {{ rows[0].pool_size or '—' }} 只<span id="select-excl-wrap"{% if not excl_hidden %} hidden{% endif %}>，已排除 <span id="select-excl">{{ excl_hidden }}</span> 只</span>）</h2>
-  <p class="sub">星级 = 池内换手分位的档位；毛利率改善来自财务域，不参与筛选。
+  <p class="sub">星级 = 池内换手分位的档位。
     图表上框选散点，或点击行业横条、市值柱子，可只看对应的股票。</p>
   <p class="sub">名称后面勾<b>「排除」</b>＝ 这只票在本页变灰、三张图和计数都不再算它，
     同时周期 / 质量 / 顶部 / 评估四个页面也不再显示它；取消勾选即刻恢复。</p>
@@ -56,7 +63,7 @@
         <th class="n">20日换手%</th><th class="n">启动日</th>
         <th class="n">距启动</th><th class="n">量能倍数</th>
         <th class="n">启动涨幅</th><th class="n">距MA20</th><th class="n">距MA60</th>
-        <th class="n">收盘</th><th class="n">总市值(亿)</th><th>毛利率改善</th>
+        <th class="n">收盘</th><th class="n">总市值(亿)</th>
       </tr></thead>
       <tbody>
         {% for r in rows %}
@@ -93,10 +100,9 @@
           <td class="n">{{ r.ma60_gap_pct|num(2) }}</td>
           <td class="n">{{ r.close|num(2) }}</td>
           <td class="n">{{ r.market_cap_yi|num(0) }}</td>
-          <td>{{ r.gross_margin_up or '—' }}</td>
         </tr>
         {% endfor %}
-        <tr id="select-empty" hidden><td colspan="16" class="select-empty">
+        <tr id="select-empty" hidden><td colspan="15" class="select-empty">
           没有匹配的股票，换个区域或点「显示全部」。
         </td></tr>
       </tbody>

@@ -31,15 +31,6 @@ def turn_star(rank):
     return ""
 
 
-def turn_cell(label, desc):
-    """把独立判断与证据拼成一格：是/否/无数据 + 全角冒号 + 证据。"""
-    if not label:
-        return ""
-    if not desc or label == "不适用":
-        return label
-    return f"{label}：{desc}"
-
-
 def r2(v):
     try:
         v = float(v)
@@ -66,13 +57,10 @@ def print_summary(st):
             f"{k} {v} 只"
             for k, v in sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))))
 
-        def _mark(v):
-            return {"是": "是", "否": "否", "无数据": "无",
-                    "不适用": "不"}.get(v, "-")
         print(f"\n{'代码':10s}{'名称':9s}{'启动日':12s}{'距启动':>6s}"
               f"{'量能':>7s}{'换手%':>7s}{'池内分位':>7s}"
               f"{'距MA20':>8s}{'距MA60':>8s}"
-              f"{'流通市值亿':>11s}{'①':>3s}")
+              f"{'流通市值亿':>11s}")
         for x in final:
             t20 = f"{x['turn20']:7.2f}" if x.get("turn20") is not None else "      -"
             tr = (f"{x['turn20_rank']:7.1f}"
@@ -81,6 +69,5 @@ def print_summary(st):
                   f"{x['d_star']:12s}{x['age']:6d}{x['vcross']:7.2f}"
                   f"{t20}{tr}"
                   f"{x['r20']:8.2f}{x['r60']:8.2f}"
-                  f"{str(x.get('float_cap_yi') or '-'):>11s}"
-                  f"{_mark(x.get('turn_p1')):>3s}")
+                  f"{str(x.get('float_cap_yi') or '-'):>11s}")
     print("\n结果已写入 results.db（./run.py web 查看）")

@@ -6,7 +6,7 @@
 |---|---|
 | `data_kline` fq="qfq"，3 段×1 年 limit=300 | `ensure_many("kline", ...)` 取 **raw**，原样使用（2026-11-15 起与选股工具同口径） |
 | 换手率 `exchange` 由上游直接给 | **折算**：`amount ÷ 流通市值 × 100`（市值来自 quote 域，当期一份） |
-| `data_finance` fields=all num=60 | `ensure_many("finance", ...)` + `finance_full()["income"]`（raw_json 拆包，字段名与上游一致） |
+| `data_finance` fields=all num=60 | `finance.pull(hub, code, periods=60, target=end)["income"]`（统一入口；raw_json 拆包，字段名与上游一致） |
 | `data_quote` 取名称/存在性 | profile 域（`stock` 表：name / list_date / industry） |
 | 单股 JSON 缓存 cache/top_*.json | **删除**：缓存归 hub（coverage 闸 + 共享库） |
 
@@ -134,11 +134,17 @@ def fetch(hub, code, end, refresh=False):
         log("[数据] 日K完成：0 根（库里无数据且未能取到）")
 
     # ---- 财务：income 原始行 ----------------------------------------------
+    # 取数、重试、补 EndDate 全走 `stock_data_fetch.finance.pull()`（2026-12-04 起）：
+    # 四个工具共用这一处实现，本模块只声明"我要 60 期"（上游实测上限 43，
+    # 多要无害；`pull()` 内部按 max(periods, 43) 请求后截到 60 以内）。
     fin_rows = []
-    need_f = want.finance(end, periods=FIN_PERIODS, min_points=1)
     try:
-        hub.ensure_many("finance", [code], need_f, **kw)
-        fin_rows = hub.finance_full(code, need_f).get("income") or []
+        from stock_data_fetch import finance as fin
+        pull_kw = {"quiet": True}
+        if refresh:
+            pull_kw["force"] = True
+        fin_rows = fin.pull(hub, code, periods=FIN_PERIODS, min_points=1,
+                            target=end, **pull_kw).get("income") or []
     except Exception as e:
         log(f"[数据] {code} 财务获取失败（业绩卡片将不判断）：{e}")
     log(f"[数据] 财务完成：{len(fin_rows)} 期")

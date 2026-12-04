@@ -4,7 +4,7 @@
     python3 -m stock_extreme_point --date 2026-11-16
     python3 -m stock_extreme_point --date 2026-11-16 --force       # 忽略库里已有，重取
     python3 -m stock_extreme_point --restat                        # 只重算摘要（不联网）
-    python3 -m stock_extreme_point --sync                          # 原始库 → 结果库（不联网）
+    python3 -m stock_extreme_point --sync                          # 原始库 → 重算摘要（不联网）
     python3 -m stock_extreme_point --prune-keep 30                 # 顺手删 30 天前的
     python3 -m stock_extreme_point --code 002096 --date 2026-11-03 # 只补这一只（不删当天其它行）
 
@@ -14,12 +14,12 @@
 
     上游（东财按日横截面 6 个请求 + 沪深300 日 K 1 个请求）
       └─ shared.db  price + index_price          原件：整天整份替换
-           └─ results.db price + index_price     复制品（同一份数据）
-                + price_stat                     摘要：与 price 同事务算出来
+           └─ results.db price_stat              派生：涨跌家数 / 三档中位数
 
-**先写原件、再从原件复制**，而不是"抓一次写两个库"。理由：复制这一步就是 `--sync`
-的那段代码，只有一条路径——"结果库缺一天"永远能用同一个动作补上，不用两套逻辑。
-复制不联网，抓取失败也不会影响已有数据。
+**原件与派生分两个库**（2026-12-04 改）：`results.db` 只放算出来的东西，价格不再
+复制一份过去——同一份原始数据存两处，只会让人分不清哪份是准的。所以"写结果库"
+这一步现在实际是"按刚落的原件重算摘要"，也就是 `--sync` 那段代码，只有一条路径：
+结果库缺一天，用同一个动作补上。重算不联网，抓取失败也不影响已有数据。
 
 退出码：0 成功 / 1 取数或写库失败 / 2 用法错误（含"不是交易日"）。
 """
@@ -105,7 +105,7 @@ def _do_fetch(args, cal, t0: float) -> int:
         have = store.count(shared, day)
         if have and not args.force:
             # 不加 --force 就跳过取数：与数据层的"按需取"同一个用户体验。
-            # 但**不跳过复制**——结果库那一步可能上次失败了。
+            # 但**不跳过重算**——结果库那一步可能上次失败了。
             _say(f"[1/3] {day} 原始库已有 {have} 行，跳过全市场取数（要重取加 --force）")
         else:
             if args.force and have:
@@ -124,14 +124,14 @@ def _do_fetch(args, cal, t0: float) -> int:
         # 老库/旧版本抓过的日子没有 index_price，这里顺手补上（不必 --force 重抓 5579 行）。
         _ensure_index(shared, day, args.force)
 
-        _say(f"[2/3] 复制到结果库 → {config.results_db(args.results_db)}"
-             "（price + price_stat + 沪深300）")
+        _say(f"[2/3] 重算摘要 → {config.results_db(args.results_db)}"
+             "（price_stat；价格不复制）")
         try:
             results = store.connect(config.results_db(args.results_db))
             store.ensure(results, "results")
             store.sync(shared, results, day)
-        except Exception as e:                   # noqa: BLE001 - 原件已落库，复制失败不该整体算失败
-            store.warn(f"结果库写入失败（{e}）；稍后用 --sync 补，不联网")
+        except Exception as e:                   # noqa: BLE001 - 原件已落库，重算失败不该整体算失败
+            store.warn(f"结果库写入失败（{e}）；稍后用 --sync 重算，不联网")
         else:
             row = results.execute("SELECT * FROM price_stat WHERE date=?",
                                   (day,)).fetchone()
@@ -263,11 +263,11 @@ def _do_symbol(args, cal) -> int:
         try:
             results = store.connect(config.results_db(args.results_db))
             store.ensure(results, "results")
-            store.write_symbol(results, day, row, with_stat=True)
-        except Exception as e:                   # noqa: BLE001 - 原件已落库，复制失败不整体失败
+            store.sync(shared, results, day)     # 按当天**全部**行重算摘要
+        except Exception as e:                   # noqa: BLE001 - 原件已落库，重算失败不整体失败
             store.warn(f"结果库写入失败（{e}）；原始库已有这一只")
         else:
-            _say(f"  → {config.results_db(args.results_db)} · price 1 行 + "
+            _say(f"  → {config.results_db(args.results_db)} · "
                  "price_stat（按当天已有全部行重算）")
     finally:
         shared.close()
@@ -279,11 +279,11 @@ def _do_symbol(args, cal) -> int:
 # ---------------------------------------------------------------- 只重算摘要
 
 def _do_restat(args) -> int:
-    path = config.results_db(args.results_db)
-    results = store.connect(path, create=False)
+    shared = store.connect(config.shared_db(args.shared_db), create=False)
+    results = store.connect(config.results_db(args.results_db))
     store.ensure(results, "results")
     try:
-        n = store.restat(results, (args.date or "").strip() or None)
+        n = store.restat(shared, results, (args.date or "").strip() or None)
         total = results.execute("SELECT COUNT(*) FROM price_stat").fetchone()[0]
         _say(f"✅ 重算 {n} 天 · price_stat 共 {total} 行（不联网）")
         if args.date:
@@ -293,6 +293,7 @@ def _do_restat(args) -> int:
                 _say(f"   {args.date}：{_stat_line(dict(row))}")
         return 0 if n else 1
     finally:
+        shared.close()
         results.close()
 
 
@@ -307,10 +308,10 @@ def _do_sync(args) -> int:
         day = (args.date or "").strip() or None
         done = store.sync(shared, results, day)
         if not done:
-            _say(f"⚠️  原始库里没有{'这一天' if day else '任何一天'}的数据，无事可做")
+            _say(f"⚠️  原始库里没有{'这一天' if day else '任何一天'}的价格，无事可做")
             return 1
-        _say(f"✅ 同步 {len(done)} 天 → {config.results_db(args.results_db)}"
-             f"（含 price_stat + 沪深300，不联网）")
+        _say(f"✅ 重算 {len(done)} 天 → {config.results_db(args.results_db)}"
+             f"（price_stat，不联网；价格留在 shared.db）")
         for d in done[:5]:
             row = results.execute("SELECT * FROM price_stat WHERE date=?",
                                   (d,)).fetchone()
@@ -326,15 +327,12 @@ def _do_sync(args) -> int:
 
 def _prune(args, shared, results) -> None:
     keep = args.prune_keep
-    for label, conn in (("原始库", shared), ("结果库", results)):
-        if conn is None:
-            continue
-        try:
-            n = store.prune(conn, keep)
-            if n:
-                _say(f"   清理{label}：删掉 {keep} 天之前的 {n} 行 price")
-        except Exception as e:                   # noqa: BLE001 - 清理失败不影响本次结果
-            store.warn(f"{label}清理失败（不影响本次结果）：{e}")
+    try:
+        n = store.prune(shared, results, keep)
+        if n:
+            _say(f"   清理：删掉 {keep} 天之前的 {n} 行 price（摘要一起删）")
+    except Exception as e:                       # noqa: BLE001 - 清理失败不影响本次结果
+        store.warn(f"清理失败（不影响本次结果）：{e}")
 
 
 # ---------------------------------------------------------------- 参数
@@ -343,20 +341,19 @@ def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="python3 -m stock_extreme_point",
         description="全市场价格/估值快照：写 shared.db.price + index_price，"
-                    "复制到 results.db（price + price_stat + index_price）。",
+                    "并在 results.db 算 price_stat（价格不复制）。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""落库位置：
   shared.db   price + index_price             原件（从上游原样落库）
-  results.db  price + index_price + price_stat
-                                              结果层（看板只读这里）
+  results.db  price_stat                      派生（涨跌家数 / 三档中位数）
 
 示例：
   python3 -m stock_extreme_point                        # 今天（过了 15:05）或上一交易日
   python3 -m stock_extreme_point --date 2026-11-16
   python3 -m stock_extreme_point --date 2026-11-16 --force
   python3 -m stock_extreme_point --code 002096 --date 2026-11-03   # 只补这一只
-  python3 -m stock_extreme_point --restat               # 只按结果库的 price 重算摘要
-  python3 -m stock_extreme_point --sync                 # 原始库 → 结果库，不联网
+  python3 -m stock_extreme_point --restat               # 按原件重算摘要（不联网）
+  python3 -m stock_extreme_point --sync                 # 原始库 → 重算摘要（不联网）
   python3 -m stock_extreme_point --prune-keep 30
 
 ⚠️ 这是**收盘快照**：上游当天收盘后才发布，盘中跑「今天」会报「没有这一天的数据」。""")
@@ -368,9 +365,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true",
                    help="忽略库里已有的那天，重新取一次（整天整份替换）")
     p.add_argument("--restat", action="store_true",
-                   help="只按结果库里已有的 price 重算 price_stat（不联网）")
+                   help="按 shared.db 已有的 price 重算 price_stat（不联网）")
     p.add_argument("--sync", action="store_true",
-                   help="把 shared.db 里已有的日子复制/覆盖到 results.db（不联网）")
+                   help="按 shared.db 已有的价格重算 results.db 的 price_stat（不联网）")
     p.add_argument("--prune-keep", type=int, default=0, metavar="天",
                    help="取完之后删掉这么多天之前的 price 行；0 = 不清理（默认）")
     p.add_argument("--shared-db", default=None, help="原始库路径（默认 shared.db）")

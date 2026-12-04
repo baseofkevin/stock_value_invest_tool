@@ -193,7 +193,6 @@ def _select(row) -> dict:
         "stars": s.get("stars") or "",
         "industry": s.get("industry") or "",
         "vol_multiple": _num(s.get("vol_multiple")),
-        "gross_margin_up": s.get("gross_margin_up"),
     }
 
 
@@ -456,8 +455,8 @@ def build(rows: list[dict], moats: dict[str, str] | None = None,
           financials: dict[str, dict] | None = None) -> dict:
     """整批评估：门槛 + 分档 + 排序 + 统计。
 
-    `moats` 是 `{symbol: moat_type}`（`web/db.py: moats()` 读 `shared.db`）。
-    `financials` 是 `{symbol: fin}`（`web/db.py: financials()` 读 `finance` 表）。
+    `moats` 是 `{symbol: moat_type}`（`load.moats()` 读 `shared.db` 的 `annotation`）。
+    `financials` 是 `{symbol: fin}`（`load.financials()` 读 `finance` 表）。
     两个都可以不传：不传就退回原来的行为（只有质量硬门槛），单测据此稳定。
     """
     known = {str(k).lower(): v for k, v in (moats or {}).items()}

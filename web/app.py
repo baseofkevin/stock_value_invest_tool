@@ -51,6 +51,9 @@ from flask import (Flask, Response, abort, g, jsonify, redirect,
 
 from . import db, review
 from stock_review_assess import config as review_config
+# 评估页的外部输入（财务派生 / 垄断性标注）由评估包自己的取数层负责，
+# `web` 只把 symbols 递过去——取数逻辑不能住在展示层（见 ARCHITECTURE.md §2）。
+from stock_review_assess import load as review_load
 # 旁证表的"一句话解读"和工具的报告页共用同一份阈值逻辑，避免两处口径漂移
 from stock_judge_top.extras import plain_reads
 # 周期页三张指标图的解读同理：阈值取 cycle 工具的 config（该文件只依赖 os，
@@ -58,6 +61,9 @@ from stock_judge_top.extras import plain_reads
 from stock_cycle_elastic.config import (GM_STD_CYCLE, POSITION_MIN_SAMPLES,
                                         POSITION_WINDOW_QUARTERS)
 from stock_cycle_elastic.cycle import readings as _cycle_readings
+# 量能曲线（周/日两条序列 + 三条档位线）是 trend 的派生结果，看板只负责画：
+# 口径必须与 rules 判定一致，所以算法只存在 `series.py` 一处（见 ARCHITECTURE.md §2）。
+from stock_market_trend import series as trend_series
 
 
 def _cycle_reads(detail):
@@ -631,12 +637,15 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             g.batch_save = date if db.batch_exists(conn, date) else ""
         return date, run_id
 
-    def _caps_for(c, rows) -> dict:
-        """补市值映射：只查那些**自己没带** `market_cap_yi` 的票。"""
+    def _caps_for(rows) -> dict:
+        """补市值映射：只查那些**自己没带** `market_cap_yi` 的票。
+
+        `price` 在原件库，函数自己开连接——这里没有 `conn` 可传（`c` 是结果库的）。
+        """
         if not _mv_range():
             return {}
-        return db.market_caps(c, [r.get("symbol") for r in rows
-                                  if r.get("market_cap_yi") is None])
+        return db.market_caps([r.get("symbol") for r in rows
+                               if r.get("market_cap_yi") is None])
 
     def _drop_excluded(rows) -> tuple[list[dict], int]:
         """滤掉被排除的票，返回 `(留下的行, 滤掉几只)`。
@@ -665,7 +674,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 date = meta["target_date"]
             date = date or db.batch_date(c)
             mv = _mv_range()
-            rows, hidden = _mv_split(rows, mv, _caps_for(c, rows))
+            rows, hidden = _mv_split(rows, mv, _caps_for(rows))
             # 选股页留着被排除的票（灰显、可取消），其余工具页直接滤掉。
             # 两边的计数口径要一致：选股页标题里的"N 只"只数在册的，
             # 所以这里先算一份"本名单里被排除了几只"交给模板——
@@ -713,8 +722,11 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         `stock_kline_screen` 平级的顶层包），这里只负责挑批次、把三类外部
         数据读好交过去：
 
-            垄断性    `shared.db` 的 `annotation`（`db.moats()`）
-            财务      `shared.db` 的 `finance`（`db.financials()`，门槛用）
+            垄断性    `shared.db` 的 `annotation`（`load.moats()`）
+            财务      `shared.db` 的 `finance`（`load.financials()`，门槛用）
+
+        两个都由 `stock_review_assess.load` 取好（它走 `stock_data_fetch` 的读接口，
+        只读不联网）；这一层只挑批次、合并四工具结论、再把字典交过去。
 
         `stock_review_assess` 自己不连库：它只吃字典，所以能单测、也能换数据源。
         """
@@ -727,13 +739,13 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             for r in rows:
                 r["market_cap_yi"] = (r.get("select") or {}).get("market_cap_yi")
             mv = _mv_range()
-            rows, hidden = _mv_split(rows, mv, _caps_for(c, rows))
+            rows, hidden = _mv_split(rows, mv, _caps_for(rows))
             # 排除要在 `review.build()` **之前**滤：赔率分、优先研究/待补数据
             # 那几个计数都是按 `rows` 现算的，滤晚了会出现"名单里没有这只票，
             # 标题却把它算进去"的错位。
             rows, _ = _drop_excluded(rows)
             report = review.build(
-                rows, db.moats(), db.financials([r["symbol"] for r in rows]))
+                rows, review_load.moats(), review_load.financials([r["symbol"] for r in rows]))
             return render_template("review.html", meta=None, cur_date=date,
                                    batches=db.batches(c), review=report,
                                    summary=db.summary(c, date),
@@ -758,7 +770,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             order=(request.args.get("order") or "desc").strip(),
             start=(request.args.get("start") or "").strip() or None,
             end=(request.args.get("end") or "").strip() or None,
-            db=app.config["DB_PATH"])
+            # 价格读原件库、摘要读结果库——两个库各一份，不能都塞 DB_PATH
+            db=db.SHARED_DB, stat_db=app.config["DB_PATH"])
         return render_template("extreme.html", **data)
 
     @app.route("/batches")
@@ -786,10 +799,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             return render_template(
                 "trend.html", regime=db.regime(c, limit=None,
                                                 start=start, end=end),
-                turnover=db.turnover_series(),
+                turnover=trend_series.turnover_series(),
                 # 日线视图是**另一套口径**（252 交易日 / 地量 0.2%），
                 # 只给图用，不参与任何档位判定；拿不到时模板会把"日"置灰。
-                turnover_day=db.day_series(),
+                turnover_day=trend_series.day_series(),
                 start=start or "", end=end or "",
                 cur_date=db.batch_date(c), batches=db.batches(c), meta=None)
 
@@ -801,15 +814,15 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         2015–2021，光有"最近 N 根"够不着，所以跟日视图一样开一个按窗口取数的口子。
         翻页时不重刷整页——滚动位置、当前周/日视图、表格的日期筛选都得留着。
 
-        口径与首屏那个 `db.turnover_series()` 是**同一个函数**，不存在两套算法。
+        口径与首屏那个 `trend_series.turnover_series()` 是**同一个函数**，不存在两套算法。
         参数脏了（非日期、起止颠倒、n 离谱）一律退回默认窗口，不给 500。
         """
-        n = request.args.get("n", type=int) or db.TURNOVER_WEEKS
+        n = request.args.get("n", type=int) or trend_series.TURNOVER_WEEKS
         start = _iso_or_none(request.args.get("start"))
         end = _iso_or_none(request.args.get("end"))
         if start and end and start > end:
             start, end = end, start
-        return jsonify(db.turnover_series(n=n, start=start, end=end))
+        return jsonify(trend_series.turnover_series(n=n, start=start, end=end))
 
     @app.route("/trend/day.json")
     def trend_day_json():
@@ -819,16 +832,16 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         250 根（25KB）。翻页时就该只取那一段，不重刷整页——否则滚动位置、当前
         周/日视图、日期筛选全得跟着重建。
 
-        口径与首屏那个 `db.day_series()` 是**同一个函数**，不存在两套算法。
+        口径与首屏那个 `trend_series.day_series()` 是**同一个函数**，不存在两套算法。
         参数脏了（非日期、起止颠倒、n 离谱）一律退回默认窗口，不给 500：
         这是只读观察工具，参数错不该白屏。
         """
-        n = request.args.get("n", type=int) or db.TURNOVER_DAYS
+        n = request.args.get("n", type=int) or trend_series.TURNOVER_DAYS
         start = _iso_or_none(request.args.get("start"))
         end = _iso_or_none(request.args.get("end"))
         if start and end and start > end:
             start, end = end, start
-        return jsonify(db.day_series(n=n, start=start, end=end))
+        return jsonify(trend_series.day_series(n=n, start=start, end=end))
 
     @app.route("/book")
     def book_page():
@@ -961,9 +974,9 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 date = meta["target_date"]
             date = date or db.batch_date(c)
             mv = _mv_range()
-            rows, hidden = _mv_split(rows, mv, _caps_for(c, rows))
+            rows, hidden = _mv_split(rows, mv, _caps_for(rows))
             rows, _ = _drop_excluded(rows)
-            cl = db.contract_liability([r["symbol"] for r in rows]) if rows else {}
+            cl = review_load.contract_liability([r["symbol"] for r in rows]) if rows else {}
             for r in rows:
                 r["demand"] = _demand_suffix(r.get("position_label"),
                                              cl.get(r["symbol"]))
@@ -983,7 +996,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             date, run_id = _pick(c)
             meta, rows = db.scope(c, "top", date=date, run_id=run_id)
             mv = _mv_range()
-            rows, hidden = _mv_split(rows, mv, _caps_for(c, rows))
+            rows, hidden = _mv_split(rows, mv, _caps_for(rows))
             rows, _ = _drop_excluded(rows)
             for r in rows:
                 r["extras"] = (r.get("data") or {}).get("extras") or {}

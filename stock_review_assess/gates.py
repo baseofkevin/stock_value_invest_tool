@@ -240,7 +240,7 @@ def check(fin: dict | None) -> list[dict]:
 
     `fin` 缺省时三条都给"未核实"，不抛异常。
 
-    `fin` 的形状由 `web/db.py: financials()` 组装：
+    `fin` 的形状由 `load.py: financials()` 组装：
         {period, rev_yoy_q, cut_yoy_q, cut_q, cut_cum, np_cum, cut_ttm,
          gm_q: [最新季, 上季, 上上季]}
     """

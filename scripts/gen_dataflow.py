@@ -3,8 +3,8 @@
 
 为什么要写成脚本，而不是一张手画图
 ----------------------------------
-页面上写的几乎全是**当前代码里的常量**：18 张表、9 张表、六道闸、K=5、
-`KLINE_KEEP_BARS=400`、ERP 2400 日分位 95/80/20、BUY_CUT=5、GATE2 的 25%……
+页面上写的几乎全是**当前代码里的常量**：19 张表、8 张表、六道闸、K=5、
+`KLINE_KEEP_BARS=800`、ERP 2400 日分位 95/80/20、BUY_CUT=5、GATE2 的 25%……
 代码一动，页面就开始说谎；而手改一页两百多块文字是件没人愿意干的事，
 改完也说不清哪句还对、哪句已经过期。所以这里把页面拆成「渲染层 + 内容」：
 
@@ -95,7 +95,7 @@ class Block:
 class Inv:
     """清单卡：一批「名字 + 一句话」成对列出（表名、页面路径）。
 
-    为什么不用卡片：18 张表做成 18 个盒子，盒子会被挤到 200px 宽、每行只搁
+    为什么不用卡片：19 张表做成 19 个盒子，盒子会被挤到 200px 宽、每行只搁
     十几个字，一屏里全是小的等高方块，反而看不清。清单是两列「名字 | 说明」
     的行，一列 9 行，边扫边对，这是表格该有的样子。
     """
@@ -235,7 +235,7 @@ def s_layer():
 # ---------------------------------------------------------------- ③ shared.db
 SHARED_TABLES = [
     ("stock", "档案：名称 / 行业 / 上市日 / 是否金融"),
-    ("kline", "日K raw，每股留 400 根；量已换成股"),
+    ("kline", "日K raw，每股留 800 根；量已换成股"),
     ("finance", "三表一期一行，43 期，_Q 与 TTM 并列"),
     ("finance_revision", "上游改数留痕（相对差 >1e-6）"),
     ("dividend", "一股一除权日，每股口径，只增不删"),
@@ -249,6 +249,7 @@ SHARED_TABLES = [
     ("annotation", "人工垄断标注：质量报告与 /review 读它"),
     ("price", "全市场当日价与估值（旁路① 写原件）"),
     ("index_price", "沪深300 当日收盘与涨跌幅（旁路① 写）"),
+    ("market_index_day", "沪深300 日K（旁路② 写，只喂看板日线视图）"),
     ("market_index_week", "沪深300 周K + 周换手率（旁路② 写）"),
     ("market_index_perf", "沪深300 日频收盘 + 滚动 PE（旁路② 写）"),
     ("market_macro", "10Y 国债 / 破净占比两条序列（旁路② 写）"),
@@ -257,13 +258,14 @@ SHARED_TABLES = [
 
 def s_shared_db():
     return Section(
-        "s3", "③", "shared.db（原件层 · 18 张表）",
+        "s3", "③", "shared.db（原件层 · 19 张表）",
         "只存不复权原值；财报 / 分红 append-only；数据与 coverage 同事务",
         nav="③ shared.db", tone="db",
         after="按需取数：ensure / ensure_many / scan_many",
         rows=[Row([Inv(SHARED_TABLES)])],
-        notes=["18 张里 13 张由 ② 写；price / index_price / market_* 这 5 张由两个旁路直接写——"
-               "它们不走 hub，只借这一层「同一个文件、同一套路径约定」"])
+        notes=["19 张里 13 张由 ② 写；price / index_price / market_* 这 6 张由两个旁路写——"
+               "取数走 ⑨ stock_data_fetch.market（全仓唯一 HTTP 层），落库在各自包里，"
+               "不走 hub、不过 schema 版本闸（横截面是当期快照，删了补不回来）"])
 
 
 # ---------------------------------------------------------------- ④ 四个工具
@@ -284,7 +286,7 @@ def s_tools():
                     ("b", "⑧ 底部位置：close/max(close,750日) ≤0.55 且 close/min(close,750日) ≤1.50"),
                     ("b", "⑧ 窗口内单日 <-21% 判疑似除权即剔（bj 跳过）；不足 750 根亦剔"),
                     ("b", "换手分位只排序（--turn-pct 0），不删票"),
-                    ("b", "入选后标注：毛利率改善、一级行业、市值、分位星级（只展示，不裁决）"),
+                    ("b", "入选后标注：一级行业、市值、分位星级（只展示，不裁决）"),
                     ("t", "产出：名单（历史中位 ~18 只）· ./run.py select"),
                 ], sub="./run.py select", tone="tool"),
                 Block("周期弹性 stock_cycle_elastic", [
@@ -330,16 +332,15 @@ RESULT_TABLES = [
     ("quality_result", "Q / V / 结论 / 风险计数"),
     ("top_result", "四因子状态 + pos250 + 目标价"),
     ("market_regime", "一周一行：趋势 / ERP / 破净 / 量能 + payload（旁路② 写）"),
-    ("price", "全市场当日价与估值（旁路① 复制的看板副本）"),
-    ("price_stat", "一天一行：涨跌家数 / 涨跌停 / 中位数"),
-    ("index_price", "沪深300 当日收盘与涨跌幅"),
+    ("price_stat", "一天一行：涨跌家数 / 涨跌停 / 中位数（旁路① 算，不存价格）"),
+    ("excluded", "看板的排除名单：唯一由 web 写的表"),
 ]
 
 
 def s_results_db():
     return Section(
-        "s5", "⑤", "results.db（派生结论层 · 9 张表）",
-        "四个工具 + 两个旁路自动写，写失败只 warn 一行；每条结果带 payload = detail + report_html",
+        "s5", "⑤", "results.db（派生结论层 · 8 张表）",
+        "四个工具 + 两个旁路自动写，写失败只 warn 一行；每条结果带 payload = detail + report_html；excluded 是看板唯一的写",
         nav="⑤ results.db", tone="db",
         after="读库（只读连接）",
         rows=[Row([Inv(RESULT_TABLES)])],
@@ -383,8 +384,8 @@ def s_web():
 def s_extreme():
     return Section(
         "s7", "⑦", "旁路①：全市场快照 stock_extreme_point",
-        "独立工具：不 import 数据层、不过 schema 版本闸，只借文件路径约定；"
-        "./run.py extreme --date YYYY-MM-DD",
+        "独立工具：取数走 stock_data_fetch.market，落库/建表自己管；"
+        "不 import hub/router/coverage，不过 schema 版本闸 · ./run.py extreme --date YYYY-MM-DD",
         nav="⑦ 旁路①", tone="bypass",
         after="旁路二：./run.py trend",
         rows=[
@@ -405,10 +406,10 @@ def s_extreme():
                     ("b", "（DELETE + INSERT 同事务）"),
                 ], sub="丢了用 --force 重抓", tone="bypass"),
                 Block("results.db", [
-                    ("b", "price + price_stat"),
-                    ("b", "看板用的复制品"),
-                    ("b", "+ 同事务摘要；--sync 可补"),
-                ], sub="写失败原件仍在", tone="bypass"),
+                    ("b", "只写 price_stat"),
+                    ("b", "从原件算出来的摘要"),
+                    ("b", "--sync / --restat 可补"),
+                ], sub="价格不复制（写失败原件仍在）", tone="bypass"),
                 Block("/extreme 冷热极点", [
                     ("b", "涨跌家数 / 涨跌停"),
                     ("b", "PE·PB·PS 中位数 / 沪深300"),
@@ -433,8 +434,9 @@ def s_trend():
                     ("b", "中证 index-perf（日频 PE）"),
                     ("b", "东财 10Y 国债 · 乐咕破净"),
                 ], sub="四个源，全部标准库", tone="bypass"),
-                Block("shared.db 三张 raw", [
+                Block("shared.db 四张 raw", [
                     ("b", "market_index_week"),
+                    ("b", "market_index_day"),
                     ("b", "market_index_perf"),
                     ("b", "market_macro"),
                 ], sub="只存上游原值，主键 upsert", tone="bypass"),
@@ -819,7 +821,7 @@ HTML = """<!DOCTYPE html>
     .sec > details { border-color:#d8d8d8; }
     .sec > details > summary { break-after:avoid; }
     .body { background:#fff !important; }
-    /* 卡片默认不许跨页；但 18 张表的清单卡比一页还高，必须允许它断，
+    /* 卡片默认不许跨页；但 19 张表的清单卡比一页还高，必须允许它断，
        否则整块被推到下一页，上一页留半个白页。断的时候以「行」为单位。 */
     .card { box-shadow:none; break-inside:avoid; }
     .card.inv { break-inside:auto; }

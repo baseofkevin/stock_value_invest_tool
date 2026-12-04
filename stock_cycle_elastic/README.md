@@ -450,7 +450,7 @@ stock_value_invest_tool/
 
 | 域 | 拿什么 | 走哪个函数 |
 |---|---|---|
-| `finance` | 利润表 `OperatingRevenue_Q` / `OperatingCost_Q` / `OperatingProfit_Q`，资产负债表 `TotalFixedAsset` / `TConstruInProcess` / `ContractLiab` | `h.ensure()` + `h.finance_full()` |
+| `finance` | 利润表 `OperatingRevenue_Q` / `OperatingCost_Q` / `OperatingProfit_Q`，资产负债表 `TotalFixedAsset` / `TConstruInProcess` / `ContractLiab` | `finance.pull(h, symbol, periods=44)`（统一入口，见 `stock_data_fetch/README` §6.2.1） |
 | `profile` | 股票名称、行业（用于金融企业识别） | `h.read("profile", ...)` |
 | `scan` | 全市场代码/名称表（`--refresh-names`） | `h.scan()` 读 `symbol`/`name` 两列 |
 
@@ -494,9 +494,10 @@ stock_value_invest_tool/
 ### `EndDate` 为什么要补
 
 共享层的 `finance_full()` 每行带 `period`，但 `build._row_date()` 认的四个键里
-**没有 `period`**。`fetch._with_end_date()` 把 `period` 复制到 `EndDate`。
-不补的后果不是报错，而是**每一行都被判「日期格式异常，已跳过」**，`quarters=0`，
-报告出空表 —— 又是一个"不报错的错"，有测试钉住。
+**没有 `period`**。补 `EndDate` 这件事 2026-12-04 起由
+`stock_data_fetch.finance.pull()` 统一做（2026-12-04 起，本模块不再自己补）。不补的后果不是报错，而是**每一行都被判
+「日期格式异常，已跳过」**，`quarters=0`，报告出空表 —— 又是一个"不报错的错"，
+`stock_data_fetch/tests/test_finance.py` 钉住。
 
 ---
 

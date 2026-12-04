@@ -10,7 +10,7 @@
 | 次新 | 服务端四桶标签并集 | `stock.list_date`（profile 域，**惰性**：只查裁决后的幸存者） |
 | 日 K | 自管缓存 + 批量重试 + 二分 | `hub.ensure_many("kline", ...)`（配额/退避/覆盖全归 hub） |
 | 行情/市值 | `quote --date` + `screen NegotiableMV` | `hub.ensure_many("quote", ...)`（当期一份） |
-| 财务 | `data_finance` 三表 | `hub.ensure_many("finance", ...)` |
+| 财务 | `data_finance` 三表 | **不取**（2026-12-04 起）：原先只喂「毛利率改善」一列，而那一列不参与取舍 |
 | 行业 | `data_sector` 申万表 | `stock.industry`（profile 域，上游一级口径） |
 | 净流入/市值比 | `MainNetFlow@d*` / 流通市值@d* | **砍掉**（见模块尾「口径差异」） |
 
@@ -36,8 +36,7 @@ from .params import (C3_RATIO, DD_GAP, DEEPEN_WINDOW, KLINE_BARS,
 from .deepen import deepen
 from .rules import find_start, judge, reason_cat
 from .turnover import apply_turnover
-from .output import print_summary, turn_cell, turn_star
-from .turnaround import compute_turnaround
+from .output import print_summary, turn_star
 
 
 STAGE_GAP_S = stage_gap.DEFAULT
@@ -92,7 +91,6 @@ def run(a, hub, *, into: dict | None = None) -> int:
     _select(st)
     _check_new(st)
     _enrich_market(st)
-    _annotate_turnaround(st)
     _annotate_industry(st)
     _write(st)
     if not getattr(st["a"], "quiet", False):
@@ -379,8 +377,9 @@ def _check_new(st) -> None:
     `list_date` 是静态事实，d* 日与 S 日用同一判定（3 年边界跨 5 天窗口的
     概率可忽略——真跨了，原版按日标签也会把两边判成不同结果，未必更对）。
 
-    profile 取回来顺便给后面两步用：`industry`（行业标注）、
-    `is_financial`（毛利率「不适用」判定），一份三用。
+    profile 取回来顺便给下一步用：`industry`（行业标注），一份两用。
+    2026-12-04 起不再需要 `is_financial`——`finance` 域连同「毛利率改善」
+    标注一起从这条流水线里删掉了（见 `_save_results` 的说明）。
     """
     hub, hit, S = st["hub"], st["hit"], st["S"]
     st["profile"] = {}
@@ -573,86 +572,7 @@ def _enrich_market(st) -> None:
                "turn_pool_n": turn_pool_n})
 
 
-# ---------------------------------------------------------------- 7 业绩转变标注
-
-def _annotate_turnaround(st) -> None:
-    hub, final, S = st["hub"], st["final"], st["S"]
-    profile = st["profile"]
-    turn, turn_failed = None, []
-    if final:
-        print("      业绩转变标注（finance 域）...")
-        # `periods=44` 不是为了本工具（业绩转变只要 8 期），是为了**别把下游饿死**：
-        # 覆盖率只记 `n`，而 `hit()` 只比 `n >= min_points`。这里是整条流水线里
-        # 第一个碰 `finance` 域的，若只要 20 期，之后 `stock_cycle_elastic` 的判断③
-        # （产能周转率 10 年分位，要 40 个「最近 4 季之和」样本 = 43 期）就会安静地
-        # 退化成 4~5 年分位——报告照出，只是标签悄悄变了。
-        # `min_points` 仍是 20：次新股本来就凑不满，不该因此判死。
-        codes_fin = [x["code"] for x in final]
-        need_fin = want.finance(S, periods=44, min_points=20)
-        # **先批量、再兜底**（2026-11-27 改）：
-        #
-        # 原来这里直接 `ensure_many`，而它是"逐只 ensure"的循环——79 只就是
-        # 79 次单只 `data_finance`，每只失败还要再试。westock 是按**每分钟请求数**
-        # 限频的（实测 60~70 次/分钟），79 次连发正好把它打成限频，于是这一段
-        # 拿回一堆空表、被标成「无数据」；而 `[4/6]` 的 K 线刚打完 126 批、
-        # `[6/6]` 的行情还要再打 123 批，配额本来就所剩无几。
-        #
-        # 而 westock 的 `data_finance` 本来就支持 `codes` 多码（适配器里
-        # `for i in range(0, len(codes), BATCH)`），40 只一批、79 只两次请求就够。
-        # 这就是 `[6/6]` 给 quote 用的那条路，照搬了过来。
-        pre = hub.ensure_bulk("finance", codes_fin, need_fin)
-        # `ensure_bulk` 的 `Batch.ok` **只含本次真去抓的那些**，命中的一只不返回；
-        # 直接拿 `ok` 当结果，会让"库里早就存着"的那批凭空消失。
-        fin: dict[str, list] = {}
-        for sym in codes_fin:
-            rows = hub.read("finance", sym, need_fin).rows
-            if rows:
-                fin[sym] = rows
-        # 批量没拿到的再逐只 `ensure`：这一层不是为了拿数据，是为了拿**正式分类**
-        # （次新股凑不满 20 期该记为 InsufficientDepth，而不是"取数失败"）。
-        rest = [c for c in codes_fin if c not in fin]
-        batch = hub.ensure_many("finance", rest, need_fin) if rest else None
-        if batch:
-            fin.update({sym: r.rows for sym, r in batch.ok.items() if r.rows})
-        turn_failed = sorted(c for c in (rest or []) if c not in fin)
-        if not fin and turn_failed:
-            print("      ⚠️ 财务数据获取失败：「毛利率改善」列留空（选股结果不受影响）",
-                  file=sys.stderr)
-            turn = None
-        else:
-            is_fin = {c: bool((profile.get(c) or {}).get("is_financial"))
-                      for c in fin}
-            turn = compute_turnaround(fin, is_fin)
-            if turn_failed:
-                print(f"      ⚠️ {len(turn_failed)} 只财务数据缺失，标「无数据」："
-                      f"{', '.join(turn_failed[:8])}"
-                      f"{'…' if len(turn_failed) > 8 else ''}", file=sys.stderr)
-    for x in final:
-        m = (turn or {}).get(x["code"])
-        if m is None:
-            x.update({"turn_p1": "无数据" if turn is not None else "",
-                      "turn_detail": None, "turn_gm": ""})
-            continue
-        x["turn_p1"] = m["p1_label"]
-        x["turn_detail"] = m
-        x["turn_gm"] = m.get("gm_desc") or ""
-    if turn is not None and final:
-        order = ["是", "否", "无数据", "不适用"]
-        cnt: dict[str, int] = {}
-        for x in final:
-            v = x.get("turn_p1") or "无数据"
-            cnt[v] = cnt.get(v, 0) + 1
-        print("      ①毛利率环比改善：" + " ｜ ".join(
-            f"{k} {cnt[k]} 只" for k in order if cnt.get(k)))
-    # 补跑历史基准日时的已知限制（turnaround.py 模块头第 2 条）：
-    if final and S != hub.target:
-        sys.stderr.write(
-            f"      ⚠️ 补跑历史基准日（{S}）：毛利率标注用的是库里最新报告期，"
-            f"未按披露日回溯（当期运行无此问题）\n")
-    st.update({"turn": turn, "turn_failed": turn_failed})
-
-
-# ---------------------------------------------------------------- 8 行业标注
+# ---------------------------------------------------------------- 7 行业标注
 
 def _annotate_industry(st) -> None:
     final, profile = st["final"], st["profile"]
@@ -666,7 +586,7 @@ def _annotate_industry(st) -> None:
             f"CSV 记「未分类」\n")
 
 
-# ---------------------------------------------------------------- 9 落库
+# ---------------------------------------------------------------- 8 落库
 
 def _write(st) -> None:
     """只落 results.db，不再产出 CSV。
@@ -684,7 +604,12 @@ def _write(st) -> None:
 
 
 def _save_results(st, final, S) -> None:
-    """把入选名单写进结果库（`x` 就是名单里那个 dict，不另做映射层）。"""
+    """把入选名单写进结果库（`x` 就是名单里那个 dict，不另做映射层）。
+
+    `gross_margin_up`（毛利率改善）2026-12-04 起不再写：那一列还留在
+    `select_result` 里（历史批次的值不动，看板也不再显示），只是这条流水线
+    不再为它去取 `finance` 域。
+    """
     try:
         from stock_data_fetch import results
     except Exception:                            # noqa: BLE001
@@ -695,7 +620,6 @@ def _save_results(st, final, S) -> None:
         "days_since_launch": x.get("age"), "vol_multiple": x.get("vcross"),
         "launch_gain_pct": x.get("chg"), "ma20_gap_pct": x.get("r20"),
         "ma60_gap_pct": x.get("r60"),
-        "gross_margin_up": turn_cell(x.get("turn_p1", ""), x.get("turn_gm", "")),
         "turnover20": x.get("turn20"), "pool_turnover_rank": x.get("turn20_rank"),
         "pool_size": st.get("pool_n"), "stars": turn_star(x.get("turn20_rank")),
         "close": x.get("price"), "market_cap_yi": x.get("total_cap_yi"),

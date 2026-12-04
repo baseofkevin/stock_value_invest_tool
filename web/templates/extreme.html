@@ -2,9 +2,12 @@
 {% block title %}冷热极点 · 时点快照与单票回溯{% endblock %}
 {% block body %}
 
-{# 这一页读的是 **results.db**（`price` 一天一份、`price_stat` 一天一行），
-   与四个工具共用一个库：`stock_extreme_point` 抓完后会把价格镜像过来，看板
-   只读结果层，上游怎么变都不影响已经存下来的时点。
+{# 这一页读**两个库**（2026-12-04 起）：
+   `shared.db` 的 `price` / `index_price`——原件，`stock_extreme_point` 从东财按日
+   落库，一天一份全市场；
+   `results.db` 的 `price_stat`——派生，涨跌家数与三档中位数，一天一行。
+   原件归原件、结论归结论，不再把价格复制一份进结果库（同一份数据两处，
+   谁旧谁新没人说得清）。页面仍然只读，刷新即最新。
 
    两种浏览方式共用同一个页面：
    * **不搜索** → 某个时点的全市场表，表体在框内滚动（5500+ 行整页吐出去浏览器会卡）；
@@ -49,7 +52,7 @@
     {% if cur.updated_at %}
     · 更新 {{ cur.updated_at|clock }}
     {% else %}
-    · 摘要未生成（跑 <code>price --restat</code> 补，不联网）
+    · 摘要未生成（跑 <code>extreme --restat</code> 补，不联网）
     {% endif %}
   </span>
   {% endif %}
@@ -73,7 +76,7 @@
 </form>
 
 {# ---------------------------------------------------------------- 五张汇总卡 #}
-{# 四张全市场卡来自 `price_stat`（一天一行，落库时和 `price` 同事务写）；
+{# 四张全市场卡来自 `price_stat`（一天一行，由**当天全部价格**算出来）；
    沪深300 是 `index_price` 单独一行——指数没有 PE/PB/PS，不能混进 `price`。
    为什么落库不现算：这些数字是"那个时点的结论"，事后拿新算法重算会让
    历史时点的摘要跟着变，翻旧图就对不上当时看到的东西了。 #}
@@ -110,7 +113,7 @@
     <div class="s">{{ index.name or '沪深300' }} · {{ index.symbol[2:] }}.{{ index.symbol[:2]|upper }} · {{ cur_date }}</div>
     {% else %}
     <div class="v">—</div>
-    <div class="s">这一天还没有沪深300快照（重跑 price 补）</div>
+    <div class="s">这一天还没有沪深300快照（重跑 extreme 补）</div>
     {% endif %}
   </div>
 </div>
@@ -122,7 +125,7 @@
 
 <div class="empty">
   「{{ q }}」在 <code>price</code> 表里没有匹配的代码或名称。换个关键词试试，
-  或者这一天还没跑过 <code>price</code>。
+  或者这一天还没跑过 <code>extreme</code>。
 </div>
 
 {% elif shape == 'pick' %}
@@ -222,7 +225,7 @@
   {% elif hist_count == 1 %}
   <div class="empty">
     这只票在当前区间里只有 1 个时点，还画不出曲线。换一个更早/更晚的时点，
-    或者继续跑 <code>price</code> 攒数据。
+    或者继续跑 <code>extreme</code> 攒数据。
   </div>
   {% endif %}
 
@@ -320,9 +323,10 @@
 {% block foot %}
 <div class="foot">
   <strong>本网页主要用来存储并展示全市场最热、最冷时间段的股票信息</strong><br>
-  数据来自结果库 <code>results.db</code> 的两张表：<code>price</code>（每交易日一份全市场
-  收盘价 + PE/PB/PS，由 <code>shared.db</code> 镜像而来）与 <code>price_stat</code>
-  （同一份数据算出来的每日摘要，落库时与 <code>price</code> 同事务写入）。页面只读，刷新即最新。
+  价格来自 <code>shared.db</code> 的 <code>price</code> / <code>index_price</code>
+  （每交易日一份全市场收盘价 + PE/PB/PS，原件）；摘要来自 <code>results.db</code>
+  的 <code>price_stat</code>（同一份数据算出来的每日结论，一天一行）。
+  原件与派生各归其库，页面只读，刷新即最新。
 </div>
 {% endblock %}
 

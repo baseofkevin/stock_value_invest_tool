@@ -13,7 +13,7 @@
 3. **价格与摘要同事务**：分开写会出现"价格换了一批、摘要还是上一批"——
    页面上卡片和表格对不上，却没有任何报错。这里断言摘要行和属于它的那批价格一致。
 4. **两个库各有什么表**：`shared.db` 只有 `price`（摘要属于"结论"不属于原始层），
-   `results.db` 有 `price` + `price_stat`。
+   `results.db` 只有 `price_stat`。
 """
 
 from __future__ import annotations
@@ -285,7 +285,7 @@ def test_stat() -> None:
 # ---------------------------------------------------------------- 3 落库
 
 def test_store(root: Path) -> None:
-    print("\n3 落库（shared 只有 price；results 有 price + price_stat）")
+    print("\n3 落库（shared 存 price + index_price；results 只存 price_stat）")
     shared_p = root / "shared.db"
     results_p = root / "results.db"
 
@@ -298,14 +298,11 @@ def test_store(root: Path) -> None:
         return {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
 
-    check("shared.db 只有 price（没有 price_stat）",
-          "price" in tables(sh) and "price_stat" not in tables(sh),
+    check("shared.db 有 price + index_price，没有 price_stat",
+          {"price", "index_price"} <= tables(sh) and "price_stat" not in tables(sh),
           str(sorted(tables(sh))))
-    check("results.db 有 price + price_stat",
-          {"price", "price_stat"} <= tables(rs), str(sorted(tables(rs))))
-    check("两个库都有 index_price",
-          {"index_price"} <= tables(sh) and {"index_price"} <= tables(rs),
-          f"shared={sorted(tables(sh))} results={sorted(tables(rs))}")
+    check("results.db 只有 price_stat（价格不复制）",
+          tables(rs) == {"price_stat"}, str(sorted(tables(rs))))
 
     rows = source.fetch_day(D1, get=make_fetcher(fake_rows()))
     n = store.write_day(sh, D1, rows)
@@ -322,16 +319,6 @@ def test_store(root: Path) -> None:
     check("整天整份替换（第 3 只消失）", store.count(sh, D1) == 2,
           f"count={store.count(sh, D1)}")
 
-    # 复制到结果库 + 摘要同事务
-    store.write_day(rs, D1, rows, with_stat=True)
-    check("结果库 price 3 行", store.count(rs, D1) == 3)
-    s = rs.execute("SELECT * FROM price_stat WHERE date=?", (D1,)).fetchone()
-    check("price_stat 有这一天的行", s is not None)
-    check("摘要的家数与价格一致（同事务）", s and s["n"] == 3, f"n={s['n'] if s else None}")
-    check("摘要 PE 中位 = 22.12（三个正值的中位，不是均值）",
-          abs((s["pe_median"] or 0) - 22.12) < 1e-9,
-          str(s["pe_median"] if s else None))
-
     # 另一天
     rows2 = source.fetch_day(D2, get=make_fetcher(fake_rows(D2)))
     for r in rows2:
@@ -343,47 +330,52 @@ def test_store(root: Path) -> None:
           and store.last_day(sh, before=D1) == D2,
           f"{store.last_day(sh)} / {store.last_day(sh, before=D1)}")
 
-    # sync：结果库缺 D2，补上（含摘要）
+    # sync：只有原件，摘要是算出来的
     done = store.sync(sh, rs)
-    check("sync 补上缺的那天 + 覆盖已有的", set(done) == {D1, D2}, str(done))
-    check("结果库两天都在", store.count(rs, D1) == 2 and store.count(rs, D2) == 3)
+    check("sync 算出两天的摘要", set(done) == {D1, D2}, str(done))
+    check("结果库仍然没有 price 表", "price" not in tables(rs), str(sorted(tables(rs))))
+    st1 = rs.execute("SELECT * FROM price_stat WHERE date=?", (D1,)).fetchone()
+    check("price_stat 有这一天的行", st1 is not None)
+    check("摘要家数与原件一致", st1 and st1["n"] == 2, f"n={st1['n'] if st1 else None}")
+    # D1 此刻只剩两只（上面验证"整天替换"时删掉了一只），中位取两者均值
+    check("摘要 PE 中位 = 13.755（剩下两只的中位）",
+          abs((st1["pe_median"] or 0) - 13.755) < 1e-9,
+          str(st1["pe_median"] if st1 else None))
     st2 = rs.execute("SELECT n FROM price_stat WHERE date=?", (D2,)).fetchone()
-    check("同步时顺带算摘要", st2 is not None and st2[0] == 3, str(st2[0] if st2 else None))
-    check("同步时带上沪深300", (store.index_row(rs, D1) or {}).get("close") == 3979.80,
-          str(store.index_row(rs, D1)))
-    check("同步后结果库与原始库行数一致",
-          store.count(rs, D1) == store.count(sh, D1))
+    check("同一次 sync 也算了第二天", st2 is not None and st2[0] == 3,
+          str(st2[0] if st2 else None))
 
     # restat：改口径 / 老库没摘要 → 不联网重算
     rs.execute("DELETE FROM price_stat")
     rs.commit()
-    n = store.restat(rs)
+    n = store.restat(sh, rs)
     check("restat 重算 2 天", n == 2, f"n={n}")
     check("restat 后两天都有摘要",
           rs.execute("SELECT COUNT(*) FROM price_stat").fetchone()[0] == 2)
-    n1 = store.restat(rs, D1)
+    n1 = store.restat(sh, rs, D1)
     check("restat 指定单天", n1 == 1, f"n={n1}")
 
-    # prune
+    # prune：价格在 shared、摘要在 results，两边一起删
     sh.execute("INSERT OR REPLACE INTO price(date,symbol,updated_at) "
                "VALUES('2026-01-05','sh600000','x')")
     sh.commit()
-    rs.execute("INSERT OR REPLACE INTO price(date,symbol,updated_at) "
-               "VALUES('2026-01-05','sh600000','x')")
+    rs.execute("INSERT INTO price_stat(date,n,n_up,n_down,n_flat,n_limit_up,"
+               "n_limit_down,n_pe,n_pb,n_ps,updated_at) "
+               "VALUES('2026-01-05',1,0,0,0,0,0,0,0,0,'x')")
     rs.commit()
     store.write_index(sh, "2026-01-05", {"date": "2026-01-05",
                                         "symbol": "sh000300",
                                         "name": "沪深300", "close": 1.0,
                                         "pct_chg": 0.0})
-    cut = store.prune(sh, 30, today="2026-11-17")
-    check("prune 删掉 30 天前的行", cut == 1 and store.count(sh, "2026-01-05") == 0,
+    cut = store.prune(sh, rs, 30, today="2026-11-17")
+    check("prune 删掉 30 天前的价格", cut == 1 and store.count(sh, "2026-01-05") == 0,
           f"cut={cut}")
     check("prune 连旧指数一起删", store.index_row(sh, "2026-01-05") is None)
-    store.prune(rs, 30, today="2026-11-17")
-    check("prune 结果库同步删", store.count(rs, "2026-01-05") == 0)
-    check("prune keep<=0 不动", store.prune(sh, 0) == 0)
+    check("prune 也删结果库那天的旧摘要",
+          rs.execute("SELECT COUNT(*) FROM price_stat WHERE date='2026-01-05'")
+          .fetchone()[0] == 0)
+    check("prune keep<=0 不动", store.prune(sh, rs, 0) == 0)
 
-    sh.close()
     rs.close()
 
 
@@ -419,12 +411,13 @@ def test_cli(root: Path) -> None:
         rs = sqlite3.connect(results_p)
         check("原始库有 3 行", sh.execute(
             "SELECT COUNT(*) FROM price").fetchone()[0] == 3)
-        check("结果库有 3 行 + 1 行摘要",
-              rs.execute("SELECT COUNT(*) FROM price").fetchone()[0] == 3
-              and rs.execute("SELECT COUNT(*) FROM price_stat").fetchone()[0] == 1)
-        check("首次运行写入沪深300（原始库 + 结果库）",
-              sh.execute("SELECT close FROM index_price").fetchone()[0] == 3979.80
-              and rs.execute("SELECT close FROM index_price").fetchone()[0] == 3979.80)
+        check("结果库只有 1 行摘要（价格不复制过去）",
+              rs.execute("SELECT COUNT(*) FROM price_stat").fetchone()[0] == 1)
+        check("结果库没有 price / index_price 表",
+              rs.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' "
+                         "AND name IN ('price','index_price')").fetchone()[0] == 0)
+        check("首次运行写入沪深300（原始库）",
+              sh.execute("SELECT close FROM index_price").fetchone()[0] == 3979.80)
         sh.close()
         rs.close()
 
@@ -462,8 +455,6 @@ def test_cli(root: Path) -> None:
         rs = sqlite3.connect(results_p)
         check("--sync 补回摘要", rs.execute(
             "SELECT COUNT(*) FROM price_stat").fetchone()[0] == 1)
-        check("--sync 补回沪深300", rs.execute(
-            "SELECT COUNT(*) FROM index_price").fetchone()[0] == 1)
         rs.close()
 
         # --restat
@@ -483,7 +474,7 @@ def test_cli(root: Path) -> None:
             sh = sqlite3.connect(shared_p)
             rs = sqlite3.connect(results_p)
             before_rows = (sh.execute("SELECT COUNT(*) FROM price").fetchone()[0],
-                           rs.execute("SELECT COUNT(*) FROM price").fetchone()[0])
+                           rs.execute("SELECT COUNT(*) FROM price_stat").fetchone()[0])
             sh.close()
             rs.close()
             buf = io.StringIO()
@@ -496,13 +487,15 @@ def test_cli(root: Path) -> None:
             sh = sqlite3.connect(shared_p)
             rs = sqlite3.connect(results_p)
             after_rows = (sh.execute("SELECT COUNT(*) FROM price").fetchone()[0],
-                          rs.execute("SELECT COUNT(*) FROM price").fetchone()[0])
+                          rs.execute("SELECT COUNT(*) FROM price_stat").fetchone()[0])
             stat_n = rs.execute("SELECT n FROM price_stat WHERE date=?",
                                 (D1,)).fetchone()[0]
             sh.close()
             rs.close()
+            # 价格只多一只；结果库那边摘要是"一天一行"，所以行数不变（值变）
             check("--code 只多写一只（不清掉当天其它行）",
-                  after_rows == (before_rows[0] + 1, before_rows[1] + 1),
+                  after_rows[0] == before_rows[0] + 1
+                  and after_rows[1] == before_rows[1],
                   f"{before_rows} → {after_rows}")
             check("--code 重算当天摘要（3 只 + 新增 1 只）", stat_n == 4,
                   f"n={stat_n}")
@@ -548,18 +541,15 @@ def test_schema() -> None:
     print("\n5 建表脚本")
     check("shared 的 DDL 有三条（price + index_price + 一个索引）",
           len(schema.SHARED_DDL) == 3)
-    check("results 的 DDL 有四条（price + index_price + 索引 + price_stat）",
-          len(schema.RESULTS_DDL) == 4)
+    check("results 的 DDL 只有一条（price_stat）",
+          len(schema.RESULTS_DDL) == 1
+          and "price_stat" in schema.RESULTS_DDL[0], str(len(schema.RESULTS_DDL)))
     check("shared 不建 price_stat",
           not any("price_stat" in s for s in schema.SHARED_DDL))
-    check("两个库的 price 列顺序一致（同一段 DDL）",
-          schema.PRICE_DDL in schema.SHARED_DDL and schema.PRICE_DDL in schema.RESULTS_DDL)
-    check("两个库的 index_price 定义一致",
-          schema.INDEX_TABLE_DDL in schema.SHARED_DDL
-          and schema.INDEX_TABLE_DDL in schema.RESULTS_DDL)
-    check("索引名不重名（ATTACH 在一起也不冲突）",
-          "ix_price_symbol" in schema.SHARED_DDL[2]
-          and "ix_r_price_symbol" in schema.RESULTS_DDL[2])
+    check("results 不建 price / index_price（原件不复制）",
+          not any(("price (" in s) or ("index_price (" in s)
+                  for s in schema.RESULTS_DDL))
+    check("索引只在原件库建一次", "ix_price_symbol" in schema.SHARED_DDL[2])
     check("price 主键是 (date, symbol)", "PRIMARY KEY (date, symbol)" in schema.PRICE_DDL)
 
 

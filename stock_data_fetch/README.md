@@ -104,6 +104,26 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 **为什么锁的粒度是 `(域, 股票)`**：全局锁会让四个工具串行；不锁会让同一只被取两遍，
 把限频放大一倍。分片锁两头都避开。
 
+### 2.4 两个入口：`Hub`（按个股）与 `market`（按市场）
+
+上面那条链路是**按个股**的：`ensure(域, 股票, need)` → 覆盖 → 洞 → 节流 → 路由。
+市场级数据（指数、宏观、全市场横截面）形状完全不同——「某一天的全市场」没有
+"每只票一段区间"这个概念，硬套只会得到一张对不上的覆盖表。所以它们是两个入口：
+
+| | `Hub` / `api.ensure` | `market.py` |
+|---|---|---|
+| 谁用 | 四个工具的个股数据 | `stock_market_trend` / `stock_extreme_point` |
+| 函数 | `ensure` / `ensure_many` / `read` / `adjusted` | `index_week` / `index_day` / `index_snapshot` / `index_perf` / `bond10y` / `below_na` / `market_snapshot` / `market_one` |
+| 有没有覆盖表 | 有（`coverage` + `watermark`，同事务） | **没有**（一天一份快照，重取即覆盖） |
+| 有没有节流 | 有（令牌桶 + 冷却） | **没有**（一天 6 个请求、一周 5 个） |
+| 过不过 preflight | 过（六道闸） | **不过**（不碰 schema，不判盘中） |
+| 写不写库 | 写（数据层自己写） | **不写**（返回行，调用方落自己那几张表） |
+
+这张表就是"为什么 `market.py` 在数据层里却几乎不用数据层的机制"的答案：
+它们共同的是**第 1、2 层（上游与传输）**——那正是分层的意义所在，
+而不是共同第 3、4 层。`ARCHITECTURE.md` 原则三管的是"联网入口唯一"，不是
+"必须套满整套机制"。
+
 ---
 
 ## 3. 数据模型
@@ -927,6 +947,12 @@ hub = preflight()                                   # 六道闸，失败直接�
 | `finance_full(symbol, need)` | 三表按报告期对齐后的整份 |
 | `gbalance_full` / `gcashflow_full` | 东财补丁表（商誉 / 短期借款 / capex） |
 
+> **财报的业务入口是 `stock_data_fetch.finance`，不是上面这两个底层方法。**
+> `finance.pull(hub, symbol, periods=…)` 把"重试空表 → `ensure` → `finance_full`
+> → 补 `EndDate` → 按调用方期数截断"一次做完，`finance.warm(hub, symbols)` 给
+> `run.py all` 的批量预热用。四个工具（选股已不用财报）都调它，不要再自己拼
+> `ensure("finance", …)`——见 §6.3。
+
 **③ 纯计算（不碰网络）**
 
 | 方法 | 语义 |
@@ -962,6 +988,37 @@ hub = preflight()                                   # 六道闸，失败直接�
 | 拿不到深度就 `raise`，**不返回部分数据** | 返回部分数据 = 让工具出"看起来正常"的报告，这是最坏的结果 |
 | `partial` 时不推进 `end_date` | 否则下次命中会认为"这段已完整"，永久缺数据 |
 | 锁粒度 `(domain, symbol)` | 全局锁让四工具串行；不锁让同一只被取两遍，限频放大一倍 |
+
+#### 6.2.1 财报的业务入口：`finance.pull()` / `finance.warm()`
+
+`ensure("finance", …)` + `finance_full()` 是**底层**两步。业务侧（cycle / quality /
+judge / `run.py all` 的预热）一律调 `finance` 模块，不要再自己拼这两步：
+
+```python
+from stock_data_fetch import finance as fin
+
+full = fin.pull(hub, symbol, periods=44)      # → {"income": [...], "balance": [...], "cashflow": [...]}
+batch = fin.warm(hub, symbols, periods=44)    # 批量预热（ensure_bulk），失败不抛
+```
+
+| 参数 | 语义 |
+|---|---|
+| `periods` | **调用方要看几期**。向上游一律按 `max(periods, 43)` 要（43 是上游实测上限），返回时再截到这个数 |
+| `min_points` | 门槛，默认 1：期数不够由各工具标「历史不足」，不在取数层判死 |
+| `target` | 基准日，缺省 `hub.target`；judge 的 `--date` 与 `hub.target` 不同时必须显式传 |
+| `tries` / `wait` | 对「上游返回空表」的重试次数与间隔（只重试 `EmptyResult`），默认 4 次 / 1.5s |
+| `force` / `quiet` | 透传 `ensure` 的 force；`quiet` 关掉"↻ 重试"那行 |
+
+**为什么必须统一**：`finance` 是四个工具共享的缓存，而 `coverage` 的 `fp` 不含期数
+（`type=all;fields=all`）——**谁先跑，库里的深度就由谁决定**。quality 只要 20 期，
+若它先跑且只向上游要 20 期，库里就只有 20 期；之后 cycle 的 `hit()` 看到
+`n=20 ≥ min_points=1` 直接放行，判断③（要 40 个周转率样本）静默降级成"只有 5 年"，
+而报告标题仍写「10 年分位」。所以：**深度由数据层保证（永远要满 43 期），
+视野由调用方决定（返回时截断）**。
+
+另外两件在这里钉死的事：每行补 `EndDate`（`finance_full` 只保证有 `period`，
+而 cycle / quality / judge 全按日期解析，漏补 = 报告出一张空表）；
+空表重试用尽后**抛 `EmptyResult`**，不返回空列表（否则下游安静地出"0 季度"报告）。
 
 ### 6.3 复权（`factor` / `adjusted`）
 
@@ -1485,15 +1542,22 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 
 | 项 | 现在在哪 |
 |---|---|
-| 抓取（东财 `RPT_VALUEANALYSIS_DET` 按日横截面） | `stock_extreme_point/source.py` |
-| 落库（`shared.db.price` + `results.db.price` / `price_stat`） | `stock_extreme_point/store.py` |
-| 冷热摘要口径（涨跌停 / 中位数） | `stock_extreme_point/stat.py` |
+| 抓取（东财 `RPT_VALUEANALYSIS_DET` 按日横截面） | `stock_data_fetch/market.py`（2026-12-04 起） |
+| 落库（`shared.db.price` + `index_price`） | `stock_extreme_point/store.py` |
+| 每日摘要（`results.db.price_stat`） | `stock_extreme_point/stat.py` |
 | CLI | `python3 -m stock_extreme_point`（日常用 `./run.py extreme`） |
 
 所以本层的 `need` / `router` / `coverage` / `sources` 里**没有** `price` 域，
-`shared.db` 也**不需要**为它升到 v7。两边的唯一约定是文件路径（同一个仓库根、
-同样的 `STOCK_SHARED_DB` / `STOCK_RESULTS_DB` / `STOCKHUB_CALENDAR` 环境变量名），
-刻意不互相 import。详见 `stock_extreme_point/README.md`。
+`shared.db` 也**不需要**为它升到 v7。
+
+**但取数已经收进来了**（2026-12-04）：`market.py` 是本层里唯一不按"个股"取数的模块，
+提供 `market_snapshot` / `market_one` / `index_week` / `index_day` / `index_snapshot` /
+`index_perf` / `bond10y` / `below_na`。它**不带** hub / router / coverage / throttle
+——那四样按「一只票 × 一段区间」设计，横截面套不进去；也不碰 schema，所以两个旁路包
+（`stock_extreme_point` / `stock_market_trend`）仍然不受这里的版本闸约束。
+它存在的唯一理由是 `ARCHITECTURE.md` 原则三：**全仓只有一份 HTTP 实现**，
+否则同一个东财接口会被两个包各写一遍（2026-12-04 之前正是如此，连
+`RemoteDisconnected` 都只在一侧接住）。详见 `ARCHITECTURE.md` §5 案例三。
 
 ---
 

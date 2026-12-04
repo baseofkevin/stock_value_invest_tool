@@ -28,7 +28,7 @@ profile / consensus / rating）+ 东财 3 次（估值 / 主营构成 / capex）
 
 | calls 里的 tool | 原版来源 | 现在来源 |
 |---|---|---|
-| `data_finance` | weStock | `finance` 域（`hub.finance_full`，20 期三表） |
+| `data_finance` | weStock | `finance` 域（`finance.pull`，20 期三表） |
 | `data_quote` | weStock | `quote` 域 |
 | `data_profile` | weStock | `profile` 域 |
 | `data_consensus` / `data_rating` | weStock | `snapshot` 域的两个子域 |
@@ -134,7 +134,12 @@ def close_hub() -> None:
 
 def _ensure_retrying(h: Hub, domain: str, c: str, need, *, tries: int = 4,
                      wait: float = 1.5) -> None:
-    """`h.ensure()` + **对"上游返回空表"重试**。
+    """`h.ensure()` + **对"上游返回空表"重试**。**只给点域/估值用，不用于财报。**
+
+    财报的重试已收进 `stock_data_fetch.finance.pull()`（2026-12-04）：那是四个工具
+    共用的唯一入口，重试次数与期数口径只该有一处。这里剩下的是 quote / profile /
+    snapshot / valuation ——它们的空表含义各不相同（没有机构跟踪 / 没有主营构成），
+    重试次数也各不相同，所以留在本层按调用点传。
 
     ## 为什么必须在这里重试，而不是指望共享层
 
@@ -142,12 +147,9 @@ def _ensure_retrying(h: Hub, domain: str, c: str, need, *, tries: int = 4,
     空表可能是次新股、停牌、退市——那都不该重试，重试只是白打上游。
     这个判断在共享层是对的：它没有足够信息区分"真的没数据"和"上游这次抽风"。
 
-    **但实测 weStock 的 `data_finance` 会间歇性返回空**：同一只股票连查 3 次，
+    **但实测 weStock 会间歇性返回空**：同一只股票连查 3 次，
     成功次数 0/1/2/3 都见过（`sz000407`、`sz002596` 三次全空，隔一会儿再查就有）。
     39 只票批量跑，第一版成功 26 只、失败 13 只，其中大半是这种抽风。
-
-    所以重试放在**这一层**：`quality-screen` 知道"我在给一只正常交易的股票出报告，
-    它的财报应该是有的"，这是共享层不可能知道的信息。4 次尝试覆盖到 1-3 次抽风的绝大多数。
 
     只重试 `EmptyResult`，**不重试**其它异常——`SourceUnavailable`（接口改名）、
     `PartialData`（限频后仍缺）重试也没用，重试只会让整批更慢。
@@ -173,10 +175,15 @@ def _finance_call(h: Hub, c: str, periods: int,
                   gbal: dict[str, Any] | None = None) -> dict[str, Any]:
     """`data_finance`：把 `finance_full()` 的三表拼成上游原样。
 
-    `finance_full()` 返回的每行已经带 `period`（上游原本把日期放在外层
-    `REPORT_DATE`）。`compute._date()` 认 `EndDate` / `REPORT_DATE` / `date`
-    三个键，这里补一个 `EndDate` 最稳——那是 weStock 自己的键，也是原版
-    走的一路。`period` 保留着，不碍事。
+    ## 取数只走 `stock_data_fetch.finance.pull()`（2026-12-04 起）
+
+    重试空表、补 `EndDate`、只留最近 N 期，三件事原来这个函数自己做；现在四个
+    工具共用 `pull()` 一处实现——它在**向上游要满 43 期**之后再截到调用方要的
+    期数，所以 quality 先跑也不会把共享库的财报深度削成 20 期（那会让之后
+    cycle 的判断③ 静默降级成"只有 5 年"，而报告标题仍写「10 年分位」）。
+
+    `finance_full()` 返回的每行已带 `period`，`pull()` 补 `EndDate`；这里只负责
+    把三表拼成上游形状、并把商誉/短借补丁并进 balance。
 
     ## 为什么要在这里把 `gbal` 并进 balance 行
 
@@ -192,12 +199,12 @@ def _finance_call(h: Hub, c: str, periods: int,
     报告里会提示"接口未返回商誉，按 0 处理"。两种情况的区别必须保留：
     前者是真的没有，后者是查不到。
     """
-    need = N.want.finance(h.target, periods=periods, min_points=1)
+    from stock_data_fetch import finance as fin
+
     try:
-        _ensure_retrying(h, "finance", c, need)
+        full = fin.pull(h, c, periods=periods, min_points=1, quiet=QUIET)
     except Exception as exc:                # noqa: BLE001
         raise DataError(f"关键数据 data_finance 获取失败：{exc}") from exc
-    full = h.finance_full(c, need)
 
     # 商誉 / 短借补丁：按报告期索引，只并进"确实有资产负债表"的那些期
     patch: dict[str, dict[str, Any]] = {}

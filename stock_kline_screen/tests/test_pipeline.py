@@ -5,7 +5,7 @@
     cd /home/kevin/MyData/stock_value_invest_tool
     python3 -m stock_kline_screen.tests.test_pipeline
 
-`test_rules` / `test_turnover` / `test_turnaround` 各自测一层；这个文件测的是
+`test_rules` / `test_turnover` 各自测一层；这个文件测的是
 **它们串起来之后**的那条链：横截面 → 排除集 → K 线 → 裁决 → 次新复检 → 换手 → 标注 → 写盘。
 
 三类断言，每类都对应一次真实故障：
@@ -110,8 +110,7 @@ class FakeHub:
     def __init__(self, *, cal: TradingCalendar, kline: dict[str, list[dict]],
                  scan: dict[str, list[dict]], fail: dict[str, Exception] | None = None,
                  profiles: dict[str, dict] | None = None,
-                 quotes: dict[str, dict] | None = None,
-                 finance_fail: bool = True) -> None:
+                 quotes: dict[str, dict] | None = None) -> None:
         self.cal = cal
         self.target = cal.days[-1]
         self.cfg = SimpleNamespace(state_dir=mkdtemp() / "state")
@@ -120,7 +119,6 @@ class FakeHub:
         self._fail = fail or {}
         self._profiles = profiles or {}
         self._quotes = quotes or {}
-        self._finance_fail = finance_fail
         self.calls: list[tuple[str, int]] = []
 
     # 横截面
@@ -173,8 +171,6 @@ class FakeHub:
         if domain == "quote":
             q = self._quotes.get(s)
             return [q] if q else None
-        if domain == "finance":
-            return None if self._finance_fail else []
         return None
 
 
@@ -265,9 +261,12 @@ def test_happy_path() -> None:
           str([x["code"] for x in final]))
     check("金融/行业标注落地", final and final[0]["sw1"] != "未分类",
           str(final[:1]))
-    check("财务取数失败时毛利率列留空、不影响选股",
-          final and final[0]["turn_p1"] == "",
-          str(final[:1]) if final else "无名单")
+    # 2026-12-04 删掉了「毛利率改善」标注，`finance` 域不再为选股服务。
+    # 这条断言守着"别再悄悄加回来"——它每跑一次要多打一轮财务数据。
+    check("没有取 finance 域", all(c[0] != "finance" for c in hub.calls), str(hub.calls))
+    check("名单里不再带毛利率标注字段",
+          all(not ({"turn_p1", "turn_gm"} & set(x)) for x in final),
+          str(sorted(final[0]) if final else "无名单"))
     check("横截面只查了 5 天（不重复扫）", all(c[0] != "scan" for c in hub.calls), str(hub.calls))
 
 

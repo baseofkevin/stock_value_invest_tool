@@ -38,17 +38,22 @@
 （见 `api.py` 那段长注释）。少要一期，分位窗口就短一截，而报告标题仍写
 「10 年分位」——**症状是标签偏了但不报错**，是最难查的一类。
 
-**2. `finance_full()` 返回的行带 `period`，不带 `EndDate`。**
-`build._row_date()` 认 `EndDate` / `date` / `REPORT_DATE` / `EndDateStr`，**不认 `period`**。
-所以这里必须补一个 `EndDate`——否则每一行都被判「日期格式异常，已跳过」，
-最终 `quarters=0`，报告出一张空表。这是迁移时最容易踩的坑。
+**2. 取数与拆包归 `stock_data_fetch.finance.pull()`（2026-12-04 起）。**
 
-**3. `_ensure_retrying()` 要重试「上游返回空」。**
+`finance_full()` 返回的行带 `period`，**不带 `EndDate`**；而 `build._row_date()`
+认 `EndDate` / `date` / `REPORT_DATE` / `EndDateStr`，**不认 `period`**。
+补 `EndDate`、重试空表、按 `num` 截期这三件事，原来 cycle / quality / judge
+各抄了一份，现在都在 `pull()` 里做一次。漏补的症状是"每一行都被判日期格式
+异常，已跳过"，`quarters=0`，报告出一张空表——所以它不再由本层负责。
+
+**3. 空表必须抛错，不返回空列表。**
+
 共享层把空表当**终态**（`api._pull()` 里 `if not rows: raise EmptyResult`）——
 这个判断在共享层是对的：它没有足够信息区分「真没数据」和「上游这次抽风」。
 但实测 weStock 的 `data_finance` 会间歇性返回空（同一只票连查 3 次，
-成功 0/1/2/3 次都见过）。cycle-elastic 知道「我在给一只正常交易的股票出报告，
-它的财报应该是有的」，这是共享层不可能知道的信息，所以重试放在这一层。
+成功 0/1/2/3 次都见过），而 cycle-elastic 知道「我在给一只正常交易的股票出报告，
+它的财报应该是有的」——所以重试放在 `pull()` 那一层（只重试 `EmptyResult`，
+4 次），用尽仍空就抛，本层翻译成 `DataError`。
 """
 from __future__ import annotations
 
@@ -133,23 +138,26 @@ def close_hub() -> None:
 # ---------------------------------------------------------------------------
 # 带重试的 ensure
 # ---------------------------------------------------------------------------
+#
+# 财报的重试与拆包 **2026-12-04 起归 `stock_data_fetch.finance.pull()`**：
+# cycle / quality / judge 原来各抄了一份"重试 4 次 + 补 EndDate + 只留 N 期"，
+# 抄错任一处都不报错（报告照出、只是空的或分位变浅）。现在只剩这一处实现。
+#
+# 本文件的 `_ensure_retrying` 只服务 **profile**（元数据，失败可吞）——它和财报
+# 的取舍不一样，不值得为它再往数据层加一个入口。
 
 #: 重试「上游返回空」时的等待秒数。
 #:
-#: 单列成模块常量而不是写死 `_ensure_retrying(wait=1.5)`：测试要把它压到 0，
-#: 否则每个重试用例白等 1.5 秒（`test_fetch` 里有 4 个这样的用例）。
+#: 单列成模块常量而不是写死：测试要把它压到 0，否则每个重试用例白等 1.5 秒。
 _RETRY_WAIT_DEFAULT = 1.5
 
 
 def _ensure_retrying(h: Hub, domain, c, need, *, tries: int = 4,
                      wait: float | None = None) -> None:
-    """`h.ensure()` + **对「上游返回空表」重试**。
+    """`h.ensure()` + **对「上游返回空表」重试**。只给 `profile` 用。
 
     只重试 `EmptyResult`，**不重试**其它异常——`SourceUnavailable`（接口改名）、
     `PartialData`（限频后仍缺）重试也没用，重试只会让整批更慢。
-
-    为什么需要（详见模块 docstring 第 3 点）：共享层把空表当终态是对的，
-    但它不知道「这只票财报一定存在」。4 次尝试覆盖 1-3 次上游抽风的绝大多数。
     """
     from stock_data_fetch.errors import EmptyResult
 
@@ -186,59 +194,28 @@ def fetch_finance(code, num=None):
     返回的行是**上游原始字段名**（`OperatingRevenue_Q` 等），并且补了
     `EndDate`——`build._row_date()` 靠它认日期，只给 `period` 会被当成脏数据跳过。
 
-    没有超时/重试参数：重试由 `_ensure_retrying` 接管（只对空表重试 4 次），
-    节流与超时由共享库的 Throttle 接管。原版的 `retries` / `retry_wait` /
-    `timeout` / `interval_ms` 已删除 —— 留着不生效的参数比删掉更误导人。
+    取数、重试、拆包**全部交给 `stock_data_fetch.finance.pull()`**：那是四个工具
+    共用的唯一财报入口（2026-12-04 起），深度由数据层保证，这里只声明"我要看几期"。
+    没有超时/重试参数：节流与超时由共享库的 Throttle 接管，原版的 `retries` /
+    `retry_wait` / `timeout` / `interval_ms` 已删除 —— 留着不生效的参数比删掉更误导人。
     """
-    h = hub()
-    periods = config.HISTORY_QUARTERS if num is None else num
-    symbol = _symbol(code)
+    from stock_data_fetch import finance as fin
 
-    # `min_points=1` 而不是 40：期数不够由 `decide` 标「历史不足」并照常出报告
-    # （README「次新股必然缺 10 年数据，直接报错等于放弃一整个股票池」），
-    # 不该在这里抛 `InsufficientDepth` 把整只股票判死。
-    # 这也与原版行为一致：原版 `num=44` 拿回几期算几期。
-    need = N.want.finance(h.target, periods=periods, min_points=1)
+    h = hub()
+    symbol = _symbol(code)
     try:
-        _ensure_retrying(h, "finance", symbol, need)
-    except DataError:
-        raise
+        full = fin.pull(h, symbol, periods=config.HISTORY_QUARTERS if num is None else num,
+                        min_points=1, wait=_RETRY_WAIT_DEFAULT, quiet=QUIET)
     except Exception as exc:                # noqa: BLE001
-        # `_ensure_retrying` 重试用尽后抛的是共享库的 `EmptyResult`，
-        # 它和本模块的 `DataError` 是两个类。这里统一翻译：CLI 只认 `DataError`
+        # 数据层抛的是 `EmptyResult`（重试用尽 / 利润表为空）等自己的异常类，
+        # 与 `DataError` 不是一个类。这里统一翻译：CLI 只认 `DataError`
         # （退出码 2 + 一条人话），漏翻译会让栈回溯直接吐到用户脸上。
         raise DataError(f"{code} 的财报取不到：{exc}") from exc
 
-    full = h.finance_full(symbol, need)
-    income = [_with_end_date(r) for r in (full.get("income") or [])]
-    balance = [_with_end_date(r) for r in (full.get("balance") or [])]
-
-    if not income:
-        # 空表等于没取到。`_ensure_retrying` 已经重试过 4 次，到这里就是真没有。
-        raise DataError(
-            f"{code} 的利润表为空（库里无 raw_json 且上游多次返回空，"
-            f"通常为限频/服务端降级，稍后重试）")
-
-    # 只保留最近 num 期：库里可能有 43 期，但调用方只要 20 期时不该把它全塞给 build
-    # ——build 按日期升序处理，前面的期数只是多余计算，不影响结果，但慢。
-    if num is not None and len(income) > num:
-        income = income[-num:]
-        balance = balance[-num:] if balance else balance
+    income = full.get("income") or []
+    balance = full.get("balance") or []
+    # `pull()` 已经按 `periods` 截好、也补好了 `EndDate`，这里不再二次处理。
     return income, balance
-
-
-def _with_end_date(row: dict) -> dict:
-    """补 `EndDate`。
-
-    `finance_full()` 每行带 `period`（上游原本把日期放在外层 `REPORT_DATE`）。
-    `build._row_date()` 认的四个键里**没有 `period`**，所以这里补一个 `EndDate`。
-    不补的话：每一行都被判「日期格式异常，已跳过」，`quarters=0`，报告出空表。
-    """
-    r = dict(row)
-    period = r.get("period")
-    if period and not any(r.get(k) for k in ("EndDate", "date", "REPORT_DATE")):
-        r["EndDate"] = period
-    return r
 
 
 def fetch_profile(code):

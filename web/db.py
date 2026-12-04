@@ -1,8 +1,9 @@
-"""只读结果库访问层。
+"""只读结果库访问层（两个库：`results.db` 全读，`shared.db` 只读价格与标注）。
 
 **一切都在这里读，别在路由里写 SQL。** 路由关心的是"页面要哪些数字"，
-这里关心的是"results.db 里怎么取"——两件事混在一起时，改一个字段名
-要翻十几个路由函数。
+这里关心的是"库里怎么取"——两件事混在一起时，改一个字段名
+要翻十几个路由函数。分层原则见 `ARCHITECTURE.md`（看板只读两库、
+只往 `results.db` 写）。
 
 三条约定：
 
@@ -14,6 +15,7 @@
    **唯一的写**是 `excluded` 表（个人排除名单）：那是人在页面上点的，
    不落盘就白点了。写只走 `connect_rw()`，一次 UPSERT / DELETE、写完就关，
    而且不碰工具写的任何表——工具在跑的时候点一下排除，也不会卡住它。
+   **`shared.db` 一个字都不写**（它是原件库，见 `ARCHITECTURE.md` 原则一/四）。
 2. **批次 = 基准日**（`run.target_date`）。每周五盘后那一批票是一个批次，
    看板默认停在最新批次，也能往上翻历史批次。批次只统计 `kind='batch'`
    的运行，单只随手的结论不混进周五那一批。
@@ -31,7 +33,6 @@ import base64
 import datetime as dt
 import gzip
 import json
-import math
 import os
 import sqlite3
 from pathlib import Path
@@ -39,11 +40,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB = ROOT / "results.db"
 SHARED_DB = Path(os.environ.get("STOCK_SHARED_DB") or ROOT / "shared.db")
-"""共享库（只剩 `annotation` 在这边）。环境变量是为了"拿副本调试"，
-与 `STOCK_RESULTS_DB` 同一个用途——线上默认就是项目根那份。"""
+"""共享库（原件层）。看板只读它两处：`price` / `index_price`（冷热极点页的价格）
+和 `annotation`（垄断标注，经 `stock_review_assess.load` 读）。
+
+环境变量是为了"拿副本调试"，与 `STOCK_RESULTS_DB` 同一个用途——线上默认就是项目根那份。
+**这个库看板一个字都不写**：它的覆盖表 / 水位 / 同事务不变量一被旁人写，整套覆盖判定就失效。"""
 
 RESULTS_DB = Path(os.environ.get("STOCK_RESULTS_DB") or DEFAULT_DB)
-"""结果库（`price` / `price_stat` 也在这边）。`create_app()` 传进来的路径优先。"""
+"""结果库（派生结论层）：四张结果表 + `run` + `market_regime` + `price_stat` + `excluded`。
+
+`create_app()` 传进来的路径优先。看板在这里唯一会写的是 `excluded`（见上面第 1 条）。"""
 
 TRADE_CALENDAR = Path(os.environ.get("STOCKHUB_CALENDAR")
                       or ROOT / "state" / "trading_calendar.json")
@@ -196,166 +202,22 @@ def set_excluded(symbol: str, on: bool = True, name: str | None = None,
     return excluded_map(db)
 
 
-# ---------------------------------------------------------------- 共享库（只读）
-
-def moats(db: str | Path | None = None) -> dict[str, str]:
-    """垄断性标注：`{symbol: moat_type}`，来自 `shared.db` 的 `annotation` 表。
-
-    为什么不去 payload 里读：`stock_quality_screen` 确实算了 `resource_moat`
-    （`screen/score.py`），但 `stock_report.py` 存库时只把 `detail` 和
-    `report_html` 塞进 payload，`resource_moat` 只出现在 HTML 报告里。
-    所以想看标注只有两条路——解析 HTML，或者直接读这张表。选后者。
-
-    标注是**人工维护**的（`stock_data_fetch.annotation`），`"无标注"` 是结论
-    （查过、没有），不是缺口；没进这张表的股票是真的没查过。
-
-    读不到（库不存在 / 没有这张表 / 打不开）就给空 dict：页面上所有票显示
-    「未标注」，只是失去那一项加分，不该让整页 500。
-    """
-    p = Path(db or SHARED_DB)
-    if not p.exists():
-        return {}
-    try:
-        conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return {}
-    try:
-        rows = conn.execute(
-            "select symbol, moat_type from annotation where kind='moat'").fetchall()
-    except sqlite3.Error:
-        return {}
-    finally:
-        conn.close()
-    return {str(s).lower(): (t or "无标注") for s, t in rows}
-
-
-FIN_PERIODS = 5
-"""取最近几个报告期。门槛要"最近四季扣非"，Q3 报告下四季要跨到去年年报，
-所以 5 个报告期留一格余量（某只票缺一期时不至于整条算不出来）。"""
-
-
-def financials(symbols, db: str | Path | None = None,
-               periods: int = FIN_PERIODS) -> dict[str, dict]:
-    """`{symbol: fin}`——硬门槛要的那几个数，从 `shared.db.finance` 拼出来。
-
-    为什么不在 `stock_review_assess.gates` 里直接查库：那个包要和
-    `stock_kline_screen` 一样"只吃字典"，才能单测、才能换数据源。
-    这里负责把 `raw_json` 里那几个只在原始字段里有的数（单季营收同比、
-    单季扣非同比、累计扣非）挖出来，拼成一个扁平字典。
-
-    `cl` / `cl_prev` 是合同负债的最新一季与**去年同季**（不是上一季）：
-    合同负债是年末集中确认的，环比比出来的多半是季节性，同比才看得出来
-    "订单在手是变厚还是变薄"。
-
-    覆盖情况（2026-11-16 批 311 只）：财务数据 311/311，单季营收同比 303，
-    单季扣非同比 304，季度成本 292，合同负债两期齐全 299。缺的那些让门槛
-    落到 `unknown`，页面标「未核实」——不猜，也不当通过。
-    """
-    p = Path(db or SHARED_DB)
-    if not p.exists() or not symbols:
-        return {}
-    try:
-        conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return {}
-    try:
-        conn.row_factory = sqlite3.Row
-        marks = ",".join("?" * len(symbols))
-        rows = conn.execute(
-            f"select symbol, period, OperatingRevenue_Q, OperatingCost_Q, "
-            f"ContractLiability, raw_json "
-            f"from finance where period in (select distinct period from finance "
-            f"order by period desc limit ?) and symbol in ({marks})",
-            (periods, *symbols)).fetchall()
-    except sqlite3.Error:
-        return {}
-    finally:
-        conn.close()
-
-    by_sym: dict[str, list] = {}
-    for r in rows:
-        by_sym.setdefault(str(r["symbol"]).lower(), []).append(r)
-
-    out = {}
-    for sym, items in by_sym.items():
-        items.sort(key=lambda r: r["period"], reverse=True)
-        latest = items[0]
-        by_period = {r["period"]: r for r in items}
-        j = _js(latest["raw_json"])
-        inc = j.get("income") or {}
-        cf = j.get("cashflow") or {}
-        cut_qs = [_num((_js(r["raw_json"]).get("cashflow") or {})
-                       .get("NPDeductNonRecurringPL_Q")) for r in items[:4]]
-        cut_ttm = (sum(cut_qs) if len(cut_qs) == 4
-                   and all(x is not None for x in cut_qs) else None)
-        out[sym] = {
-            "period": latest["period"],
-            "rev_yoy_q": _num(inc.get("OperatingRevenueGrowRate_Q")),
-            "cut_yoy_q": _num(inc.get("NPParentCompanyCutYOY_Q")),
-            "cut_cum": _num(inc.get("NPDeductNonRecurringPL")),
-            "np_cum": _num(inc.get("NPParentCompanyOwners")),
-            "cut_q": next((x for x in cut_qs if x is not None), None),
-            "cut_ttm": cut_ttm,
-            "gm_q": [_gm(r) for r in items[:3]],
-            "rev_q": _num(latest["OperatingRevenue_Q"]),
-            "cl": _num(latest["ContractLiability"]),
-            "cl_prev": _num(by_period.get(_last_year(latest["period"]),
-                                          {"ContractLiability": None})
-                            ["ContractLiability"]),
-        }
-    return out
-
-
-def contract_liability(symbols, db: str | Path | None = None) -> dict[str, dict]:
-    """`{symbol: {value, prev, yoy, share}}`——合同负债（预收款）的体检。
-
-    **只给页面展示用，不参与任何判断。** 周期页拿它当"需求端先行指标"看：
-    产能处在低位、预收款同比在涨，比单看产能分位多一个方向。
-
-    `yoy` 是同比（去年同季，不是环比——合同负债在 Q4 集中确认）；
-    `share` 是占年化营收（本季营收 ×4）的比重。两者都算不出来就是 None。
-    """
-    out = {}
-    for sym, fin in financials(symbols, db).items():
-        cl, prev, rev = fin.get("cl"), fin.get("cl_prev"), fin.get("rev_q")
-        yoy = cl / prev - 1.0 if (cl is not None and prev and prev > 0) else None
-        share = cl / (rev * 4.0) if (cl is not None and rev and rev > 0) else None
-        out[sym] = {"value": cl, "prev": prev, "yoy": yoy, "share": share}
-    return out
-
-
-def _last_year(period: str) -> str:
-    """`2026-09-30` → `2025-09-30`。合同负债要同比，不能拿上一季环比。"""
-    return f"{int(period[:4]) - 1}{period[4:]}"
-
-
-def _num(v):
-    if v is None or v == "":
-        return None
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return None
-
-
-def _gm(r) -> float | None:
-    """单季毛利率（%）。成本缺失（银行/券商没有营业成本）就是 None。"""
-    rev, cost = _num(r["OperatingRevenue_Q"]), _num(r["OperatingCost_Q"])
-    if rev is None or cost is None or rev <= 0:
-        return None
-    return (rev - cost) / rev * 100.0
-
-
-# ---------------------------------------------------------------- 冷热极点（results.db 的 price）
+# ---------------------------------------------------------------- 冷热极点（价格在 shared、摘要在 results）
 #
-# 「冷热极点」页读的是**结果库**：`stock_extreme_point` 抓完原始层后会把同一天
-# `price` 复制过来，并在同一个事务里写 `price_stat`（一天一行，涨跌家数 /
-# 估值中位数）。看板只读 results.db，上游怎么变、抓取怎么失败都不影响看图。
+# 「冷热极点」页要两个库，因为它摆的是两类东西：
 #
-# 为什么不再读 shared.db：原始层被 `maintain` VACUUM / 清理时，页面上的历史
-# 时点会跟着消失；而 results.db 是给人看的结果层，天然该留一份。
+#   shared.db.price / index_price   原件（东财按日横截面，`stock_extreme_point` 写的）
+#   results.db.price_stat           派生（涨跌家数、PE/PB/PS 中位数，一天一行）
 #
-# 三条与 `moats()` 一致的约定：
+# 2026-12-04 之前 results.db 里存着 price 的**整份复制**，页面只读一个库；那是
+# "结果库里放原件"的典型反例——同一份数据两处，谁旧谁新没人说得清。现在按
+# 分层来：原件归 shared，结论归 results，页面**只读不写**这两个库。
+#
+# 注意 `price_stat` 的"最新一天"可能比 `price` 落后（极端方式跳过重算时）：
+# 页面以 price 的日期为准，摘要缺失就那四张卡不显示，而不是退回更早的摘要——
+# 那会让人以为"今天涨跌家数就是上周五那个数"。
+#
+# 三条与"读标注/读财务"一致的约定：
 # 1. 只读（`mode=ro`），打不开就返回 None，页面降级成"还没有数据"而不是 500；
 # 2. 表可能不存在（`price` 还没跑过）：所有查询都先探表，缺就返回空；
 # 3. **排序字段走白名单**，绝不把 `?sort=` 拼进 SQL。
@@ -377,7 +239,20 @@ PRICE_ROW_CAP = 8000
 
 
 def _price_conn(db: str | Path | None = None):
-    """只读打开结果库。不存在/打不开 → None（页面按"没数据"处理）。"""
+    """只读打开**原件库**（`shared.db`）。不存在/打不开 → None（页面按"没数据"处理）。"""
+    p = Path(db or SHARED_DB)
+    if not p.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _stat_conn(db: str | Path | None = None):
+    """只读打开**结果库**（`results.db`），只用来读 `price_stat`。"""
     p = Path(db or RESULTS_DB)
     if not p.exists():
         return None
@@ -403,19 +278,27 @@ _EMPTY_STAT = {"n": None, "n_up": None, "n_down": None, "n_flat": None,
                "src": None, "updated_at": None}
 
 
-def price_dates(conn) -> list[dict]:
+def price_dates(conn, stat_conn=None) -> list[dict]:
     """可选的日期，新→旧；摘要能补的就补上，补不上的留空。
 
     **取两张表的并集**，不是"有摘要就只看摘要"：`price_stat` 可以缺天
     （老库、或某天只跑了取数没跑 `--restat`），而那一天在 `price` 里明明有数据。
     只认摘要的话，那些时点会从下拉里**凭空消失**——用户会以为那天没数据。
     反过来（有摘要没明细）虽然不该发生，也一并容忍。
+
+    两个连接：`conn` 是价格原件（`shared.db`），`stat_conn` 是摘要（`results.db`）。
+    `stat_conn` 缺省时退回 `conn`——测试里常把两个库造成同一个文件，这样不必
+    为老用例改签名。（2026-12-04 把价格挪进 shared 之后，这里一开始只传了价格连接：
+    `_has(conn, "price_stat")` 在 shared.db 里永远为假，于是**摘要那几列恒为空**。
+    页面目前只用到 `n`（由 `price` 的行数兜底），所以没有症状；但函数返回的结构
+    承诺了 `n_up` / `pe_median` 这一组，下一个用它的人会踩空。）
     """
     if conn is None:
         return []
+    sconn = stat_conn if stat_conn is not None else conn
     days: dict[str, dict] = {}
-    if _has(conn, "price_stat"):
-        for row in conn.execute(
+    if _has(sconn, "price_stat"):
+        for row in sconn.execute(
                 "SELECT date,n,n_up,n_down,n_flat,n_limit_up,n_limit_down,n_pe,"
                 "       n_pb,n_ps,pe_median,pb_median,ps_median,mv_sum,src,updated_at "
                 "FROM price_stat").fetchall():
@@ -603,22 +486,29 @@ def _history_range(rows: list[dict], dates: list[dict],
 
 def extreme_page(*, date: str | None = None, q: str = "", sort: str = "pct",
                order: str = "desc", start: str | None = None,
-               end: str | None = None, db: str | Path | None = None) -> dict:
+               end: str | None = None, db: str | Path | None = None,
+               stat_db: str | Path | None = None) -> dict:
     """「冷热极点」页要的全部数据。**路由只调这一个函数，不写 SQL。**
+
+    两个库各开一个只读连接：`db` 给价格/指数（默认 `shared.db`），
+    `stat_db` 给 `price_stat`（默认 `results.db`）。测试里传同一个临时文件
+    就同时当两个库用，所以 `stat_db` 缺省时退回 `db`——这让"只造一个库"的
+    老用例仍然成立，不必为测试造两份数据。
 
     返回的 `shape` 决定模板摆哪块：
 
     | shape | 什么时候 | 页面上是 |
     |---|---|---|
-    | `empty` | 结果库没有 price 表 / 一行都没有 | 一句"先跑 price" |
+    | `empty` | 没有 price 表 / 一行都没有 | 一句"先跑 price" |
     | `no_match` | 搜索没命中 | 搜索框 + 一句"没找到" |
     | `pick` | 搜索命中多只 | 候选清单（点一只看历史） |
     | `history` | 搜索唯一命中 | 这只票的区间曲线 + 全部时点 |
     | `market` | 没搜索 | 当天的全市场表（默认视图） |
     """
     conn = _price_conn(db)
+    sconn = _stat_conn(stat_db or db)
     try:
-        dates = price_dates(conn)
+        dates = price_dates(conn, sconn)
         cur = date if date in {d["date"] for d in dates} else (dates[0]["date"] if dates else None)
         text = str(q or "").strip()
         sort = sort if sort in PRICE_SORTS else "pct"
@@ -628,7 +518,7 @@ def extreme_page(*, date: str | None = None, q: str = "", sort: str = "pct",
             # `cur` = 当前时点在下拉里的那一行（可能只有日期与家数，摘要是空的）。
             # 顶部的四张卡另看 `stat`：摘要缺失时那几张卡不显示，而不是四张 `—`。
             "cur": next((d for d in dates if d["date"] == cur), None),
-            "sorts": PRICE_SORTS, "stat": price_stat(conn, cur) if cur else None,
+            "sorts": PRICE_SORTS, "stat": price_stat(sconn, cur) if cur else None,
             "index": price_index(conn, cur) if cur else None,
             "rows": [], "total": 0, "matches": [], "hist_symbol": None,
             "hist_name": None, "hist_dates": [], "hist_series": [],
@@ -665,8 +555,9 @@ def extreme_page(*, date: str | None = None, q: str = "", sort: str = "pct",
         out["shape"] = "market"
         return out
     finally:
-        if conn is not None:
-            conn.close()
+        for c in (conn, sconn):
+            if c is not None:
+                c.close()
 
 
 # ------------------------------------------------------------------ run 台账
@@ -1021,468 +912,6 @@ def _regime_state_na(pct) -> str:
     return "正常"
 
 
-# ---------------------------------------------------------------- 量能曲线（shared.db 只读）
-#
-# 这一处**破例读 shared.db**，理由只有一条：图上那条线是原件（每周换手率序列），
-# `results.db.market_regime` 一周只有一行结论，凑不出 260 根周线。`moats()` /
-# `financials()` 已经是同一个先例，三条约定照抄：只读（`mode=ro`）、打不开就返回空、
-# 页面降级成"没有这张图"而不是 500。
-#
-# **自动延续**：序列直接来自 `market_index_week`。每周跑 `run.py all`，那一步会把
-# 新周线 upsert 进表；图下次刷新就自己往右长一根，没有任何人需要手工补点、补日期。
-
-TURNOVER_WEEKS = 260
-"""画多少根周线 = 5 年。
-
-注意：这个窗口只管画多点历史，不再决定"地量/天量"那条线。分位仍算出来当参考值，
-图上不画。
-"""
-
-TURNOVER_DRY_LINE = 1.0
-TURNOVER_LOW_MULT = 0.9
-TURNOVER_HIGH_MULT = 1.1
-TURNOVER_HOT_MULT = 1.5
-TURNOVER_HEAVY_WIN = 52
-_EPS = 1e-9                    # 取整时抵掉浮点噪声（与 rules 同值，别单独调）
-"""量能分档的口径，与 `stock_market_trend.rules` 同值（副本）。
-
-地量线是一个固定数（1%）；缩量线 / 放量线 / 天量线都不是数，而是
-`近 52 周中位数 × 0.9 / × 1.1 / × 1.5`（前两条取整到 0.1%，天量线向上取整到
-0.5%）——所以它们逐周不同，图上是**三条跟着市场起伏的折线**，不是平线。
-四条线全部从同一个水位派生，市场整体缩量或放量时一起漂，不用人工校准。
-`tests/test_web.py` 有一条断言把两边的常量与算法钉在一起，改一边不改另一边会挂测试。
-"""
-
-TURNOVER_DAYS = 250
-"""日线视图画多少个交易日 ≈ 1 年。
-
-日线不用周线那个 260 根的窗口：260 个交易日只有一年出头，但 260 个**交易日**
-画成折线已经很密了；再放长就看不见日与日的差别，日视图也就失去了意义。
-想看更长的历史，用周视图（260 周 = 5 年）。
-"""
-
-TURNOVER_DAY_WIN = 252
-"""日口径的水位窗口：近 252 个交易日 ≈ 1 年。
-
-和 `TURNOVER_HEAVY_WIN = 52` 是**同一段时间的两种刻度**，不是两个不同的规则：
-`rules.volume_lines` 的一年是 52 周，这里的一年是 252 个交易日。
-所以这两套线的数值不可互换——见 `TURNOVER_DAY_DRY_LINE` 的说明。
-"""
-
-TURNOVER_DAY_DRY_LINE = 0.2
-"""日口径地量线（%）。
-
-周口径是 1.0%，取的是"十年 10% 分位"——那个数十年没怎么动，所以钉成常数。
-日换手率按日累计，一周的换手约等于五天之和，所以同分位的日值大致是周值的
-**五分之一**。
-
-2026-11-24 用 3000 根真实日K（2014-07 起）实测，这个换算成立：
-
-| | 中位 | 10% 分位 |
-|---|---|---|
-| 周（601 周） | 1.90 | 1.17 |
-| 日（3000 日） | 0.40 | 0.24 |
-
-同分位比值 0.21；周口径的 1.0 本来就压在它自己 10% 分位（1.17）**下方**，
-所以日口径同样取在日频 10% 分位（0.24）下方一点：0.2。
-两边是同一个逻辑——"缩到十年少见的位置才算地量"，不是简单按五分之一折算。
-
-只影响日视图，不影响任何判定（判定走 `rules.sentiment` 的周口径）。
-"""
-
-_DAY_STEP = 100
-_DAY_HEAVY_STEP = 20
-"""日口径的取整粒度：0.01% / 0.05%。
-
-周口径是 0.1% / 0.5%（`step=10` / `heavy_step=2`），按量级等比例缩到 1/10。
-不这么做的话日线会退化成一根根台阶：日换手率常在 0.4~0.8 之间，
-按 0.1 取整只剩四五个可能取值。
-"""
-
-
-def _median(values: list[float]) -> float:
-    v = sorted(values)
-    n = len(v)
-    return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
-
-
-def _running_week(day: str, today: str | None = None) -> bool:
-    """这根周线是不是「本周还没走完」（判据与 `rules.split_partial` 一致）。
-
-    东财周K 在周中会给一根**当周至今**的 bar：close 是当天收盘（画价格没问题），
-    但 volume/turnover 只累计了几天。周中跑 `run.py all` 时，最后一根就是它。
-    这里只用来在图上把它标出来（空心点 + 悬停提示），不参与档位判定——
-    判定那边 `rules.split_partial` 已经把它摘掉了。
-    """
-    ref = today or dt.date.today().isoformat()
-    try:
-        if day > ref:
-            return False
-        a = dt.date.fromisoformat(day).isocalendar()[:2]
-        b = dt.date.fromisoformat(ref).isocalendar()[:2]
-        return a == b and dt.date.fromisoformat(ref).weekday() < 4
-    except ValueError:
-        return False
-
-
-def _volume_lines(values: list[float], *, win: int = TURNOVER_HEAVY_WIN,
-                  dry: float = TURNOVER_DRY_LINE,
-                  step: int = 10, heavy_step: int = 2) -> dict | None:
-    """三条线，取法与 `rules.volume_lines` 逐字一致（含取整方向与被地量线兜住）。
-
-    `win` / `dry` / `step` / `heavy_step` 是给**日口径**留的旋钮：周口径用默认值
-    （52 周、1%、0.1% / 0.5%），日口径传 252 / 0.2 / 0.01% / 0.05%。
-    默认值一变就等于改判定，`tests/test_web.py` 会挂——那条断言正是为此设的。
-    """
-    window = values[-win:]
-    if len(window) < win // 2:
-        return None
-    m = _median(window)
-    low = max(dry, math.floor(m * TURNOVER_LOW_MULT * step + _EPS) / step)
-    high = max(low, math.ceil(m * TURNOVER_HIGH_MULT * step - _EPS) / step)
-    return {"low": low, "high": high,
-            "heavy": math.ceil(m * TURNOVER_HOT_MULT * heavy_step - _EPS) / heavy_step}
-
-
-def _heavy_line(values: list[float]) -> float | None:
-    """只要天量线时的简写。"""
-    lines = _volume_lines(values)
-    return None if lines is None else lines["heavy"]
-
-
-def _quantile(values: list[float], pct: float) -> float:
-    """窗口内的 pct 分位值——取法与 `rules._quantile` 逐字一致。"""
-    v = sorted(values)
-    return v[max(0, min(len(v) - 1, int(len(v) * pct / 100) - 1))]
-
-
-def turnover_series(n: int = TURNOVER_WEEKS, db: str | Path | None = None,
-                    today: str | None = None, *, start: str | None = None,
-                    end: str | None = None) -> dict:
-    """沪深300 某一段**周线**换手率 + 逐周三档线 + 周收盘价。读不到就给空壳。
-
-    `dry_line` 是一个数（1%）；`low` / `high` / `heavy` 都是**逐周**的值——
-    缩量线 / 放量线 / 天量线 = 该周往前 52 周的换手中位数 × 0.9 / 1.1 / 1.5，
-    所以图上它们是三条跟着市场起伏的折线。`q10` / `q90` 只是同期分位，
-    留给需要"排第几"的地方参考，图上不画。
-
-    收盘价是给同一张图画「价」用的：量能和价格共用一根时间轴，
-    才能看出放量到底是涨着放还是跌着放。
-
-    `partial_index` 指向「本周还没走完」的那根（周中才有，周五盘后为 None）。
-    它照样画（价格是真的），但量能不能按它判，页面上画成空心点、悬停说明。
-
-    为什么要能指定区间
-    ------------------
-    周线从 2015-03 起已经 600 多根，页面只画最近 260 根（5 年），更早的一直
-    够不着。所以窗口的四种口子和 `day_series()` 完全一致：
-
-    | 传入 | 画哪一段 |
-    |---|---|
-    | 都不传 | 最后 `n` 周（默认 260 根，和以前一样） |
-    | 只给 `end` | `end`（含）往前 `n` 周 |
-    | 只给 `start` | `start`（含）往后 `n` 周 |
-    | 两个都给 | 这段区间里的全部，`n` 只作上限 |
-
-    **滚动线一律向左多取 52 周**：窗口最左那根的三条线也要有完整窗口，否则
-    图左端会出现一段"窗口不够、线偏低"的假台阶。所以任何一段的图都自洽，
-    不因为"从哪儿开始看"而改变线的位置。
-    """
-    empty = {"weeks": [], "q10": None, "q90": None, "q95": None,
-             "dry_line": TURNOVER_DRY_LINE,
-             "low_line": None, "high_line": None, "heavy_line": None,
-             "low_series": [], "high_series": [], "heavy_series": [],
-             "median52": None, "partial_index": None,
-             "n": 0, "latest": None, "latest_value": None,
-             "latest_close": None, "close_min": None, "close_max": None,
-             "first": None, "db_first": None, "db_last": None}
-    p = Path(db or SHARED_DB)
-    if not p.exists():
-        return empty
-    try:
-        conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return empty
-    n = max(TURNOVER_HEAVY_WIN, min(int(n), WEEK_MAX_N))
-    cols = "date, turnover, pct_chg, close"
-    base = ("from market_index_week "
-            "where symbol='sh000300' and turnover is not null")
-    try:
-        bounds = conn.execute(f"select min(date), max(date) {base}").fetchone()
-        db_first, db_last = bounds[0], bounds[1]
-
-        # 四种窗口各捞各的，共同点：都靠 desc + limit 命中尾部（或头部），
-        # 再 reverse 成正序，最后按 offset 切掉为了算线而多捞的那截。
-        if start and end:
-            span = conn.execute(
-                f"select count(*) {base} and date >= ? and date <= ?",
-                (start, end)).fetchone()[0]
-            rows = conn.execute(
-                f"select {cols} {base} and date <= ? order by date desc limit ?",
-                (end, span + TURNOVER_HEAVY_WIN)).fetchall()
-            rows.reverse()
-            offset = max(0, len(rows) - span)
-        elif start:
-            # 往后翻：`start` 之前多捞 52 周纯为算线，不画。
-            pre = conn.execute(
-                f"select {cols} {base} and date < ? order by date desc limit ?",
-                (start, TURNOVER_HEAVY_WIN)).fetchall()
-            pre.reverse()
-            body = conn.execute(
-                f"select {cols} {base} and date >= ? order by date asc limit ?",
-                (start, n)).fetchall()
-            rows = pre + body
-            offset = len(pre)
-        elif end:
-            rows = conn.execute(
-                f"select {cols} {base} and date <= ? order by date desc limit ?",
-                (end, n + TURNOVER_HEAVY_WIN)).fetchall()
-            rows.reverse()
-            offset = max(0, len(rows) - n)   # 数据不足 n 根时 offset 会是负数，别去裁左端
-        else:
-            rows = conn.execute(
-                f"select {cols} {base} order by date desc limit ?",
-                (n + TURNOVER_HEAVY_WIN,)).fetchall()
-            rows.reverse()
-            offset = max(0, len(rows) - n)   # 数据不足 n 根时 offset 会是负数，别去裁左端
-    except sqlite3.Error:
-        return empty
-    finally:
-        conn.close()
-    if not rows or offset >= len(rows):
-        return empty
-
-    vals = [float(t) for _, t, _, _ in rows]
-    total = len(rows)
-    # 最后一根如果是「本周至今」，它自己的几天换手不能参与自己的 52 周中位——
-    # 那是拿一天的量去拉低水位。按"不含它自己"算，等于这条线停在上一完整周，
-    # 与 `rules.split_partial` 摘掉它再判的口径完全一致。
-    # 只认**全表最后一根**：翻到 2019 年的窗口时，末尾那根早就定稿了。
-    part_idx = (total - 1
-                if str(rows[-1][0]) == str(db_last)
-                and _running_week(str(rows[-1][0]), today) else None)
-    lines = [_volume_lines(vals[:i] if i == part_idx else vals[:i + 1])
-             for i in range(total)]
-    low = [None if x is None else x["low"] for x in lines]
-    high = [None if x is None else x["high"] for x in lines]
-    heavy = [None if x is None else x["heavy"] for x in lines]
-    cut = slice(offset, None)
-    rows, vals = rows[cut], vals[cut]
-    low, high, heavy = low[cut], high[cut], heavy[cut]
-    # 截断后再把下标挪回窗口内（`offset` 之前那截只用来算线）
-    if part_idx is not None:
-        part_idx -= offset
-        if part_idx < 0:
-            part_idx = None
-    closes = [float(c) for _, _, _, c in rows if c is not None]
-    recent = vals[-TURNOVER_HEAVY_WIN:]
-    return {
-        "weeks": [{"date": str(d), "turnover": round(float(t), 2),
-                   "pct_chg": None if c is None else round(float(c), 2),
-                   "close": None if k is None else round(float(k), 2)}
-                  for d, t, c, k in rows],
-        "q10": round(_quantile(vals, 10), 2),
-        "q90": round(_quantile(vals, 90), 2),
-        "q95": round(_quantile(vals, 95), 2),
-        "dry_line": TURNOVER_DRY_LINE,
-        "low_line": low[-1],
-        "high_line": high[-1],
-        "heavy_line": heavy[-1],
-        "low_series": low,
-        "high_series": high,
-        "heavy_series": heavy,
-        "median52": round(_median(recent), 2) if len(recent) >= 26 else None,
-        "partial_index": part_idx,
-        "n": len(rows),
-        "latest": str(rows[-1][0]),
-        "latest_value": round(float(rows[-1][1]), 2),
-        "latest_close": None if rows[-1][3] is None else round(float(rows[-1][3]), 2),
-        "close_min": round(min(closes), 2) if closes else None,
-        "close_max": round(max(closes), 2) if closes else None,
-        # 这一段的两头，外加全表的两头——前端靠后者决定"前一段/后一段"置不置灰。
-        "first": str(rows[0][0]),
-        "db_first": str(db_first) if db_first else None,
-        "db_last": str(db_last) if db_last else None,
-    }
-
-
-WEEK_MAX_N = 2000
-"""周线窗口一次最多画多少根（`start` + `end` 都给了时作上限）。
-
-260 周摊在 1000px 上已经 3.8px/根，再多就只剩一团墨；2000 根只是防呆上限
-（全表 600 多根），别指望真用它看全体历史——那是表格和翻页的事。
-"""
-
-
-DAY_MAX_N = 1300
-"""日视图一次最多画多少根。
-
-「5 年」那档是 1250 根，留 50 根余量。上限不是怕慢（1250 根连滚动三线约 110ms），
-是怕线太密：1300 根摊在 1000px 画布上已经 1.3 点/像素，再多就只剩一团墨。
-想看更早的用"看这天以前"跳过去，不必一眼看完全部（全量 3000 根 ≈ 277KB JSON）。
-"""
-
-
-def day_series(n: int = TURNOVER_DAYS, db: str | Path | None = None,
-               today: str | None = None, *, start: str | None = None,
-               end: str | None = None) -> dict:
-    """沪深300 某一段**交易日**的日换手率 + 日收盘 + 逐日三档线。
-
-    这张图和 `turnover_series()` 是两条独立序列、两套口径，不是"粗细两个版本"：
-
-    * 周：一年 = 52 周，水位 = 近 52 周中位数，地量线 1.0%，取整到 0.1% / 0.5%；
-    * 日：一年 = 252 个交易日，水位 = 近 252 日中位数，地量线 0.2%，
-      取整到 0.01% / 0.05%。
-
-    为什么要能指定区间
-    ------------------
-    日K 从 2014-07 起一共 3000 根，页面上却只画最近 250 根。想回头看
-    "2025-11-12 之前那段"，光有"最近 N 根"是够不着的。所以窗口由四个口子决定：
-
-    | 传入 | 画哪一段 |
-    |---|---|
-    | 都不传 | 最后 `n` 个交易日（默认 250 根，和以前一样） |
-    | 只给 `end` | `end`（含）往前 `n` 个交易日 |
-    | 只给 `start` | `start`（含）往后 `n` 个交易日 |
-    | 两个都给 | 这段区间里的全部，`n` 只作上限 |
-
-    只给 `start` 那一种是给"往后翻一段"用的：调用方只需把上一段的最后一天 +1 天
-    传进来，不必自己数交易日，日历的事留给 SQL。
-
-    **滚动线一律向左多取 252 根**：窗口最左那根的三条线也要有完整窗口，否则图左端
-    会出现一段"窗口不够、线偏低"的假台阶（与周图同理）。所以任何一段的图都是自洽的，
-    不因为"从哪儿开始看"而改变线的位置。
-
-    `rank` 是**每点相对它自己往前 252 个交易日**的分位，不是相对所选窗口。否则跨度
-    从 1 年切到 5 年，悬停里那句"近 1 年 X% 分位"就变成了"近 5 年"，同一根日K 的
-    说法跟着窗口漂。
-
-    **不参与判定**：列表里的"量能"仍由 `rules.sentiment()` 按周线判。日视图只是
-    背景细节，页面上写明这一点，所以图和表不会出现"图上放量、表里平稳"的错觉——
-    那不是矛盾，是两个刻度。
-
-    表不存在（还没跑过带日K 的新版 trend）→ `available=False`，
-    页面把"日"按钮置灰并说明怎么补，而不是画一张空图。
-    """
-    empty = {"available": False, "points": [], "n": 0,
-             "dry_line": TURNOVER_DAY_DRY_LINE,
-             "low_line": None, "high_line": None, "heavy_line": None,
-             "low_series": [], "high_series": [], "heavy_series": [],
-             "median": None, "q90": None,
-             "latest": None, "latest_value": None, "latest_close": None,
-             "first": None, "db_first": None, "db_last": None,
-             "is_today": False}
-    p = Path(db or SHARED_DB)
-    if not p.exists():
-        return empty
-    try:
-        conn = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
-    except sqlite3.Error:
-        return empty
-    try:
-        if not conn.execute(
-                "select 1 from sqlite_master where type='table' "
-                "and name='market_index_day'").fetchone():
-            return empty
-        n = max(20, min(int(n), DAY_MAX_N))
-        cols = "date, turnover, pct_chg, close"
-        base = ("from market_index_day "
-                "where symbol='sh000300' and turnover is not null")
-        bounds = conn.execute(f"select min(date), max(date) {base}").fetchone()
-        db_first, db_last = bounds[0], bounds[1]
-
-        # 四种窗口各捞各的，共同点：都用 desc + limit 命中尾部（或前部），
-        # 再 reverse 成正序，最后按 offset 切掉为了算线而多捞的那截。
-        if start and end:
-            span = conn.execute(
-                f"select count(*) {base} and date >= ? and date <= ?",
-                (start, end)).fetchone()[0]
-            rows = conn.execute(
-                f"select {cols} {base} and date <= ? order by date desc limit ?",
-                (end, span + TURNOVER_DAY_WIN)).fetchall()
-            rows.reverse()
-            offset = len(rows) - span
-        elif start:
-            # 往后翻：`start` 之前多捞 252 根纯为算线，不画。
-            pre = conn.execute(
-                f"select {cols} {base} and date < ? order by date desc limit ?",
-                (start, TURNOVER_DAY_WIN)).fetchall()
-            pre.reverse()
-            body = conn.execute(
-                f"select {cols} {base} and date >= ? order by date asc limit ?",
-                (start, n)).fetchall()
-            rows = pre + body
-            offset = len(pre)
-        elif end:
-            rows = conn.execute(
-                f"select {cols} {base} and date <= ? order by date desc limit ?",
-                (end, n + TURNOVER_DAY_WIN)).fetchall()
-            rows.reverse()
-            offset = max(0, len(rows) - n)   # 数据不足 n 根时 offset 会是负数，别去裁左端
-        else:
-            rows = conn.execute(
-                f"select {cols} {base} order by date desc limit ?",
-                (n + TURNOVER_DAY_WIN,)).fetchall()
-            rows.reverse()
-            offset = max(0, len(rows) - n)   # 数据不足 n 根时 offset 会是负数，别去裁左端
-    except sqlite3.Error:
-        return empty
-    finally:
-        conn.close()
-    if not rows or offset >= len(rows):
-        return empty
-
-    vals = [float(t) for _, t, _, _ in rows]
-    kw = {"win": TURNOVER_DAY_WIN, "dry": TURNOVER_DAY_DRY_LINE,
-          "step": _DAY_STEP, "heavy_step": _DAY_HEAVY_STEP}
-    lines = [_volume_lines(vals[:i + 1], **kw) for i in range(len(vals))]
-    low = [None if x is None else x["low"] for x in lines]
-    high = [None if x is None else x["high"] for x in lines]
-    heavy = [None if x is None else x["heavy"] for x in lines]
-    # 分位按"该点往前 252 个交易日"算（含窗口外那截 lookback），切窗口不改变它。
-    ranks = []
-    for i, cur in enumerate(vals):
-        win = vals[max(0, i - TURNOVER_DAY_WIN + 1):i + 1]
-        ranks.append(round(sum(1 for x in win if x < cur) / len(win) * 100))
-
-    cut = slice(offset, None)
-    rows, vals = rows[cut], vals[cut]
-    low, high, heavy = low[cut], high[cut], heavy[cut]
-    ranks = ranks[offset:]
-
-    ref = today or dt.date.today().isoformat()
-    last_date = str(rows[-1][0])
-    recent = vals[-TURNOVER_DAY_WIN:]
-    return {
-        "available": True,
-        "points": [{"date": str(d), "turnover": round(float(t), 2),
-                    "pct_chg": None if c is None else round(float(c), 2),
-                    "close": None if k is None else round(float(k), 2),
-                    "rank": rk}
-                   for (d, t, c, k), rk in zip(rows, ranks)],
-        "dry_line": TURNOVER_DAY_DRY_LINE,
-        "low_line": low[-1],
-        "high_line": high[-1],
-        "heavy_line": heavy[-1],
-        "low_series": low,
-        "high_series": high,
-        "heavy_series": heavy,
-        "median": round(_median(recent), 2) if len(recent) >= 126 else None,
-        "q90": round(_quantile(vals, 90), 2),
-        "n": len(rows),
-        "latest": last_date,
-        "latest_value": round(float(rows[-1][1]), 2),
-        "latest_close": None if rows[-1][3] is None else round(float(rows[-1][3]), 2),
-        # 这一段的两头，外加全表的两头——前端靠后者决定"前一段/后一段"该不该置灰。
-        "first": str(rows[0][0]),
-        "db_first": str(db_first) if db_first else None,
-        "db_last": str(db_last) if db_last else None,
-        # 最后一根是不是"今天"。日K 收盘才定稿，盘中跑出来的那根不完整，
-        # 页面据此提示一句，但不改任何值、不判档。
-        "is_today": last_date == ref,
-    }
-
-
 def batches(conn, limit: int = 52) -> list[dict]:
     """批次列表（每个基准日一条），新的在前。**只列周五的正式批次。**
 
@@ -1717,7 +1146,7 @@ def counts(conn, date: str | None = None) -> dict:
             for t in ORDER}
 
 
-def market_caps(conn, symbols) -> dict[str, float]:
+def market_caps(symbols, db: str | Path | None = None) -> dict[str, float]:
     """`symbol → 总市值（亿元）`，取每只票在 `price` 表里**最新一天**的 `total_mv`。
 
     为什么取各自最新一行、而不是"当前批次那一天"：`price` 只有跑过
@@ -1731,25 +1160,38 @@ def market_caps(conn, symbols) -> dict[str, float]:
 
     量级：全市场 5000+ 只按 500 一批分块查，避免 `IN (...)` 超过 SQLite 的
     参数上限（999）。
+
+    **自己开连接**：`price` 在原件库（`shared.db`），而调用方手里那个连接是
+    结果库的。2026-12-04 之前两边同库，函数签名才带 `conn`；现在多开一个只读
+    连接比"把两个连接都传进来"更不容易用错（传错库的表现是"所有人市值都查不到"，
+    静默且难查）。库打不开 → 空字典，页面按"没有市值过滤"处理。
     """
     syms = [str(s) for s in (symbols or []) if s]
-    if conn is None or not syms or not _has(conn, "price"):
+    if not syms:
+        return {}
+    conn = _price_conn(db)
+    if conn is None:
         return {}
     out: dict[str, float] = {}
-    chunk = 500
-    for start in range(0, len(syms), chunk):
-        part = syms[start:start + chunk]
-        marks = ",".join("?" * len(part))
-        sql = ("SELECT p.symbol, p.total_mv FROM price p "
-               f"WHERE p.symbol IN ({marks}) AND p.total_mv IS NOT NULL "
-               "  AND p.date = (SELECT MAX(q.date) FROM price q "
-               "                WHERE q.symbol = p.symbol "
-               "                  AND q.total_mv IS NOT NULL)")
-        for symbol, total_mv in conn.execute(sql, part).fetchall():
-            try:
-                out[symbol] = float(total_mv) / 1e8
-            except (TypeError, ValueError):
-                continue
+    try:
+        if not _has(conn, "price"):
+            return {}
+        chunk = 500
+        for start in range(0, len(syms), chunk):
+            part = syms[start:start + chunk]
+            marks = ",".join("?" * len(part))
+            sql = ("SELECT p.symbol, p.total_mv FROM price p "
+                   f"WHERE p.symbol IN ({marks}) AND p.total_mv IS NOT NULL "
+                   "  AND p.date = (SELECT MAX(q.date) FROM price q "
+                   "                WHERE q.symbol = p.symbol "
+                   "                  AND q.total_mv IS NOT NULL)")
+            for symbol, total_mv in conn.execute(sql, part).fetchall():
+                try:
+                    out[symbol] = float(total_mv) / 1e8
+                except (TypeError, ValueError):
+                    continue
+    finally:
+        conn.close()
     return out
 
 

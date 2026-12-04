@@ -166,8 +166,8 @@ class AllFlowTest(unittest.TestCase):
             return step
 
         patch = {name: fake(name) for name in
-                 ("step_select", "step_cycle", "step_quality", "step_top",
-                  "step_trend", "step_web")}
+                 ("step_select", "step_warm_finance", "step_cycle", "step_quality",
+                  "step_top", "step_trend", "step_web")}
         originals = {k: getattr(run, k) for k in patch}
         namespace = dict(
             date="2026-11-13", no_calendar=True, select_args=[], cycle_args=[],
@@ -194,9 +194,22 @@ class AllFlowTest(unittest.TestCase):
     def test_five_steps_in_order(self):
         rc, names, _ = self._run()
         self.assertEqual(rc, 0)
-        self.assertEqual(names, ["step_select", "step_cycle", "step_quality",
-                                 "step_top", "step_trend"])
+        self.assertEqual(names, ["step_select", "step_warm_finance", "step_cycle",
+                                 "step_quality", "step_top", "step_trend"])
         self.assertNotIn("step_web", names, "all 默认不再起看板")
+
+    def test_finance_is_warmed_before_cycle(self):
+        """财报预热必须插在 ① 与 ② 之间：② 是逐只取的，预热晚了就白做。"""
+        _rc, names, calls = self._run()
+        self.assertLess(names.index("step_warm_finance"), names.index("step_cycle"))
+        warm = dict((c[0], c) for c in calls)["step_warm_finance"]
+        self.assertEqual(warm[1][1], "2026-11-13", "预热要用当天基准日")
+
+    def test_warm_skipped_does_not_stop_flow(self):
+        """预热本身就是"尽力而为"：它返回非 0 也不该拦住 ②。"""
+        rc, names, _ = self._run()
+        self.assertEqual(rc, 0)
+        self.assertIn("step_cycle", names)
 
     def test_top_is_batch_mode(self):
         """全流程里的顶部判断走批量（读库里的名单），不是单只。"""

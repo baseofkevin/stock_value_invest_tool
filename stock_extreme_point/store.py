@@ -1,4 +1,4 @@
-"""落库：写 `shared.db.price`，镜像到 `results.db.price`，再算 `price_stat`。
+"""落库：写 `shared.db` 的原件（`price` / `index_price`），再算 `results.db.price_stat`。
 
 三条硬约定（每一条都对应过一个具体的坑）：
 
@@ -78,10 +78,12 @@ def _now() -> str:
 
 
 def write_day(conn: sqlite3.Connection, day: str, rows: list[dict], *,
-              with_stat: bool = False, src: str | None = None) -> int:
+              src: str | None = None) -> int:
     """把 `day` 这一天的全市场行写进 `price`（整天替换），返回写入行数。
 
-    `with_stat=True` 时在同一事务里重算并写 `price_stat`（只有结果库需要）。
+    **只写原件库**（`shared.db`）。摘要 `price_stat` 由 `sync()` 从这份原件
+    算出来落到 `results.db`——派生值和原件分开两个库，改摘要口径时不用重抓。
+
     只写 `date` 恰好等于 `day` 的行：上游混进别的日期由 `source` 拦下，
     这里是最后一道——真漏进来也不会污染其它日子的数据。
     """
@@ -99,21 +101,18 @@ def write_day(conn: sqlite3.Connection, day: str, rows: list[dict], *,
              r.get("pe_ttm"), r.get("pb_mrq"), r.get("ps_ttm"), r.get("total_mv"),
              r.get("circ_mv"), src, stamp)
             for r in keep])
-        if with_stat and keep:
-            _upsert_stat(conn, stat.summarize(keep, src=src, updated_at=stamp))
     return len(keep)
 
 
-def write_symbol(conn: sqlite3.Connection, day: str, row: dict, *,
-                 with_stat: bool = False) -> int:
-    """只 upsert 一只票，**不删当天其它行**；返回写入行数。
+def write_symbol(conn: sqlite3.Connection, day: str, row: dict) -> int:
+    """只 upsert 一只票，**不删当天其它行**；返回写入行数。**只写原件库。**
 
     与 `write_day` 的"整天整份替换"刻意分开：全市场横截面仍然必须整天替换，
     而单只补数只应该改这一只。否则 `price --code` 会把同一天已经存在的
     5000 多只全删掉，只留下一只——这是最坏的静默数据损坏。
 
-    `with_stat=True` 时，用**写入后的当天全部行**重算摘要，保证
-    `price_stat` 与 `price` 仍然同事务、同口径。
+    摘要怎么更新：调用方写完之后跑一次 `sync()`，它会按"写入后当天全部行"
+    重算，保证 `price_stat` 与 `price` 同一口径。
     """
     if not row or str(row.get("date") or "") != day or not row.get("symbol"):
         return 0
@@ -127,12 +126,6 @@ def write_symbol(conn: sqlite3.Connection, day: str, row: dict, *,
                            row.get("pe_ttm"), row.get("pb_mrq"),
                            row.get("ps_ttm"), row.get("total_mv"),
                            row.get("circ_mv"), row.get("src"), stamp))
-        if with_stat:
-            rows = [dict(r) for r in conn.execute(
-                "SELECT date,symbol,name,close,pct_chg,pe_ttm,pb_mrq,ps_ttm,"
-                "       total_mv,circ_mv,src FROM price WHERE date=?", (day,))]
-            _upsert_stat(conn, stat.summarize(rows, src=row.get("src"),
-                                               updated_at=stamp))
     return 1
 
 
@@ -175,31 +168,41 @@ def _upsert_stat(conn: sqlite3.Connection, row: dict) -> None:
     conn.execute(sql, [row.get(c) for c in cols])
 
 
-def restat(conn: sqlite3.Connection, day: str | None = None) -> int:
-    """按 `price` 里**已有**的数据重算 `price_stat`，返回重算的天数。**不联网。**
+def _to_stats(shared: sqlite3.Connection, results: sqlite3.Connection,
+              targets: list[str]) -> list[str]:
+    """逐日把 `shared.price` 算成 `results.price_stat`，返回算成功的天（升序）。
 
-    为什么需要它（而不只是在写价格时顺手算）：摘要是派生数据，口径会变
-    （涨跌停阈值、"只取正 PE"这类规则都调过），改完就得把历史各天重算一遍；
-    另外 `price` 表可能早于摘要表存在（老库/手工导入）。两种情形都只能靠库里
-    现成的价格重算——重新取一次价格要重打上游 6 个请求/天，而这里一次都不打。
+    一天算不出来只 warn、不中断：历史某天数据脏不该挡住其余 300 天。
     """
-    days = [day] if day else [r[0] for r in conn.execute(
-        "SELECT DISTINCT date FROM price ORDER BY date")]
-    done = 0
-    for d in days:
-        rows = [dict(r) for r in conn.execute(
+    done = []
+    for d in targets:
+        rows = [dict(r) for r in shared.execute(
             "SELECT date,symbol,name,close,pct_chg,pe_ttm,pb_mrq,ps_ttm,total_mv,"
             "       circ_mv,src FROM price WHERE date=?", (d,))]
         if not rows:
             continue
         try:
             row = stat.summarize(rows, src=rows[0].get("src"), updated_at=_now())
-            with _tx(conn):
-                _upsert_stat(conn, row)
-            done += 1
+            with _tx(results):
+                _upsert_stat(results, row)
+            done.append(d)
         except Exception as e:                   # noqa: BLE001 - 一天算不出来不该挡住别的天
             _warn(f"price_stat {d} 重算失败：{e}")
     return done
+
+
+def restat(shared: sqlite3.Connection, results: sqlite3.Connection,
+           day: str | None = None) -> int:
+    """按 `shared.price` 里**已有**的数据重算 `results.price_stat`，返回重算天数。
+
+    为什么需要它（而不只是在写价格时顺手算）：摘要是派生数据，口径会变
+    （涨跌停阈值、"只取正 PE"这类规则都调过），改完就得把历史各天重算一遍；
+    另外 `price` 表可能早于摘要表存在（老库/手工导入）。两种情形都只能靠库里
+    现成的价格重算——重新取一次价格要重打上游 6 个请求/天，而这里一次都不打。
+
+    两个库分开传：价格在 `shared.db`（原件），摘要在 `results.db`（派生）。
+    """
+    return len(_to_stats(shared, results, [day] if day else days(shared)))
 
 
 def days(conn: sqlite3.Connection) -> list[str]:
@@ -225,47 +228,39 @@ def last_day(conn: sqlite3.Connection, before: str | None = None) -> str | None:
 
 def sync(shared: sqlite3.Connection, results: sqlite3.Connection,
          day: str | None = None) -> list[str]:
-    """把 `shared.price` 里已有的日子补/覆盖到 `results`（含摘要）。**不联网。**
+    """把 `shared.price` 里已有的日子**算成** `results.price_stat`。**不联网。**
+
+    **不复制价格**（2026-12-04 起）：结果库只放派生值，价格与指数留在原件库。
+    所以"同步"这个词现在指的是"把原件重算成摘要"，不是"把表拷一份"。
 
     用途有两个：原始库抓成功但结果库那次写失败（磁盘满、库被锁）；
-    或者想从别的机器上拷一份 `shared.db` 过来只补结果库。
+    或者从别的机器拷了一份 `shared.db` 过来，把摘要补齐。
     """
-    targets = [day] if day else days(shared)
-    done = []
-    for d in targets:
-        rows = [dict(r) for r in shared.execute(
-            "SELECT date,symbol,name,close,pct_chg,pe_ttm,pb_mrq,ps_ttm,total_mv,"
-            "       circ_mv,src FROM price WHERE date=?", (d,))]
-        if not rows:
-            continue
-        write_day(results, d, rows, with_stat=True)
-        idx = index_row(shared, d)
-        if idx:
-            write_index(results, d, idx)
-        done.append(d)
-    return done
+    return _to_stats(shared, results, [day] if day else days(shared))
 
 
-def prune(conn: sqlite3.Connection, keep_days: int, today: str | None = None) -> int:
+def prune(shared: sqlite3.Connection, results: sqlite3.Connection,
+          keep_days: int, today: str | None = None) -> int:
     """删掉 `keep_days` 天之前的交易日，返回删了多少行 `price`。
 
     `keep_days <= 0` 直接返回 0（不删）：这张表是"按日 × 全市场"（约 0.45MB/天），
     留多少历史该由人决定，不该由默认值决定。
 
-    `price_stat` 一起删：只删价格会留下"那天还在"的假摘要（卡片显示 5579 只、
-    表格却是空的）。
+    **两个库一起删**：只删价格会留下"那天还在"的假摘要（卡片显示 5579 只、
+    表格却是空的）。价格在 shared、摘要在 results，所以这里要两个连接。
     """
     if keep_days <= 0:
         return 0
     base = today or dt.date.today().isoformat()
     cutoff = (dt.date.fromisoformat(base) - dt.timedelta(days=keep_days)).isoformat()
-    with _tx(conn):
-        cur = conn.execute("DELETE FROM price WHERE date < ?", (cutoff,))
+    with _tx(shared):
+        cur = shared.execute("DELETE FROM price WHERE date < ?", (cutoff,))
         n = cur.rowcount or 0
-        if _has(conn, "price_stat"):
-            conn.execute("DELETE FROM price_stat WHERE date < ?", (cutoff,))
-        if _has(conn, "index_price"):
-            conn.execute("DELETE FROM index_price WHERE date < ?", (cutoff,))
+        if _has(shared, "index_price"):
+            shared.execute("DELETE FROM index_price WHERE date < ?", (cutoff,))
+    if _has(results, "price_stat"):
+        with _tx(results):
+            results.execute("DELETE FROM price_stat WHERE date < ?", (cutoff,))
     return n
 
 

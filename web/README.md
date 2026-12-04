@@ -56,7 +56,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/quality` | 质量 | `quality_result` | Q × V 散点（结论用颜色区分）+ 结论分布 |
 | `/top` | 顶部 | `top_result` | 距 250 日高点的横条 + 四因子状态矩阵 |
 | `/review` | 评估 | `db.merged()` + `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算 |
-| `/extreme` | 冷热极点 | `results.db` 的 `price` / `price_stat` / `index_price` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
+| `/extreme` | 冷热极点 | `shared.db` 的 `price` / `index_price` + `results.db.price_stat` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
 | `/trend` | A股大势 | `results.db.market_regime` + `shared.db.market_index_week` / `market_index_day` | 全量历史表 + 量能曲线（周/日两个视图，各自可翻历史区间） |
 | `/trend/week.json` | 同上 | `shared.db.market_index_week` | 周视图翻页/换跨度/跳日期时按需取的一段（JSON） |
 | `/trend/day.json` | 同上 | `shared.db.market_index_day` | 日视图翻页/换跨度/跳日期时按需取的一段（JSON） |
@@ -234,9 +234,14 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 最狠的）。这与 `price_stat` 算中位数只取正值、`_fmt_pos()` 把负值显示成 `—`
 是同一套口径。
 
-`price_dates()` 取的是 `price` 与 `price_stat` 两张表的**并集**，不是"有摘要就只看
-摘要"——`price_stat` 可以缺天（老库、或某天只跑了取数没跑 `--restat`），而那天在
-`price` 里明明有数据；只认摘要的话那些时点会从下拉里凭空消失。
+`price_dates()` 取的是 `price`（`shared.db`）与 `price_stat`（`results.db`）两张表的
+**并集**，不是"有摘要就只看摘要"——`price_stat` 可以缺天（老库、或某天只跑了取数没跑
+`--restat`），而那天在 `price` 里明明有数据；只认摘要的话那些时点会从下拉里凭空消失。
+
+> 两个表在两个库，所以 `price_dates(conn, stat_conn)` 要两个连接。2026-12-04 刚把价格
+> 挪进 `shared.db` 时这里只传了一个连接，摘要列（`n_up` / `pe_median` …）就恒为空——
+> 页面只用到 `n`（由 `price` 行数兜底），所以当时没有症状，属于"结构承诺了、实现没给"。
+> `TestExtremePage.test_dates_union_reads_both_libraries` 守着这条。
 
 ### `/select` 的「排除」（唯一会写库的开关）
 
@@ -431,19 +436,19 @@ db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML
    （"现在怎么样"不该被历史筛选带走），但页面上没有额外提示，容易以为筛选也没生效。
 3. **`/extreme` 的 `?start` / `?end` 只在唯一命中时生效**，`market` 形态下传了
    也没用；参数不会报错，只是被忽略。
-4. **`web/db.py` 里有一份 `rules.py` 常量的副本**（`TURNOVER_DRY_LINE` /
-   `TURNOVER_LOW_MULT` / `HIGH` / `HOT` / `HEAVY_WIN` / `_EPS`）。两份必须同值，
-   靠 `tests/test_web.py` 的一条断言钉住；改了 `rules.py` 忘了改这边，测试会挂，
-   但**页面本身不会报错**（只是图上的线算了另一套）。
-5. **`web/db.py` 的模块级 `RESULTS_DB` / `SHARED_DB` 在 import 时求值**。
+4. **`web/db.py` 的模块级 `RESULTS_DB` / `SHARED_DB` 在 import 时求值**。
    用 `create_app(path)` 换库时，走 `app.config["DB_PATH"]` 的那些页面正常，
-   但任何**不传 db 参数**的调用仍读 import 时的路径。目前只有 `turnover_series()` /
-   `day_series()` 属于这类（都读 `shared.db`，与结果库无关，所以实际没影响，
+   但任何**不传 db 参数**的调用仍读 import 时的路径。目前只有 `/extreme` 的价格
+   读取与 `market_caps()` 属于这类（都读 `shared.db`，与结果库无关，所以实际没影响，
    但测试里换库要记得同时改 `webdb.SHARED_DB`）——新增函数时记得显式传 `db`。
+5. **量能曲线不在 `web/db.py` 里算了**（2026-12-04 搬回 `stock_market_trend/series.py`）。
+   曾经这里有一份 `rules.py` 常量与四个派生函数的副本，靠一条"两边同值"的断言钉住；
+   搬回模块之后那条断言连同副本一起删了——**改阈值只改 `rules.py` 一处**。
 6. **`/book` 依赖一个 5.5MB 的生成文件**。仓库里没有这个文件时该页 404，
    导航里那一项照样在。
-7. **没有登录、没有写操作、没有分页**。`/batches` 最多 52 批、`/extreme` 一次
-   拉一天的全市场（约 5500 行），图表靠前端过滤（`chart-filter.js`）。
+7. **除了「排除」那一个开关，没有别的写操作**；也没有登录和分页。
+   `/batches` 最多 52 批、`/extreme` 一次拉一天的全市场（约 5500 行），
+   图表靠前端过滤（`chart-filter.js`）。
 
 ## 测试
 

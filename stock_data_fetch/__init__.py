@@ -15,11 +15,14 @@
   第 5 步 ✅ sources/westock、eastmoney 的 valuation/snapshot、quarter、七个域的写库
   第 5b 步 ✅ 真上游冒烟（10 只 × 6 域）+ build_calendar（12 年交易日历）
   第 6 步 ✅ doctor（只读体检）/ probe（跨源对账）/ repair（分红漏记修复）
+  第 7 步 ✅ market（指数 / 宏观 / 全市场横截面）——两个旁路包的取数收进来，
+            本层自此是**唯一**的联网入口（见 `ARCHITECTURE.md` 第一条）
   下一步   四个工具接入，按 kline → quality → cycle → judge 逐个重建
 """
 
 from __future__ import annotations
 
+from . import finance, market
 from .config import Config
 from .errors import (EmptyResult, FactorError, HoleUnreachable, HubNotReady,
                      InsufficientDepth, MarketOpenError, PartialData,
@@ -33,6 +36,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "preflight", "Hub", "Config",
+    "finance", "market",
     "want", "Need", "FP", "fingerprint", "latest_report_period",
     "MIN_VALUATION_WEEKS",
     "StockfetchError", "MarketOpenError", "HubNotReady", "SchemaMismatch",

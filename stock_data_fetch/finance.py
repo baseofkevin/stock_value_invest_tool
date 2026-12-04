@@ -1,0 +1,208 @@
+"""财报（`finance` 域）的**唯一业务入口**：`pull()` / `warm()`。
+
+## 为什么要有这一层
+
+`api.ensure()` + `finance_full()` 这两步是"取数"，每个工具都还要再包一层
+"取不到怎么办"——于是 cycle / quality / judge 各自抄了一份：
+
+    重试 4 次（只对 EmptyResult） → ensure → finance_full → 给每行补 EndDate
+                                → 只留最近 N 期 → 空表就报错
+
+三份实现里的每一个参数（重试次数、等待、期数、是否补 `EndDate`）都是
+"照着上一份抄的"，而抄错的表现**不报错**：`EndDate` 漏补 → 下游按日期
+解析全部跳过、报告出一张空表；期数少要 → 分位窗口短一截、标签还写「10 年」。
+2026-12-04 收敛到一处，添字段、调期数、改重试只改这个文件。
+
+## 两件事在这里被钉死
+
+**1. 上游深度永远要满（`PERIODS = 43`）。**
+
+`finance` 是**全局共享缓存**（`shared.db` 的 `finance` 表），而 `coverage` 的
+`fp` 不含期数——谁先跑，库里的深度就由谁决定。quality 只要 20 期，它先跑完，
+库里就只有 20 期，之后 cycle 的 `hit()` 看到 `n=20 >= min_points=1` 直接放行，
+判断③（要 40 个周转率样本）就静默降级成"只有 5 年"。
+
+所以 `periods` 在这里的语义是「**调用方要看的期数**」，不是「向上游要几期」：
+向上游一律按 `max(periods, PERIODS)` 要（`PERIODS` 是上游实测上限，多要无害、
+少要就补不回来），返回时再截到调用方要的期数。**深度由数据层保证，
+视野由调用方决定**。
+
+**2. 空表必须有明确结局。**
+
+`api._pull()` 把空表当终态（无法区分"次新股/停牌"和"上游这次抽风"），
+但财报对一只正常交易的股票来说**必然存在**——那是上层才知道的信息，
+所以重试放在这里：只重试 `EmptyResult`，其余异常（`InsufficientDepth` /
+`MarketOpenError` / `PartialData`）立刻上抛，重试没有意义。
+
+重试用尽仍空 → 抛 `EmptyResult`，**不返回空列表**：返回空列表会让下游
+安安静静出一份"0 季度"的报告。
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+import time
+
+from . import api, db
+from . import need as N
+from .errors import EmptyResult
+
+log = logging.getLogger("stock_data_fetch.finance")
+
+PERIODS = 43
+"""共享库的财报深度：**上游实测上限**（weStock `data_finance` 无论要 44 还是 60，
+都只回 43 期，2026-11-14 实测）。也等于 `api.RAW_JSON_KEEP`。
+
+43 这个数不是拍的：cycle 的判断③ 要 40 个周转率样本，而周转率是"最近 4 季之和"，
+前 3 期凑不满 → 40 + 3 = 43，一期都不能少。
+"""
+
+TRIES = 4
+"""对「上游返回空表」的默认重试次数（含第一次）。实测 1~3 次抽风很常见。"""
+
+WAIT = 1.5
+"""两次重试之间的等待秒数。"""
+
+_STATEMENTS = ("income", "balance", "cashflow")
+
+
+def need(target: str, periods: int | None = None, *, min_points: int = 1) -> N.Need:
+    """构造这次取数的 `Need`。向上游要 `max(periods, PERIODS)` 期（见模块头第 1 条）。
+
+    `min_points` 默认 **1**：期数不够由各工具自己标「历史不足」并照常出报告
+    （次新股必然缺 10 年数据，在这里判 `InsufficientDepth` 等于放弃一整个股票池）。
+    """
+    want = int(periods or PERIODS)
+    return N.want.finance(target, periods=max(want, PERIODS), min_points=min_points)
+
+
+def pull(hub, symbol: str, *, periods: int | None = None, min_points: int = 1,
+         tries: int = TRIES, wait: float | None = WAIT, force: bool = False,
+         quiet: bool = False, target: str | None = None) -> dict[str, list[dict]]:
+    """取一只票的财报三表，返回 `{"income": [...], "balance": [...], "cashflow": [...]}`。
+
+    - 每行是**上游原始字段名**（`OperatingRevenue_Q` / `TotalFixedAsset`…），
+      并补了 `period`（`finance_full` 加的）与 `EndDate`（这里加的）；
+    - `periods` 给了就只返回最近这么多期（库里可能更深，见模块头第 1 条）；
+    - `target` 是这次运行的基准日，缺省用 `hub.target`。补跑历史时传调用方自己
+      定下的那一天——judge 的 `--date` 与 `hub.target` 可能不同，用错了会把
+      "应有报告期"算到未来，白打一次上游；
+    - `force=True` 是**真的重取**：先删掉这只票 `finance` 的覆盖记录，让它必然 miss。
+      不能只把 `force` 透传给 `ensure()`——那个 force 的语义是"清掉重试标记后
+      **再判一次命中**"，命中就直接返回库里的旧数据，对"我要重新拉一遍"等于什么
+      都没做（`ensure_scan` 早就踩过同一个坑，见那里的注释）。`judge --refresh`
+      靠它把历史遗留的浅库存（早期 `RAW_JSON_KEEP` 只有 20 期）补齐到 43 期；
+    - `quiet=True` 不打"↻ 重试"那行（`--quiet` / `run.py all` 的进度噪音）；
+    - 利润表为空 → 抛 `EmptyResult`（重试已用尽），不返回空列表。
+
+    **不打上游以外的任何特权**：走 `api.ensure()`，所以锁、覆盖、节流、盘中闸
+    全部照旧；一只票取过之后，其它三个工具都直接命中库。
+    """
+    nd = need(target or hub.target, periods, min_points=min_points)
+    total = max(1, int(tries))
+
+    if force:
+        with db.tx(hub.conn):
+            hub.conn.execute(
+                "DELETE FROM coverage WHERE domain='finance' AND symbol=? AND fp=?",
+                (symbol, nd.fp))
+
+    last: Exception | None = None
+    for i in range(total):
+        try:
+            # 覆盖记录已删 → 必然 miss；这里不再传 force（那个 force 会顺手清洞记录，
+            # 而洞记录已经跟着覆盖行一起删掉了）。
+            hub.ensure("finance", symbol, nd)
+            last = None
+            break
+        except EmptyResult as exc:
+            last = exc
+            if i + 1 < total:
+                log.info("%s 的 finance 上游返回空，重试 (%d/%d)",
+                         symbol, i + 1, total - 1)
+                if not quiet:
+                    sys.stderr.write(f"      ↻ {symbol} 的 finance 上游返回空，重试 "
+                                     f"({i + 1}/{total - 1})\n")
+                if wait:
+                    time.sleep(wait)
+    if last is not None:
+        raise last
+
+    full = hub.finance_full(symbol, nd)
+    out: dict[str, list[dict]] = {}
+    for table in _STATEMENTS:
+        rows: list[dict] = []
+        for row in full.get(table) or []:
+            r = dict(row)
+            # `EndDate` 是 weStock 自己的键，下游三个工具都认它；
+            # `finance_full` 只保证有 `period`（上游把日期放在外层 REPORT_DATE）。
+            # 不补的后果：按日期解析的行全被跳过，报告照出但内容是空的。
+            if r.get("period"):
+                r.setdefault("EndDate", r["period"])
+            rows.append(r)
+        if periods and len(rows) > int(periods):
+            rows = rows[-int(periods):]          # 只要最近 N 期
+        out[table] = rows
+
+    if not out["income"]:
+        raise EmptyResult(
+            f"{symbol} 的利润表为空（库里无 raw_json，且上游 {total} 次"
+            "均返回空；通常为限频/服务端降级，稍后重试）",
+            domain="finance", symbol=symbol)
+    return out
+
+
+READ_COLS = ("OperatingRevenue_Q", "OperatingCost_Q", "ContractLiability")
+"""`load()` 默认读的结构列。都是 `finance` 表里真实存在、且 `raw_json` 之外
+也可能有值的列——拼"门槛要的那几个数"时两处都不能少。"""
+
+
+def load(conn, symbols, *, periods: int = 5,
+         cols: tuple[str, ...] = READ_COLS) -> dict[str, list[dict]]:
+    """**只读库，不联网**：`{symbol: [行, …]}`，每只票最多 `periods` 期，新→旧。
+
+    与 `pull()` 的分工：`pull()` 是"确保库里有 → 取出来"（会联网），
+    `load()` 是"库里有什么就给什么"（绝不联网）。给两个场景用：
+
+    - **页面 / 评估这类"只看不取"的消费者**：web 的请求线程里绝不能触发一次
+      `ensure()`——那会带锁、带节流、还可能在盘中闸上等到超时，一个页面刷新
+      卡住整站。库里缺就是缺，页面显示「未核实」比偷偷去抓一次正确；
+    - **离线重算**（`--recompute` 之类）：上游挂了也能出结论。
+
+    `periods` 按**全库最新 N 个报告期**取（不是每只票各自最近 N 期）：
+    同一批票横着比，必须对齐到同一组报告期，否则「最新一期」在这只是 2026Q3、
+    在别处是 2026Q2，同比就不可比了。
+    """
+    syms = [str(s).lower() for s in (symbols or []) if s]
+    if not syms:
+        return {}
+    marks = ",".join("?" * len(syms))
+    fields = ", ".join(("symbol", "period", "raw_json", *cols))
+    rows = conn.execute(
+        f"SELECT {fields} FROM finance "
+        f"WHERE period IN (SELECT DISTINCT period FROM finance "
+        f"                 ORDER BY period DESC LIMIT ?) "
+        f"  AND symbol IN ({marks}) "
+        f"ORDER BY symbol, period DESC",
+        (int(periods), *syms)).fetchall()
+
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        d = dict(r)
+        out.setdefault(str(d["symbol"]).lower(), []).append(d)
+    return out
+
+
+def warm(hub, symbols, *, periods: int | None = None,
+         min_points: int = 1, target: str | None = None) -> api.Batch:
+    """批量预热：把整份名单一次交给支持多码的源（weStock 40 只/请求）。
+
+    给 `run.py all` 的「② 之前垫财报」用：② 周期弹性是逐只取的，79 只就是
+    79 次请求砸在同一个限频窗口里（2026-11-27 实测 21 只被判失败）。这里先
+    批量把 `coverage` 垫上，之后 ② 逐只取时全部命中，一条网络请求都不发。
+
+    **失败不抛**：返回 `Batch`，`failed` 里的票由调用方决定（② 自己还有一层逐只重试）。
+    """
+    nd = need(target or hub.target, periods, min_points=min_points)
+    return api.ensure_bulk(hub, "finance", list(symbols), nd)

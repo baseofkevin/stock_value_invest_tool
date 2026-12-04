@@ -10,14 +10,16 @@
 数据流向（2026-11-17 定，见 README）：
 
     shared.db   price                     原始横截面，从上游原样落库
-    results.db  price + price_stat        同一天的数据 + 派生摘要，看板只读这个库
+    results.db  price_stat                派生摘要（价格不复制，看板读 shared）
 
 为什么原始和摘要分在两个库
 --------------------------
 `shared.db` 是"上游数据"（可重取的原始层），`results.db` 是"给人看的结果"。
-看板只读 `results.db` 之后，上游怎么变、抓取怎么失败都不影响看图；
-反过来 `shared.db` 被 `maintain` VACUUM/清理时，也不会把页面上的历史时点一起带走。
-`price` 两边都有，是**刻意的冗余**：一份是原件，一份是看板要用的复制品。
+看板读两个库：价格读 `shared.db`，摘要读 `results.db.price_stat`。
+
+**价格不复制进结果库**（2026-12-04 删掉了那份副本）：同一份原始数据存两处，
+谁旧谁新说不清；`--force` 重抓只更新原件、页面却可能还在看旧副本。
+分层原则见 `ARCHITECTURE.md`（原件归 shared、结论归 results）。
 """
 
 __all__ = ["__version__"]

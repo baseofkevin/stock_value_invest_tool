@@ -100,9 +100,15 @@ python3 -m stock_market_trend --quiet                      # 不打印 4 行抓�
 | 10 年国债 | 东财 `RPTA_WEB_TREASURYYIELD` | 一张表里塞了中美各期限，`EMM00166466` 是中国的 10 年；`filter` 卡到 2015，约 7 页取完 | 只取 `BOND_START = 2015-01-01` 之后——ERP 分位窗口就是 10 年，更早的用不上 |
 | 全A破净 | 乐咕 `below-net-asset-statistics-data` | 一次性返回 2005 至今的破净家数/总数，不用自己攒 | 用的是页面上的**固定 token**（与 akshare 里那个一样），它变了就 403；这一路挂了不影响趋势和估值 |
 
-`source.py` 里所有数值都过一道 `_f()`：上游可能给字符串、`"-"`、`None`，一律退化成
-`None` 而不是猜一个 0。`_get()` 的 `RETRY = 2` 只重试**网络层**异常，4xx 直接抛
-（"问错了"重试不会变对）；UA 是必须的，默认的 `Python-urllib/3.13` 在乐咕上直接 403。
+上表这四路现在都在 `stock_data_fetch/market.py` 里（2026-12-04 起），
+本包的 `source.py` 只是薄壳（`hs300_week` / `hs300_day` / `hs300_perf` / `bond10y` /
+`below_na` 五个名字原样保留，调用点一个字没改）。所以 HTTP 层、重试、UA 的细节
+去那个模块看——**全仓只有那一份实现**（`ARCHITECTURE.md` 原则三）。
+
+那边所有数值都过一道 `_num()`：上游可能给字符串、`"-"`、`None`，一律退化成
+`None` 而不是猜一个 0。`_get_json()` 的 `RETRY = 2` 只重试**网络层**异常，
+4xx 直接抛（"问错了"重试不会变对）；UA 是必须的，默认的 `Python-urllib/3.13`
+在乐咕上直接 403。
 
 ## 三路判定
 
@@ -466,7 +472,7 @@ market_macro(series, date, value, extra, src, updated_at)
    `store_raw.read_macro()` 只 `select date, value, extra`，`extra` 里的
    `{"below":n,"total":m}` 没有被解析回 `below` / `total` 两个键，而
    `sentiment()` 读的是 `last.get("below")` / `last.get("total")`。联网抓取那一路
-   （`source.below_na()` 直接产出 `below` / `total`）是对的。
+   （`market.below_na()` 直接产出 `below` / `total`，本包 `source` 是薄壳）是对的。
 4. **`--date` 不做日历校验。** `main()` 里没有读交易日历，传 `--date 2026-06-21`
    （周日）也会照常按字符串截断算出一个基准日为周日的行。走 `./run.py trend`
    会先过 `pick_date()`（非交易日直接退 4），绕过 `run.py` 就是裸奔。

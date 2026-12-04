@@ -541,12 +541,12 @@ def step_warm_finance(tee: Tee, day: str) -> int:
     """② 之前把当天名单的财报整批垫进缓存（2026-11-27 加）。
 
     为什么要这一步：`② 周期弹性` 是**逐只**取财报的（`stock_cycle_elastic/cycle/
-    fetch.py` 的 `_ensure_retrying`，每只失败还要再试 1+3 次、每次间隔 1.5s）。
-    westock 的 `data_finance` 一旦限频，79 只就变成 79~316 次请求砸在同一个窗口里。
-    2026-11-27 实测 21 只被判失败，而其中 17 只几分钟后由下游步骤顺手补上了——
-    说明不是"没数据"，只是 ② 跑得太早、还逐只去撞配额。
+    fetch.py` → `stock_data_fetch.finance.pull()`，每只失败还要再试 1+3 次、每次
+    间隔 1.5s）。westock 的 `data_finance` 一旦限频，79 只就变成 79~316 次请求
+    砸在同一个窗口里。2026-11-27 实测 21 只被判失败，而其中 17 只几分钟后由下游
+    步骤顺手补上了——说明不是"没数据"，只是 ② 跑得太早、还逐只去撞配额。
 
-    这里只做一件事：把名单整批交给 `api.ensure_bulk`（westock 40 只/请求，
+    这里只做一件事：把名单整批交给 `finance.warm()`（westock 40 只/请求，
     79 只两次就够），在 ② 之前把 `coverage` 垫上；之后 ② 逐只取时全部命中，
     一条网络请求都不发。
 
@@ -554,8 +554,7 @@ def step_warm_finance(tee: Tee, day: str) -> int:
     升级成"整跑失败"是净损失。
     """
     try:
-        from stock_data_fetch import api, preflight
-        from stock_data_fetch import need as N
+        from stock_data_fetch import finance as fin, preflight
         from stock_data_fetch import results as results_db
         # `symbols_for` 给的是 `[{symbol, name}]`（下游渲染要名称），
         # 取数只要代码本身——整行传进 `ensure_bulk` 会绑参失败。
@@ -572,11 +571,11 @@ def step_warm_finance(tee: Tee, day: str) -> int:
     tee.line(f"  ▸ 财报预热：{len(syms)} 只走批量通道（② 逐只将命中缓存）")
     try:
         with preflight() as hub:
-            # 期数必须与 `stock_cycle_elastic/config.py` 的 HISTORY_QUARTERS（44）
-            # 一致：期数变了 `coverage` 判据跟着变，预热就垫不到 ② 要的那一格上。
-            # `min_points=1` 同 cycle：期数不够由 decide 标「历史不足」，不在这里判死。
-            need = N.want.finance(hub.target, periods=44, min_points=1)
-            batch = api.ensure_bulk(hub, "finance", syms, need)
+            # 期数跟 `stock_cycle_elastic/config.py` 的 HISTORY_QUARTERS（44）走：
+            # `finance.warm()` 内部会按 max(periods, 43) 向上游要，与 ② 逐只取时
+            # 用的是同一条 `Need`，`coverage` 才垫得到 ② 要的那一格上。
+            # `min_points=1` 同 ②：期数不够由 decide 标「历史不足」，不在这里判死。
+            batch = fin.warm(hub, syms, periods=44, min_points=1)
     except Exception as exc:                       # noqa: BLE001
         tee.line(f"  ⚠️ 财报预热失败（{exc}）；② 会照常逐只再试")
         return 0
@@ -728,7 +727,7 @@ def step_extreme(tee: Tee, day: str | None, extra: list[str],
     跑的是 `stock_extreme_point` 子进程——它是独立工具，自己抓东财、自己写两个库，
     入口这边只负责"把日期定下来、把输出收进日志、画进度条"。
 
-    `day=None` 只出现在 `--restat` / `--sync`（纯本地动作，按库里已有的数据算或复制）：
+    `day=None` 只出现在 `--restat` / `--sync`（纯本地动作，按库里已有的价格重算摘要）：
     那时不该塞 `--date`，也不该去数"这天入库了几只"。
 
     `stock_code` 非空时是单只补数：子进程只 upsert 这一只、不整天替换；
@@ -749,18 +748,18 @@ def step_extreme(tee: Tee, day: str | None, extra: list[str],
         if n > 0:
             # 子进程那行 "✅ 5579 只…" 只进了日志（屏幕上 `[n/m]` 之外的行都被收掉）。
             # 这一步的结果恰恰就是"入了多少只"，所以在这里补一行上屏幕。
-            say(f"  {day} · {n} 只已入库（价 / PE / PB / PS + 沪深300，results.db）")
+            say(f"  {day} · {n} 只已入库（价 / PE / PB / PS + 沪深300，shared.db）")
     return rc
 
 
 def _price_count(day: str) -> int:
-    """results.db 里 `price` 表这天有多少行；读不到就 0（只是页面提示，不该报错）。
+    """**原件库**里 `price` 表这天有多少行；读不到就 0（只是页面提示，不该报错）。
 
-    `STOCK_RESULTS_DB` 优先：与 `stock_extreme_point` / `stock_data_fetch.results`
-    读同一个环境变量，拿副本调试时这行提示不会指向另一个库。
+    2026-12-04 起价格只存 `shared.db`（结果库只放 price_stat），所以这里读的是
+    `STOCK_SHARED_DB` / 默认 `shared.db`——与 `stock_extreme_point` 写的那份一致。
     """
     try:
-        path = Path(os.environ.get("STOCK_RESULTS_DB") or DB_PATH).expanduser()
+        path = Path(os.environ.get("STOCK_SHARED_DB") or ROOT / "shared.db").expanduser()
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
             row = conn.execute("SELECT COUNT(*) FROM price WHERE date=?", (day,)).fetchone()
@@ -1507,22 +1506,23 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
 
     sp = sub.add_parser("extreme",
                         help="冷热极点（stock_extreme_point）：全市场价格/估值快照"
-                             "（写 shared.db + results.db）",
+                             "（原件写 shared.db，摘要写 results.db）",
                         formatter_class=argparse.RawDescriptionHelpFormatter,
                         epilog="""示例：
   ./run.py extreme                      # 今天（过了 15:05）或上一交易日
   ./run.py extreme --date 2026-11-17    # 指定交易日
   ./run.py extreme --date 2026-11-17 --force       # 忽略库里已有，重取整天
   ./run.py extreme --prune-keep 30      # 顺手删掉 30 天之前的 price 行
-  ./run.py extreme --restat             # 只按结果库已有 price 重算每日摘要，不联网
-  ./run.py extreme --sync               # 原始库 → 结果库，不联网
+  ./run.py extreme --restat             # 按原件重算每日摘要（price_stat），不联网
+  ./run.py extreme --sync               # 原始库 → 重算摘要，不联网
   ./run.py extreme --code 002096 --date 2026-11-03  # 只补这一只（保留当天其它行）
 
 一天一份、一股一行，全市场约 5500 只（含北交所），约 6 个上游请求。
 字段：收盘价 / 涨跌幅 / PE(TTM) / PB(MRQ) / PS(TTM) / 总市值 / 流通市值。
-落两个库：shared.db 的 price 是原件；results.db 的 price 是看板 /extreme 读的复制品，
-同一天还会写 price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计），
-与 price 同事务写入。抓取与落库都在独立工具 `stock_extreme_point` 里。
+落两个库、各归其位：shared.db 的 price / index_price 是原件；results.db 只放
+price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）——那是算出来的东西。
+看板 /extreme 同时读两个库：价格读 shared，摘要读 results，不复制、不冗余。
+抓取与落库都在独立工具 `stock_extreme_point` 里。
 
 ⚠️ 这是**收盘快照**：上游当天收盘后才发布，盘中跑「今天」会报
 「上游没有这一天的数据」。要么收盘后再跑，要么显式给上一个交易日。""")
@@ -1537,9 +1537,9 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
     sp.add_argument("--prune-keep", type=int, default=0, metavar="天",
                     help="取完之后删掉这么多天之前的 price 行；0 = 不清理（默认）")
     sp.add_argument("--restat", action="store_true",
-                    help="只按结果库已有 price 数据重算每日摘要（price_stat），不联网")
+                    help="按 shared.db 已有价格重算每日摘要（price_stat），不联网")
     sp.add_argument("--sync", action="store_true",
-                    help="把 shared.db 已有的 price 复制/覆盖到 results.db（不联网）")
+                    help="按 shared.db 已有价格重算 results.db 的 price_stat（不联网）")
     sp.add_argument("extra", nargs="*", default=[], help="透传给 stock_extreme_point 的参数")
 
     sp = sub.add_parser("backup", help="备份 shared.db / results.db 到 backup/（VACUUM INTO）")

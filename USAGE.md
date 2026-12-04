@@ -30,11 +30,11 @@
 | 看全市场最热 / 最冷的时点 | `./run.py web` → 导航「冷热极点」 | — |
 | 备份库 | `./run.py backup` | — |
 
-`extreme` 写两个库：`shared.db.price` + `index_price` 是原件，`results.db` 里的同名表
-是看板读的复制品；`results.db.price_stat`（每日涨跌家数 / 涨跌停 / 估值中位数）与价格
-同事务写入，沪深300 单独存 `index_price`。
-复制不联网，失败后可以 `./run.py extreme --sync` 补（或直接重跑 `extreme`，
-库里已有那天时只补复制、不重打上游）。
+`extreme` 写两个库、各归其位：`shared.db.price` + `index_price` 是**原件**；
+`results.db.price_stat`（每日涨跌家数 / 涨跌停 / 估值中位数）是从这份原件算出来的
+**派生结论**——价格不复制进结果库，看板读的时候两个库各取一半。
+摘要算不联网，失败后可以 `./run.py extreme --sync` 补算（或直接重跑 `extreme`，
+库里已有那天时只补算摘要、不重打上游）。
 
 裸跑 `./run.py` **只打印帮助，什么都不跑**（全流程三十多分钟，防误触）。
 
@@ -55,7 +55,7 @@
 
 - **选股**唯一的生产者。它自己从全市场 ≈5000 只有价股票里筛（**不做涨幅预筛** →
   真上穿 MA20 + 不缩量 + 均线结构 + 750 日底部位置 → 非 ST / 非次新；
-  财务「毛利率改善」和行业只做标注，不参与取舍）。当前闸门清单见
+  行业只做标注，不参与取舍）。当前闸门清单见
   `stock_kline_screen/README.md` §3.0。
 - 下游三个**不自己找票**。`run.py quality --date 2026-11-06` 内部执行的是
   `stock_report.py --from-select 2026-11-06`，即「去库里取 11-06 那天的选股结果」。
@@ -508,10 +508,10 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 | 参数 | 说明 |
 |---|---|
 | `--date X` | 基准日；不给就按「今天过了 15:05」或上一交易日 |
-| `--code C` | 只抓一只股票（`002096` / `sz002096` / `002096.SZ`），upsert 到两个库；不删当天其它行 |
+| `--code C` | 只抓一只股票（`002096` / `sz002096` / `002096.SZ`），upsert 到原件库并重算摘要；不删当天其它行 |
 | `--force` | 忽略库里已有那一天，重取整天（整天整份替换） |
-| `--restat` | **不联网**：只按结果库已有 `price` 重算每日摘要（`price_stat`） |
-| `--sync` | **不联网**：`shared.db.price` → `results.db.price` 补复制 |
+| `--restat` | **不联网**：按 `shared.db` 已有价格重算每日摘要（`price_stat`） |
+| `--sync` | **不联网**：同 `--restat`，把原件重算成结果库的摘要 |
 | `--prune-keep N` | 取完顺手删 N 天之前的 `price` 行（默认 0 = 不清） |
 | `-v` | 全量输出 |
 
@@ -541,12 +541,14 @@ python3 scripts/gen_dataflow.py            # 重新生成仓库根的 dataflow.h
 python3 scripts/gen_dataflow.py --check    # 只比对：磁盘那份是不是最新的（不一致退出码 1）
 ```
 
-页面里写的几乎全是当前代码里的常量（**18 张表**、K=5、量能五档的水位线、ERP 95/80/20……），
+页面里写的几乎全是当前代码里的常量（**19 张表**、K=5、量能五档的水位线、ERP 95/80/20……），
 改完判定口径记得重跑一次——`--check` 就是给「改了代码忘了重画」用的。
 
-> 「18 张」指 `shared.db` 的**规范表**：13 张由数据层建、5 张由两个旁路包写
-> （`price` / `index_price` / `market_index_week` / `market_index_perf` / `market_macro`）。
-> 库里如果多出 `annotation_bak_*` 这类手工备份表，不计在内。
+> 「19 张」指 `shared.db` 的**规范表**：13 张由数据层建、6 张由两个旁路包写
+> （`price` / `index_price` / `market_index_day` / `market_index_week` /
+> `market_index_perf` / `market_macro`）。
+> 2026-12-04 起库里就是 19 张：手工回滚点 `annotation_bak_*` 已删除（要备份用
+> `annotation --export`，不要再往库里塞整表副本）。
 
 2026-11-23 起不再产出 `dataflow.svg`：整页已是**自包含 HTML**（字号与画布宽度脱钩，
 放大、Ctrl+F、窄屏折行、打印分页都交给浏览器），纯 SVG 副本和对应的 `/dataflow.svg`
@@ -593,7 +595,7 @@ python3 scripts/gen_dataflow.py --check    # 只比对：磁盘那份是不是�
 | 产出了上一周的旧报告 | 日历没更新，`hub.target` 回落到上周边 | `python3 -m stock_data_fetch.build_calendar` |
 | 盘中跑，结论不对 | 15:05 前用的是半日数据 | 等收盘后再跑；补历史可用 `--date 上一交易日`，当日数据仍要等收盘 |
 | `extreme` 盘中报"上游没有这一天的数据" | 它取的是**收盘快照**，上游收盘后才发布 | 收盘后再跑；或显式 `--date 上一个交易日` |
-| `extreme` 跑完了但看板「冷热极点」没更新 | 只写了原件，复制品没同步 | `./run.py extreme --sync`（不联网），或 `--restat` 重算摘要 |
+| `extreme` 跑完了但看板「冷热极点」没更新 | 只写了原件，摘要没算 | `./run.py extreme --sync`（不联网），或 `--restat` 重算摘要 |
 | 下游报"没有 X 的选股名单" | 那天选股没跑，或 --date 与选股日不一致 | `./run.py select --date X` 先跑选股 |
 | 单只带 `--date` 直接退 2 | `run.py` 先做一致性检查，对不上就拒绝启动 | 去掉 `--date`，或走批量（`--csv` / `--from-select`） |
 | `ModuleNotFoundError: config` | 直接 `python -m stock_cycle_elastic.cycle_report` 了 | 永远走 `./run.py`，它切好了 cwd |

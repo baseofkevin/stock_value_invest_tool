@@ -1,5 +1,11 @@
 # stock_value_invest_tool
 
+> **改代码前先读 [`ARCHITECTURE.md`](ARCHITECTURE.md)。** 四条分层原则——
+> `shared.db` 只放互联网原件、`results.db` 只放模块结论、联网只走
+> `stock_data_fetch`、看板只读两库且只往 `results.db` 写——是硬边界，不是建议。
+> 那份文档里有判断树、五个自查问题、三条验收命令，以及三笔破例欠下的旧账。
+> （AI 改这个仓库的代码时，同样按那份文档执行。）
+
 个人价值投资量化工具箱：**每周五收盘后跑一遍选股 → 周期 → 质量 → 顶部 → 大势**，
 买入后按需查顶部。四个工具的结论都写进 `results.db`，用 `./run.py web` 打开看板读。
 
@@ -19,11 +25,13 @@
 | `stock_quality_screen` | 质量初筛：质量分 Q + 估值分 V + 14 项风险检查 + 机构预期 → 一句结论 | `run.py quality [--stock 代码]` | `quality_result` |
 | `stock_judge_top` | 顶部判断：动量 / 换手 / 业绩 / 量价 四因子，各自出结果、不打总分 | `run.py top <代码>` / `top --from-select` | `top_result` |
 | `stock_review_assess` | 综合评估：赔率分（0~15）排序 + 「超级成长股标识」（只做标识，不改档位） | `run.py web` → `/review` | 不落库，页面现算 |
-| `stock_extreme_point` | 冷热极点：某交易日全市场 5500+ 只的收盘价 / PE / PB / PS / 市值 + 当日摘要（独立工具，不走共享数据层） | `run.py extreme` | `shared.db.price`（原件）+ `results.db.price` / `price_stat`（副本） |
+| `stock_extreme_point` | 冷热极点：某交易日全市场 5500+ 只的收盘价 / PE / PB / PS / 市值 + 当日摘要（独立工具，不走共享数据层的库，但取数走它） | `run.py extreme` | `shared.db.price`（原件）+ `results.db.price_stat`（摘要） |
 | `stock_market_trend` | A股大势：沪深300 周线趋势 / ERP 赔率 / 破净+量能情绪（背景板，不参与选股结论） | `run.py trend` | `market_regime` |
 
-两个旁路包**不 import 数据层**，只用文件路径约定（同一个仓库根、同样的
-`STOCK_SHARED_DB` / `STOCK_RESULTS_DB` / `STOCKHUB_CALENDAR`）：
+两个旁路包**不 import hub / router / coverage / throttle**，只用文件路径约定
+（同一个仓库根、同样的 `STOCK_SHARED_DB` / `STOCK_RESULTS_DB` / `STOCKHUB_CALENDAR`）；
+但它们的**取数走 `stock_data_fetch/market.py`**——那是数据层里唯一不按"个股"取数的
+模块，全仓的 HTTP 实现只有这一份（见 `ARCHITECTURE.md` 原则三）：
 
 - `stock_extreme_point`：全市场一天只有 6 个上游请求，不值得为它拖进 hub / router / coverage / throttle。
 - `stock_market_trend`：三路信号十来个请求，且它的结论只作背景板。
@@ -185,10 +193,10 @@ hub / router / schema 版本闸：
 python3 -m stock_extreme_point --date 2026-11-16   # 与 ./run.py extreme 等价
 ```
 
-它一次写两个库：`shared.db.price` + `index_price` 是原件，`results.db` 里的同名表是
-看板读的复制品。写价格的同时往 `results.db.price_stat` 写**同一天一行的摘要**
-（涨跌家数、涨跌停家数、PE/PB/PS 中位数、总市值合计），同一个事务；沪深300 单独存
-`index_price`，看板「冷热极点」页顶部的第五张卡读它。
+它写两个库、各归其位：`shared.db.price` + `index_price` 是**原件**；`results.db.price_stat`
+是从这份原件算出来的**派生摘要**（涨跌家数、涨跌停家数、PE/PB/PS 中位数、总市值合计），
+一天一行。价格**不复制**到结果库——看板「冷热极点」页读两个库：价格读 shared，
+摘要读 results。沪深300 单独存 `index_price`，页面顶部第五张卡读它。
 摘要事后可从库里现成的 `price` 重算，**不联网**：
 
 ```bash
@@ -255,33 +263,37 @@ python3 -m stock_data_fetch.build_calendar
 
 | 文件 | 装什么 | 丢掉了会怎样 |
 |---|---|---|
-| `shared.db` | **上游原件**：K 线、财报、分红、估值、快照、横截面 `scan`、人工标注 `annotation`、覆盖表 `coverage`，外加两个旁路包写的全市场价格 `price`、指数 `index_price` 和大势的三个原件（`market_index_week` / `market_index_perf` / `market_macro`） | 只能重新联网抓，几十分钟到几小时 |
-| `results.db` | **派生结论**：四个工具每次跑出来的名单与档位、A股大势的周记（`market_regime`），以及看板要的全市场价格副本（`price` + `price_stat`）和沪深300（`index_price`） | 重跑一遍就有（几分钟） |
+| `shared.db` | **上游原件**：K 线、财报、分红、估值、快照、横截面 `scan`、人工标注 `annotation`、覆盖表 `coverage`，外加两个旁路包写的全市场价格 `price`、指数 `index_price` 和大势的四个原件（`market_index_day` / `market_index_week` / `market_index_perf` / `market_macro`） | 只能重新联网抓，几十分钟到几小时 |
+| `results.db` | **派生结论**：四个工具每次跑出来的名单与档位、A股大势的周记（`market_regime`），以及全市场摘要 `price_stat` | 重跑一遍就有（几分钟） |
 
 分开的理由：`shared.db` 有严格的不变量（只追加 raw、覆盖与数据同事务），
 `maintain.py --apply` 会 VACUUM 并清 coverage。结论如果也躺在里面，
 一次清理就可能把上周的名单一起带走，备份也会白白多拷一份。
 
-`price` 在两个库各存一份是刻意的：`shared.db` 那份是"从上游原样抓回的原件"，
-`results.db` 那份是"看板要的复制品"。看板只读结果库，所以上游清理、抓取失败
-都不会让页面上已经存下来的历史时点跟着消失；原件丢了也能用 `--force` 重抓。
-复制这一步不联网（`./run.py extreme --sync` 走的就是同一段代码），结果库写失败时
-原始层照样保留，事后补一次即可。
+`price` **只存一份**（`shared.db`）——2026-12-04 之前结果库里还有一份"看板要的复制品"，
+那是"同一份原始数据存两处"，谁旧谁新说不清，属于分层原则的反例，已删除。
+现在看板读两个库：价格读 `shared.db`、摘要读 `results.db.price_stat`；算摘要不联网
+（`./run.py extreme --sync` 走的就是同一段代码），结果库写失败时原件照样在，事后补算即可。
 
-`results.db` 一共 **9 张表**：四个工具各一张（`select_result` / `cycle_result` /
-`quality_result` / `top_result`）+ 一张 `run` 台账 + A股大势的周记 `market_regime`，
-再加看板要的三份行情副本 `price` / `price_stat` / `index_price`。每条结果都带
+`results.db` 一共 **8 张表**：四个工具各一张（`select_result` / `cycle_result` /
+`quality_result` / `top_result`）+ 一张 `run` 台账 + A股大势的周记 `market_regime`
++ 全市场每日摘要 `price_stat` + 看板的排除名单 `excluded`。每条结果都带
 `payload`（完整 JSON，质量与顶部还压着整份报告的 HTML）。四个工具**自动写**，
 写失败只 warn 一行、绝不影响出报告。看板只读它，所以"页面上的"和"库里的"
 永远是同一份东西，不存在导出对不上的问题。
 
-`shared.db` 是 **18 张表**：13 张由数据层建（`stock` / `kline` / `finance` /
-`finance_revision` / `dividend` / `valuation` / `quote` / `snapshot` / `scan` /
-`coverage` / `watermark` / `meta` / `annotation`），5 张由两个旁路包写
-（`price` / `index_price` / `market_index_week` / `market_index_perf` / `market_macro`）。
+`excluded` 是**唯一一张由看板写的表**（人在页面上点的「排除」勾，不落盘就白点了）：
+一次 UPSERT、写完就关，不碰工具写的任何表——工具在跑的时候点一下也不会卡住它。
 
-> 现在这份 `shared.db` 里实际有 19 张：多出来的是手工留的回滚点
-> `annotation_bak_20261116`（一次标注批量改写前的快照），不算进"建表"的账。
+`shared.db` 是 **19 张表**：13 张由数据层建（`stock` / `kline` / `finance` /
+`finance_revision` / `dividend` / `valuation` / `quote` / `snapshot` / `scan` /
+`coverage` / `watermark` / `meta` / `annotation`），6 张由两个旁路包写
+（`price` / `index_price` / `market_index_day` / `market_index_week` /
+`market_index_perf` / `market_macro`）。
+
+> 现在这份 `shared.db` 里实际就是 19 张。2026-12-04 删掉了手工回滚点
+> `annotation_bak_20261116`（一次标注批量改写前的快照，5031 行）——
+> 标注有 `annotation --export` 可以随时导出，库里的整表副本只会让人分不清哪份是准的。
 
 ```bash
 python3 -m stock_data_fetch.results                    # 各工具最近一次运行
@@ -328,8 +340,8 @@ Flask + Chart.js，单进程、只读、无登录。默认只监听 `127.0.0.1:5
 | `/book` 原书学习 | 《股市真规则》全文（`five-rules-book-full-learning.html`），导航最后一项 |
 | `/stock/<代码>`（不在导航） | 单只票：一份**原版报告**（顶部 / 质量 / 周期三个标签切换） |
 
-`/extreme` 读 `results.db` 的 `price` + `price_stat` + `index_price`（由
-`stock_extreme_point` 从 `shared.db` 镜像并同事务算好摘要；见 `stock_extreme_point/README.md`）。所以它的下拉是
+`/extreme` 读**两个库**：`shared.db` 的 `price` + `index_price`（原件）与
+`results.db` 的 `price_stat`（算出来的摘要，见 `stock_extreme_point/README.md`）。所以它的下拉是
 "哪天有全市场行情"，与前面几页那个"哪天跑过工具"的批次下拉不是同一条时间轴——
 行情每个交易日都能有，四个工具一周才跑一批。排序按钮点当前列会反向；
 PE/PB/PS 排序时**负值（亏损）一律排最后**，与中位数只取正值同一个口径。
@@ -605,6 +617,7 @@ python3 -m stock_data_fetch.results                # 各工具最近一次运行
 | 文件 | 讲什么 |
 |---|---|
 | `README.md` | **这套工具是什么**（本文件）：七个模块、一条链、两个库、看板每一页看什么、综合评估怎么排 |
+| `ARCHITECTURE.md` | **分层原则（改代码前必读）**：四条原则、判断树、五个自查问题、三条验收命令、三笔旧账 |
 | `USAGE.md` | **按情景查命令**：我现在该敲哪条、`--date` 到底管什么、补跑怎么补、踩坑对照表 |
 | `stock_data_fetch/README.md` | 共享数据层的完整设计：四层模型、13 张表、命中判定、节流与源路由、六道闸、运维四件套 |
 | `stock_kline_screen/README.md` | 选股：当前五道闸总览（§3.0）、十个子步骤、口径差异、失败语义；§3.9 长窗口重标定 ⑧（价格口径体检 + 750 日 0.55/1.50 **已落地**） |

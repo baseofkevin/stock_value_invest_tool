@@ -85,7 +85,7 @@ create table if not exists select_result(
     launch_gain_pct real,
     ma20_gap_pct real,
     ma60_gap_pct real,
-    gross_margin_up text,
+    gross_margin_up text,          -- 2026-12-04 起选股不再写这一列（历史值保留）
     turnover20 real,
     pool_turnover_rank real,
     pool_size integer,
@@ -276,7 +276,7 @@ def _select_row(r: dict) -> tuple:
              else r.get("距MA20%")),
         _num(r.get("ma60_gap_pct") if r.get("ma60_gap_pct") is not None
              else r.get("距MA60%")),
-        str(r.get("gross_margin_up") or r.get("毛利率改善") or ""),
+        str(r.get("gross_margin_up") or r.get("毛利率改善") or ""),   # 旧列，选股已不填
         _num(r.get("turnover20") if r.get("turnover20") is not None
              else r.get("20日换手%")),
         _num(r.get("pool_turnover_rank") if r.get("pool_turnover_rank") is not None

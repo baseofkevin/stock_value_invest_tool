@@ -1,13 +1,27 @@
-"""两份建表脚本：`shared.db` 有 `price` + `index_price`；
-`results.db` 有 `price` + `index_price` + `price_stat`。
+"""两份建表脚本：`shared.db` 有 `price` + `index_price`；`results.db` 只有 `price_stat`。
+
+## 为什么结果库不再存一份 price（2026-12-04 改）
+
+`results.db` 的定位是「各模块**算出来的**结论」，而 `price` 是从东财原样落下来的
+原件——把它复制一份到结果库，等于同一份原始数据存了两个地方：谁改了一边忘了另一边
+就出现两套口径，而且每个人都要问"我看的这份是不是旧的"。
+
+现在只有一条链：
+
+    上游 → shared.db.price / index_price（原件）
+         → results.db.price_stat（**派生**：涨跌家数、三档中位数，一天一行）
+
+看板的「冷热极点」页因此要读两个库（价格读 shared、摘要读 results）——这完全符合
+「web 只读取两个库」的分工，省掉的是那份没有信息量的复制品。
 
 **DDL 是 `IF NOT EXISTS`，重复执行等于什么都不做**，所以两个库都是"打开就能用"：
 第一次跑这个工具时自动把表补上，不需要单独一步 `init`，也不需要版本号。
 这也是它敢不参与 `shared.db` 的 `user_version` 体系的原因——版本号是用来管
 "改既有列/拆表"那种不能幂等的迁移的，而这里从头到尾只有"建表"。
 
-两个库的 `price` **列必须完全一致**（看板可能以后要从结果库直接导出一份给别人看）。
-所以 DDL 写成一份常量 + 一个索引名参数，避免哪天改了一边忘了另一边。
+老库里残留的 `results.db.price` / `index_price` 不会自己消失（`IF NOT EXISTS`
+只管建不管删）。它们不再被任何代码读写，确认没用之后手工 `DROP TABLE` 即可；
+`--prune-keep` 也只清 shared 那份。
 """
 
 from __future__ import annotations
@@ -81,10 +95,8 @@ CREATE TABLE IF NOT EXISTS index_price (
 #: `shared.db`：原件。**只有 price + index_price**——摘要是"给人看的结论"，不属于原始层。
 SHARED_DDL = (PRICE_DDL, INDEX_TABLE_DDL, INDEX_DDL.format(name="ix_price_symbol"))
 
-#: `results.db`：给看板读的。价格的复制品 + 每日摘要 + 指数。
-#: 索引名带 `_r` 后缀：两个库将来若 ATTACH 到一起查询，重名索引会冲突。
-RESULTS_DDL = (PRICE_DDL, INDEX_TABLE_DDL,
-               INDEX_DDL.format(name="ix_r_price_symbol"), STAT_DDL)
+#: `results.db`：只放**派生**的每日摘要。价格与指数留在 `shared.db`，不复制。
+RESULTS_DDL = (STAT_DDL,)
 
 
 def apply(conn, ddl: tuple[str, ...]) -> None:
