@@ -132,6 +132,41 @@ class TestPeaks(unittest.TestCase):
         base = rise.base_of(series, peak)
         self.assertLess(series[base]["mv"], series[peak]["mv"] / 1.5)
 
+    def test_top_n_caps_at_eight(self):
+        """候选多于 8 段时只留 8 段（2026-12-05 由 4 改 8）。
+
+        改的理由：31 只实测里 14 只的候选超过 4 段，按 4 截断会把早年真高点
+        从图上抹掉。9 个等距、都够格的顶 → 只留 8 段。
+        """
+        cycle = ([1e9] * 6 + [1.4e9, 2.0e9, 2.6e9, 2.6e9, 2.0e9, 1.4e9]
+                 + [1e9] * 18)
+        series = self.series_of(cycle * 9)
+        self.assertEqual(rise.PEAK_TOP_N, 8)
+        self.assertEqual(len(rise.find_peaks(series)), 8)
+
+    def test_unmarked_marks_peak_at_series_start(self):
+        """序列开头 13 周内的高点选不出来（左窗无可比），但要给灰点。
+
+        它就是"历史最高价"，只是没有左侧数据判断局部最高——图上留个灰点，
+        免得人以为程序把最高点看漏了。
+        """
+        values = [1e9] * 5 + [3e9] + [1.6e9] * 54
+        series = self.series_of(values)
+        self.assertEqual(rise.find_peaks(series), [])          # 选顶确实选不到
+        greys = rise.unmarked_highs(series, [])
+        self.assertEqual([g["d"] for g in greys], [series[5]["d"]])
+        self.assertIn("开头", greys[0]["why"])
+
+    def test_unmarked_never_duplicates_a_chosen_peak(self):
+        """已入表的顶不再点灰点；同一段的次高点也不点（那一带有竖虚线了）。"""
+        values = [1e9] * 20 + [2.6e9] + [3e9] * 3 + [1.2e9] * 40
+        series = self.series_of(values)
+        peaks = rise.find_peaks(series)
+        self.assertTrue(peaks)
+        chosen = [series[i]["d"] for i in peaks]
+        greys = rise.unmarked_highs(series, chosen)
+        self.assertEqual([g["d"] for g in greys if g["d"] in chosen], [])
+
 
 class TestBuild(unittest.TestCase):
     """端到端：估值 + 财报 + 指数 → payload。"""

@@ -420,11 +420,15 @@ def _warn(msg: str) -> None:
 # ------------------------------------------------------------------ 报告原文
 # 2026-11-15：三个工具不再往磁盘写 HTML 报告，人看报告走看板。但旧版那份单股报告
 # 信息密度最高（五个章节、SVG 图、判断含义说明），看板自己重画要几百行且必然走形。
-# 所以工具**在算完时就把它渲染好**，压一压存进 payload.report_html，看板原样吐出：
-#   * 只存一次，不重算：复用（不带 --force）读回来的行里也带着这段 HTML；
-#   * gzip + base64 大约压到 1/4，38 只票一批多几百 KB，不是几个 MB；
-#   * web 那边只解压、不渲染——工具各自的 config.py 同名，同一个进程里同时
-#     import 四个工具是做不到的。
+# 所以工具**在算完时就把它渲染好**，压一压存进 payload.report_html，看板原样吐出。
+#
+# 2026-12-05 起报告改成**实时渲染**：上面这段 HTML 只是**旧行/渲染失败时的兜底**，
+# 正常路径是工具在入库时把"渲染入参"（`report_src`，同样是 gzip+base64）一起存下，
+# 看板每次请求拿它调工具的渲染函数重画。这样改模板、改文案立刻生效，不必重跑批次。
+#   * 渲染入参与渲染出的 HTML 体积相当（都压到 1/4 上下），不是几个 MB；
+#   * 渲染放在**子进程**里做：工具各自的 config.py 同名，同一个 Flask 进程里
+#     同时 import 三个工具做不到（见 `web/report.py`）。
+#   * 旧行没有 `report_src`：看板退回这段 HTML，页面照常能看，只是不随代码更新。
 def pack_html(text: str | None) -> str:
     """渲染好的报告 HTML → 可入 JSON 的紧凑串（gzip+base64）。"""
     if not text:
@@ -444,6 +448,37 @@ def unpack_html(blob: str | None) -> str:
         return gzip.decompress(base64.b64decode(blob.encode("ascii"))).decode("utf-8")
     except Exception:                            # noqa: BLE001
         return ""
+
+
+def pack_json(obj) -> str:
+    """渲染入参（dict）→ 可入 payload 的紧凑串（gzip+base64）。
+
+    为什么不像别的字段那样直接塞进 payload：payload 列是**明文 JSON**，
+    一份质量报告的入参有 70KB 上下，直接摆进去会把库吹大一倍；
+    压完再 base64 大约 1/5，和 `report_html` 一个量级。
+    """
+    if not obj:
+        return ""
+    import base64
+    import gzip
+    try:
+        raw = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
+        return base64.b64encode(gzip.compress(raw, 6)).decode("ascii")
+    except (TypeError, ValueError):
+        return ""
+
+
+def unpack_json(blob: str | None) -> dict:
+    """`pack_json()` 的逆操作；坏数据给空 dict（页面降级，不 500）。"""
+    if not isinstance(blob, str) or not blob:
+        return {}
+    import base64
+    import gzip
+    try:
+        val = json.loads(gzip.decompress(base64.b64decode(blob.encode("ascii"))))
+    except Exception:                            # noqa: BLE001
+        return {}
+    return val if isinstance(val, dict) else {}
 
 
 # ------------------------------------------------------------------ 查询

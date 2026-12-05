@@ -68,8 +68,14 @@ PEAK_MIN_RISE = 1.5
 PEAK_MIN_DRAWDOWN = 0.25
 #: 两个顶至少隔 26 周
 PEAK_GAP = 26
-#: 最多保留 4 个顶（按市值从大到小取，再按时间排）
-PEAK_TOP_N = 4
+#: 最多保留 8 个顶（按市值从大到小取，再按时间排）。
+#: 2026-12-05 由 4 改 8：31 只实测里 14 只的候选超过 4 段（最多的一只有 11 段），
+#: 按 4 截断等于把早年那些真高点从图上抹掉，人一看"历史高点没标"。
+PEAK_TOP_N = 8
+#: 灰点门槛：只标"接近历史高位"的局部最高（市值 ≥ 全序列最高市值的这个比例）。
+#: 不设这个门槛不行——457 周里 ±13 周的局部最高有几十个，全点出来就是噪音，
+#: 图和表都读不了。0.6 的含义：历史上到过最高市值六成以上的那几个高点。
+UNMARKED_SHARE = 0.6
 
 #: 兑现检验：峰值后 104 周
 VERIFY_WEEKS = 104
@@ -320,6 +326,67 @@ def find_peaks(series):
     return sorted(merged)
 
 
+def _why_unmarked(series, index):
+    """这一周"是个高点却没进归因表"的原因，一句话，给页面脚注用。
+
+    顺序即优先级：先看是不是落在序列两端（那是**看不见**，不是不够格），
+    再看涨幅/回撤/底部这些硬门槛，最后才是"够格但超出段数上限"。
+    """
+    n = len(series)
+    if index < PEAK_WIN:
+        return f"开头 {PEAK_WIN} 周内，左侧没有可比数据"
+    if index >= n - PEAK_WIN:
+        return f"末尾 {PEAK_WIN} 周内，右侧没有可比数据"
+    mv = series[index]["mv"]
+    back = [q["mv"] for q in series[max(0, index - PEAK_LOOKBACK):index] if q["mv"]]
+    if not back or mv / min(back) < PEAK_MIN_RISE:
+        rise_x = (mv / min(back)) if back and min(back) else 0
+        return f"较前两年低点只涨 {rise_x:.2f} 倍（门槛 {PEAK_MIN_RISE:g} 倍）"
+    forward = [q["mv"] for q in series[index + 1:index + 1 + PEAK_GAP] if q["mv"]]
+    if forward and min(forward) / mv > 1 - PEAK_MIN_DRAWDOWN:
+        return (f"此后 {PEAK_GAP} 周只回撤 {1 - min(forward) / mv:.0%}"
+                f"（门槛 {PEAK_MIN_DRAWDOWN:.0%}），还没见顶")
+    if base_of(series, index) is None:
+        return "前 104 周没有可用底部（或底部离顶不足 5 周）"
+    return f"符合判据，但只保留市值最大的 {PEAK_TOP_N} 段"
+
+
+def unmarked_highs(series, chosen):
+    """图上的灰点：局部最高、接近历史高位，但**没进归因表**的那几周。
+
+    为什么要它：选顶的判据（涨 1.5 倍 + 回撤 25% + 序列两端各留 13 周 +
+    最多 8 段）是给"能拆解的一段行情"用的，不是给"历史高点"用的。两者
+    不完全重合，于是页面上会出现"最高点没标"的观感——灰点就是补上这个
+    信息差：位置标出来，但不做拆解、不进表，口径不动。
+
+    `chosen` 是已入表的顶日期列表；灰点一律排除它们。
+    """
+    picked = set(chosen)
+    n = len(series)
+    # `chosen` 是日期，判"相隔不足 26 周"要下标：先翻一遍，别在循环里反复查
+    chosen_at = [i for i, row in enumerate(series) if row["d"] in picked]
+    top = max((q["mv"] for q in series if q["mv"]), default=None)
+    if not top:
+        return []
+    out = []
+    for i in range(n):
+        mv = series[i]["mv"]
+        # 已入表的顶不重复标灰点（`picked` 是日期，别拿下标去比）
+        if not mv or series[i]["d"] in picked or mv < top * UNMARKED_SHARE:
+            continue
+        window = [q["mv"] for q in series[max(0, i - PEAK_WIN):i + PEAK_WIN + 1]
+                  if q["mv"]]
+        if mv < max(window):                   # 左右 13 周内有更高的 → 不是局部最高
+            continue
+        # 已经标了顶的那一段（相隔不足 26 周）不再点灰点：那一片在图上有竖虚线了，
+        # 再补一个灰点只是把"附近还有个次高点"重复说一遍，反而更乱。
+        if any(abs(at - i) < PEAK_GAP for at in chosen_at):
+            continue
+        out.append({"d": series[i]["d"], "px": series[i].get("px"), "mv": mv,
+                    "why": _why_unmarked(series, i)})
+    return out
+
+
 def base_of(series, index):
     """顶之前 104 周内的最低市值那一周；离顶太近（<5 周）不算一段行情。"""
     start = max(0, index - PEAK_LOOKBACK)
@@ -545,7 +612,10 @@ def build(valuation, finance, index_rows):
         peaks.append(item)
 
     keep = [p["peak"] for p in peaks]
-    charted = _thin(series, keep)
+    # 灰点（局部最高但没拆解的）：要在**抽稀前**算，且它的日期也得进 keep_dates，
+    # 否则抽稀把它抽掉，图上就找不到那个点，index 也对不上。
+    unmarked = unmarked_highs(series, keep)
+    charted = _thin(series, keep + [h["d"] for h in unmarked])
     dates = {r["d"] for r in charted}
     for item in peaks:
         item["charted"] = item["peak"] in dates
@@ -555,6 +625,7 @@ def build(valuation, finance, index_rows):
         "reason": "",
         "series": charted,
         "peaks": peaks,
+        "unmarked": unmarked,
         "meta": meta,
     }
 

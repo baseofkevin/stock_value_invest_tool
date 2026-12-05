@@ -291,6 +291,24 @@ class TestBatchList(unittest.TestCase):
         self.assertEqual(self.names, [])
         self.assertIn("复用 1 只", out)
 
+    def test_row_without_render_input_is_recomputed(self):
+        """库里那行没有 `report_src` → 按"没算过"重算，不能复用。
+
+        复用只把库里的 payload 搬进新批次，搬不出渲染入参；照样复用的话，
+        看板的报告永远停在入库那版——改了模板、加了章节都不显示。
+        入参可能是外层平铺的，也可能嵌在 `payload` 键下，`_reusable()` 都认。
+        """
+        results_db.save("select", [{"symbol": "600519", "name": "贵州茅台"}],
+                        "2026-11-14", argv="test")
+        results_db.save("quality", [{"symbol": "600519", "name": "贵州茅台",
+                                     "payload": {"q": 70.0, "v": 80.0}}],
+                        "2026-11-14", argv="test")
+        self.names.clear()
+        code, out, _ = self.run_batch(["--from-select", "2026-11-14"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.names, ["sh600519"])
+        self.assertNotIn("复用 1 只", out)
+
     def test_force_refetches(self):
         results_db.save("select", [{"symbol": "600519", "name": "贵州茅台"}],
                         "2026-11-12", argv="test")

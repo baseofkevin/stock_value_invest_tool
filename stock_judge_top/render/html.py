@@ -21,6 +21,40 @@ def _num(v, nd=2):
         return str(v)
 
 
+def report_input(r):
+    """`evaluate()` 的结果 → 入库的「渲染入参」（`payload.report_src`）。
+
+    看板要拿它**实时重画报告**，所以这里给的是 `html_report()` 真正读到的字段，
+    不是整份 `r`：`r` 里的 `kline` 是 250 根日 K、`finance` 是整张报表，
+    而报告只印 `kline.date`、`local.pos60/high60_date`、`finance.latest_end`
+    三个点。整份存进去，payload 会白胖十几倍。
+
+    加字段时两边要一起改：这里漏了，`html_report()` 就渲染成 `—` 或直接 KeyError
+    （`report_src` 的渲染失败会退回入库时那份 HTML，不会 500，但页面就不"实时"了）。
+    """
+    kline = r.get("kline") or {}
+    loc = r.get("local") or {}
+    fm = r.get("finance") or {}
+    return {
+        "code": r.get("code") or r.get("symbol"),
+        "name": r.get("name") or "",
+        "date": r.get("date"),
+        "close": r.get("close"),
+        "phase": r.get("phase"),
+        "high250": r.get("high250"),
+        "high250_date": r.get("high250_date"),
+        "days_since_high": r.get("days_since_high"),
+        "pos250": r.get("pos250"),
+        "views": list(r.get("views") or []),
+        "extras": r.get("extras") or {},
+        "gaps": list(r.get("gaps") or []),
+        "warnings": list(r.get("warnings") or []),
+        "kline": {"date": kline.get("date")},
+        "local": {"pos60": loc.get("pos60"), "high60_date": loc.get("high60_date")},
+        "finance": {"latest_end": fm.get("latest_end")},
+    }
+
+
 def html_report(r):
     name = r.get("name") or ""
     code = r["code"]

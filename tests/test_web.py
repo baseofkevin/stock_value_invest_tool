@@ -1232,7 +1232,11 @@ class TestStockDetail(WebCase):
 
 
 class TestStockReports(WebCase):
-    """工具渲染好的原版报告：存进 payload.report_html，看板原样吐出来。"""
+    """个股报告：**实时渲染**优先，入库快照兜底（2026-12-05）。
+
+    工写入库时把渲染入参压进 payload.report_src，看板在 iframe 请求时用工具的
+    渲染器重画（子进程，见 web/report.py）；只有 report_html 的旧行仍看快照。
+    """
 
     #: 各工具那一行至少要有这些字段，页面上的卡片/明细才不会拿到一堆空值
     BASE = {
@@ -1250,6 +1254,32 @@ class TestStockReports(WebCase):
             row["code"] = symbol
         results_db.save(tool, [row], "2026-11-15", argv="test", db=self.db_path)
 
+    def _save_with_src(self, tool: str, symbol: str, src: dict,
+                       title: str = "入库快照", body: str = "<p>旧稿</p>"):
+        """一行**带渲染入参**的结果：路由会现画，而不是吐 title/body 那段快照。"""
+        row = {"symbol": symbol, "name": "演示", **self.BASE[tool],
+               "payload": {"report_src": results_db.pack_json(src),
+                           "report_html": _demo_report(title, body)}}
+        if tool == "top":
+            row["code"] = symbol
+        return results_db.save(tool, [row], "2026-11-15", argv="test",
+                               db=self.db_path)
+
+    #: 顶部报告的渲染入参（`report_input()` 的形状）。质量/周期的入参太大，
+    #: 机制一样，这里只钉一条最省的：入参 → 子进程 → HTML 这条链通不通。
+    TOP_SRC = {
+        "code": "sh600019", "name": "宝钢股份", "date": "2026-11-15",
+        "close": 6.18, "phase": "反弹", "high250": 8.10,
+        "high250_date": "2026-03-02", "days_since_high": 180, "pos250": -0.21,
+        "views": [{"title": "动量", "subtitle": "涨幅 × 位置", "state": "低位·偏弱",
+                   "tone": "muted", "headline": "20日 -5.3%，距250日高点 -21.0%",
+                   "metrics": [["20日涨幅", "-5.3%"], ["距250日高点", "-21.0%"]]}],
+        "extras": {}, "gaps": [], "warnings": [],
+        "kline": {"date": "2026-11-15"},
+        "local": {"pos60": -0.10, "high60_date": "2026-09-01"},
+        "finance": {"latest_end": "2026-09-30"},
+    }
+
     def test_report_route_serves_the_stored_html(self):
         client = self.client()                    # 先把演示库落下来，再加这一行
         self._save_with_report("quality", "sh600019", "原版质量报告", "<p>五节正文</p>")
@@ -1259,6 +1289,44 @@ class TestStockReports(WebCase):
         html = resp.get_data(as_text=True)
         self.assertIn("原版质量报告", html)
         self.assertIn("五节正文", html)
+        # 没有渲染入参 → 只能看快照，响应头如实写明
+        self.assertEqual(resp.headers.get("X-Report-Rendered"), "snapshot")
+
+    def test_report_route_renders_live_from_report_src(self):
+        """有渲染入参：每次请求用工具的渲染器现画，不是吐入库那段 HTML。"""
+        client = self.client()
+        self._save_with_src("top", "sh600019", self.TOP_SRC,
+                            title="入库快照标题", body="<p>旧稿正文</p>")
+        resp = client.get("/stock/sh600019/report/top")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get("X-Report-Rendered"), "live")
+        html = resp.get_data(as_text=True)
+        self.assertIn("四因子独立观察", html)          # 工具渲染器的版式
+        self.assertIn("宝钢股份", html)
+        self.assertNotIn("入库快照标题", html)          # 快照没有混进来
+
+    def test_report_route_falls_back_when_render_fails(self):
+        """入参坏了（这里故意缺 code/date）→ 退回快照，不能 500、不能白页。"""
+        client = self.client()
+        self._save_with_src("top", "sh600019", {"动量的状态": "低位"},
+                            title="兜底快照", body="<p>还能看</p>")
+        resp = client.get("/stock/sh600019/report/top")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get("X-Report-Rendered"), "snapshot")
+        self.assertIn("兜底快照", resp.get_data(as_text=True))
+
+    def test_stock_page_marks_live_vs_snapshot(self):
+        """标签栏要能看出这份报告是现画的还是入库旧稿。"""
+        client = self.client()
+        self._save_with_src("top", "sh600019", self.TOP_SRC)
+        html = client.get("/stock/sh600019?focus=top").get_data(as_text=True)
+        self.assertIn("实时渲染", html)
+        self.assertIn("live-tag", html)
+
+        self._save_with_report("top", "sh600019", "旧稿", "<p>旧稿</p>")
+        html = client.get("/stock/sh600019?focus=top").get_data(as_text=True)
+        self.assertIn("入库快照", html)
+        self.assertIn("snap-tag", html)
 
     def test_stock_page_embeds_the_report_instead_of_detail_view(self):
         client = self.client()

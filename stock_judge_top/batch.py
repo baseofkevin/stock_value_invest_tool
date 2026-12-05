@@ -29,7 +29,7 @@ from stock_data_fetch.hub import preflight
 
 from .cli import normalize_code
 from .evaluate import evaluate
-from .render.html import html_report
+from .render.html import html_report, report_input
 from .log import log
 
 CODE_COLUMNS = ("代码", "股票代码", "证券代码", "code", "symbol", "股票编码", "证券编码")
@@ -126,6 +126,9 @@ def _one(target: dict, end: str, refresh: bool, db: str | None) -> dict:
         # 渲染在这里做、不在 web 里做：四个工具各有同名 config.py，同一进程
         # 里没法同时 import。
         "report_html": _pack_report(r),
+        # 实时渲染用的入参：看板每次请求拿它调 html_report() 重画（2026-12-05）。
+        # report_html 留着做旧行兜底与渲染失败降级。
+        "report_src": _pack_src(r),
     }
 
 
@@ -163,6 +166,15 @@ def _pack_report(r: dict) -> str:
     try:
         from stock_data_fetch import results as results_db
         return results_db.pack_html(html_report(r))
+    except Exception:                          # noqa: BLE001
+        return ""
+
+
+def _pack_src(r: dict) -> str:
+    """入库的「渲染入参」；失败返回空串（看板退回 report_html，不崩）。"""
+    try:
+        from stock_data_fetch import results as results_db
+        return results_db.pack_json(report_input(r))
     except Exception:                          # noqa: BLE001
         return ""
 
@@ -212,12 +224,16 @@ def run_targets(targets: list[dict], end: str, *, refresh: bool = False,
     这一截能占掉半屏。要看就加 `-v`。
     """
     total = len(targets)
+    # 复用的门槛不只是"这只票算过"：看板要在每次请求时用 `report_src`
+    # （`_pack_src()` 压进去的渲染入参）重画原版报告。行里没有入参就复用，
+    # 等于把"报告永远停在当时那版"固化下来——改了模板、加了章节都不会变。
+    # 所以缺入参的行按"没算过"重算一次（2026-12-05 之前的旧行都是这种）。
     existing = {} if refresh else _existing(end)
     results: list[dict] = []
     pending: list[dict] = []
     for t in targets:
         hit = existing.get(t["code"])
-        if hit:
+        if hit and hit.get("report_src"):
             hit["name"] = t.get("name") or hit.get("name") or ""
             results.append(hit)
         else:

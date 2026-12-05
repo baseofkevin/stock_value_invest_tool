@@ -509,6 +509,15 @@ table.grid tr.grouprow td{background:#f8fafc;font-weight:700;color:#334155;
 .tabs .tab-meta{margin-left:auto;font-size:11.5px;color:var(--muted);
   display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .tabs .tab-meta a{color:var(--info)}
+/* 报告的"来源"标记：实时渲染 = 每次打开用当前代码重画；入库快照 = 那条结果
+   没有渲染入参，只能看当时那稿。两者颜色差得明显些，免得把旧稿当新稿读。 */
+.tabs .tab-meta .live-tag,
+.tabs .tab-meta .snap-tag{
+  display:inline-block;padding:2px 8px;border-radius:999px;font-size:10.5px;
+  font-weight:700;letter-spacing:.2px;border:1px solid transparent;white-space:nowrap}
+.tabs .tab-meta .live-tag{color:var(--good);background:var(--good-bg);border-color:#a7f3d0}
+.tabs .tab-meta .snap-tag{color:#64748b;background:var(--muted-bg);border-color:#dbe3ed;
+  border-style:dashed}
 @media (max-width:600px){
   .tabs .tab-meta{margin-left:0;width:100%}
 }

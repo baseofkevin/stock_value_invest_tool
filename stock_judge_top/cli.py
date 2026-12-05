@@ -158,9 +158,12 @@ def main(argv=None):
     # 单只模式也落结果库：批量是常态，但单只盯盘同样是"跑出来的一次结论"
     try:
         from stock_data_fetch import results as results_db
+        from .render.html import report_input
         results_db.save("top", [{**r, "code": code, "name": r.get("name"),
-                                 "ok": True}], end, argv="stock_judge_top",
-                        kind="single")
+                                 "ok": True,
+                                 # 看板实时重画用的入参（report_html 只作兜底）
+                                 "report_src": results_db.pack_json(report_input(r))}],
+                        end, argv="stock_judge_top", kind="single")
     except Exception:                            # noqa: BLE001 - 落库失败绝不影响出报告
         pass
 

@@ -166,10 +166,16 @@ def process_one(code, name_hint="", force=False):
     try:
         charts = metrics.series_for_chart(stock["quarters"], config)
         from stock_data_fetch import results as results_db
+        rise = build_rise(code)
         decision["report_html"] = results_db.pack_html(
-            render.render(stock, decision, m, charts, rise=build_rise(code)))
+            render.render(stock, decision, m, charts, rise=rise))
+        # 实时渲染入参（2026-12-05）：看板每次请求拿它重画，改模板/新增章节立刻生效。
+        # report_html 留作旧行与渲染失败兜底。
+        decision["report_src"] = results_db.pack_json(
+            render.report_input(stock, m, charts, rise))
     except Exception:                          # noqa: BLE001 - 渲染失败不拖垮落库
         decision["report_html"] = ""
+        decision["report_src"] = ""
     return True, decision, stock, ""
 
 
@@ -200,7 +206,7 @@ def run_batch(items, workers=4, force=False, progress=None, target_date=None):
     existing = {} if force else _existing(target_date)
     for item in results:
         hit = existing.get(item.code)
-        if hit:
+        if hit and _reusable(hit):
             item.ok = True
             item.reused = True
             item.decision = hit.get("payload") or {}
@@ -292,6 +298,32 @@ def _existing(target_date):
         out[sym] = r
         out[sym[-6:]] = r
     return out
+
+
+def _reusable(hit: dict) -> bool:
+    """这一行能不能直接复用（跳过重算）。
+
+    **只有结论是不够的。** 看板要把报告**实时重画**，靠的是入库时那份
+    `report_src`（`render.report_input()` 压出来的渲染入参）；复用只是把
+    库里的 payload 原样搬到新批次，搬过来的行仍然没有入参，看板只能退回
+    `report_html` 快照——于是"改了模板/新加了「涨因拆解」，页面却不变"。
+
+    所以缺入参的行按"没算过"处理，重算一次（顺带把入参补上）。代价是
+    2026-12-05 之前的旧行在第一次续跑时全量重算一遍；那本来就是一次性的。
+    """
+    payload = hit.get("payload")
+    if isinstance(payload, str):                # 防御：两种形状都收
+        try:
+            payload = json.loads(payload or "{}")
+        except (TypeError, ValueError):
+            return False
+    if not isinstance(payload, dict):
+        return False
+    # 入库的行是 `_decision_fields()` 拼的：扁平字段在外层，decide() 的那份
+    # 结构（含 report_src）嵌在 `payload` 键下。两层都要看，否则永远判"缺"。
+    inner = payload.get("payload")
+    return bool(payload.get("report_src")
+                or (isinstance(inner, dict) and inner.get("report_src")))
 
 
 def _decision_fields(d: dict) -> dict:

@@ -21,8 +21,11 @@
                  只在末尾补一个「返回看板」浮标，正文一个字不动）
     /dataflow    本项目代码执行流程：仓库根目录的 dataflow.html（数据流转与筛选条件
                  全景图，自包含 HTML）原样吐出，同样只补一个返回浮标
-    /stock/<code> 个股：四边结论并排 + 旁证/周期（**只摆最近一份**，取 `run.id` 最大的那条）
-                 `?focus=cycle|quality|top` 决定哪一块排最上面（从哪个工具页点进来的）
+    /stock/<code> 个股：四边结论并排 + 报告标签（**只摆最近一份**，取 `run.id` 最大的那条）
+                 `?focus=cycle|quality|top` 决定打开时停在哪一份报告（从哪个工具页点进来的）
+    /stock/<code>/report/<tool>
+                 单股报告：**每次请求用当前代码重画**（`payload.report_src` → 工具自己的
+                 渲染器，子进程隔离同名 config）；旧行退回 `payload.report_html` 快照
 
 两种"时间"要分开看
 ------------------
@@ -49,7 +52,7 @@ from pathlib import Path
 from flask import (Flask, Response, abort, g, jsonify, redirect,
                    render_template, request, url_for)
 
-from . import db, review
+from . import db, report as report_lib, review
 from stock_review_assess import config as review_config
 # 评估页的外部输入（财务派生 / 垄断性标注）由评估包自己的取数层负责，
 # `web` 只把 symbols 递过去——取数逻辑不能住在展示层（见 ARCHITECTURE.md §2）。
@@ -294,8 +297,24 @@ def _detail(row):
 
 
 def _has_report(row):
-    """这一行里是否存着工具渲染好的原版报告。"""
-    return bool(db.report_html(row))
+    """这一行能不能出一份报告：有渲染入参（可实时画）或有入库快照。"""
+    return bool(db.report_src(row) or db.report_html(row))
+
+
+def _report(tool, row, symbol):
+    """→ `(html, live)`：`live=True` 表示这份是**现在**用当前代码画的。
+
+    优先走实时渲染（`payload.report_src` + 工具自己的渲染器，见 `web/report.py`）；
+    旧行没有入参、或子进程渲染失败时，退回入库时那份 HTML 快照。
+    两边都没有才返回空串——路由据此出 404，不是一张白页。
+    """
+    src = db.report_src(row)
+    if src:
+        html = report_lib.render(tool, src, db.inner(row),
+                                 cache_key=f"{tool}:{row.get('run_id')}:{symbol}")
+        if html:
+            return html, True
+    return db.report_html(row), False
 
 
 def _date(value):
@@ -1031,6 +1050,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             name = next((r.get("name") for r in rows.values() if r and r.get("name")), symbol)
             top_row = rows.get("top") or {}
             top_data = top_row.get("data") or {}
+            active_row = rows.get(active)
             return render_template(
                 "stock.html", symbol=symbol, name=name, rows=rows,
                 # views_full 比 views 多出 headline / metrics：单只页那张卡要能
@@ -1040,16 +1060,22 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 extra_reads=plain_reads(top_data.get("extras") or {}),
                 gaps=top_data.get("gaps") or [],
                 active=active, tabs=TAB_TOOLS, tab_label=TAB_LABEL,
-                active_row=rows.get(active),
+                active_row=active_row,
+                # 有渲染入参 = 报告由 iframe 请求时现画（页面上标「实时渲染」）；
+                # 只有 report_html 的旧行是入库快照，标签栏里如实写明。
+                active_live=bool(active_row and db.report_src(active_row)),
                 active_label=TAB_LABEL.get(active, ""))
 
 
     @app.route("/stock/<symbol>/report/<tool>")
     def stock_report(symbol, tool):
-        """原版单股报告（工具渲染、存在 payload.report_html 里）。
+        """单股报告：**每次请求用当前代码重画**（2026-12-05 起实时渲染）。
 
-        看板只做一件事：解压 + 原样返回。`?run=` 指定哪一次运行：不给就取这只票
-        最近一份，给了就回那一次当时那份报告。
+        入参是工具入库时存下的 `payload.report_src`，渲染器是工具自己的
+        （子进程隔离同名 config，见 `web/report.py`）。改模板、加章节立刻生效，
+        不用重跑批次。旧行没有入参、或渲染失败 → 退回入库那份 HTML 快照。
+
+        `?run=` 指定哪一次运行：不给就取这只票最近一份，给了就回那一次当时的数据。
         """
         if tool not in db.TOOLS:
             abort(404)
@@ -1060,13 +1086,16 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         with conn() as c:
             row = (db.row_of_run(c, tool, run_id, symbol) if run_id
                    else db.symbol_row(c, tool, symbol))
-            html = db.report_html(row)
+            html, live = _report(tool, row, symbol)
         if not html:
             return render_template(
                 "error.html", code=404,
-                msg="这只票的这条结果里没有原版报告（2026-11-15 之前跑的行，"
+                msg="这只票的这条结果里没有渲染入参、也没有原版报告（2026-11-15 之前跑的行，"
                     "或那次渲染失败）。个股页上还能看四边结论和工具明细。"), 404
-        return Response(html, mimetype="text/html")
+        resp = Response(html, mimetype="text/html")
+        # 给「单独打开」和排障用：是现画的还是入库快照，响应头里能看出来
+        resp.headers["X-Report-Rendered"] = "live" if live else "snapshot"
+        return resp
 
 
     return app

@@ -1234,6 +1234,20 @@ def render_rise(payload, name, code):
         "Ⅳ 纯情绪（基本面 < 20%，再看峰值后 104 周扣非兑现率是否 ≥ 0.8）。</p>"
         "<p><b>三面旗</b> 现金未跟上（利润率涨了，经营现金流没跟上三成）· "
         "利润率驱动（营收没动，全靠利润率）· ROE 恶化（PE 涨得比 PB 快，分母在变差）。</p>"
+    )
+    unmarked = payload.get("unmarked") or []
+    if unmarked:
+        shown = "；".join("%s：%s" % (h.get("d") or "", h.get("why") or "")
+                         for h in unmarked[:6])
+        tail = "，等 %d 个" % len(unmarked) if len(unmarked) > 6 else ""
+        notes += (
+            "<p><b>灰点</b> 图上 %d 个局部最高<b>没进归因表</b> —— %s%s。"
+            "位置标出来了，但没做拆解：那套判据是给「能拆解的一段行情」定的"
+            "（涨 1.5 倍、回撤 25%%、序列两端各留 13 周、最多 8 段），跟「历史高点」"
+            "不完全重合；悬停灰点能看到具体是哪一条没过。</p>"
+            % (len(unmarked), esc(shown), esc(tail))
+        )
+    notes += (
         "<p><b>边界</b> 估值序列起于 "
         + esc((meta.get("start") or "")[:7] or "—")
         + "，扣非与营收 TTM 可算的最早一期是 " + esc(meta.get("fund_start") or "—")
@@ -1253,6 +1267,26 @@ def _rise_summary(payload):
     from cycle import rise
 
     return rise.summary(payload)
+
+
+def report_input(stock, metrics, charts, rise=None):
+    """`render()` 的入参 → 入库的「渲染入参」（`payload.report_src`）。
+
+    看板每次请求拿它调 `render()` **实时重画**（2026-12-05），所以这里给的是
+    `render()` 真正用到的那几块：`stock` 的五个键（报告标题、季度轴、数据缺口）、
+    `metrics`（判断②说明里的样本数）、`charts`（三张图）、`rise`（涨因拆解）。
+    `decision` 不在这里——它本身就是入库的 payload，看板直接拿来用。
+
+    不整份存 `stock`：`build()` 之后它只多出 `meta`，没有原始财报；
+    这里显式列键是防"以后 build 塞了新的大字段进来，payload 悄悄变胖"。
+    """
+    return {
+        "stock": {k: stock.get(k) for k in
+                  ("code", "name", "industry", "quarters", "meta")},
+        "metrics": metrics or {},
+        "charts": charts or {},
+        "rise": rise,
+    }
 
 
 def render(stock, decision, metrics, charts, generated_at=None, rise=None):

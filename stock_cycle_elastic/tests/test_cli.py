@@ -585,6 +585,26 @@ class TestBatchMode(unittest.TestCase):
         self.assertEqual(code, cycle_report.EXIT_OK)
         self.assertIn("库里已有跳过 1 只", out)
 
+    def test_row_without_render_input_is_recomputed(self):
+        """库里那行没有 `report_src` → 按"没算过"重算，不能复用。
+
+        复用只是把库里的 payload 搬进新批次，搬不出渲染入参；照样复用的话，
+        看板报告永远停在入库那版——改了模板、新加「涨因拆解」都不显示。
+        入参嵌在 `payload.payload` 里，这里正好锁住"两层都要看"这件事。
+        """
+        results_db.save("cycle", [{"symbol": "601899", "name": "紫金矿业",
+                                   "payload": {"cycle": {}, "detail": {}}}],
+                        "2026-11-13", argv="test")
+
+        calls = []
+        with mock.patch.object(fetch, "fetch_one",
+                               side_effect=lambda c, **k: calls.append(c) or
+                               self.fake_fetch_one(c, **k)):
+            code, _, _, _ = run_main(["--from-select", "2026-11-13"],
+                                     out_dir=self.out)
+        self.assertEqual(calls, ["601899"])
+        self.assertEqual(code, cycle_report.EXIT_OK)
+
     def test_csv_reuses_existing_without_force(self):
         """CSV 模式同样按当天续跑：第二次跑不再取数。"""
         csv_path = make_csv(self.tmp, [("601899", "紫金矿业")])

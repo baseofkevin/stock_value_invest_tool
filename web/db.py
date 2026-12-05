@@ -1051,10 +1051,11 @@ def inner(row: dict) -> dict:
 
 
 def report_html(row: dict | None) -> str:
-    """工具在算完时渲染好的原版报告（gzip+base64，存在 payload.report_html）。
+    """工具**算完时**渲染好的原版报告（gzip+base64，存在 payload.report_html）。
 
-    看板只解压、不渲染：四个工具各有同名 `config.py`，同一个 Flask 进程里
-    没法同时 import 它们。解不开就给空串，页面退回明细视图。
+    2026-12-05 起这只是兜底：正常路径是 `report_src()` + `web/report.py` 实时重画。
+    旧行（那时还没有渲染入参）只能看这份快照，页面照常打开，只是不随代码更新。
+    解不开就给空串，页面退回明细视图。
     """
     blob = (inner(row) or {}).get("report_html")
     if not isinstance(blob, str) or not blob:
@@ -1063,6 +1064,22 @@ def report_html(row: dict | None) -> str:
         return gzip.decompress(base64.b64decode(blob.encode("ascii"))).decode("utf-8")
     except Exception:                            # noqa: BLE001
         return ""
+
+
+def report_src(row: dict | None) -> dict:
+    """工具入库的「渲染入参」（2026-12-05 起，gzip+base64 存在 payload.report_src）。
+
+    看板拿它调工具的渲染函数**现画**报告（`web/report.py`）。旧行没有这个键，
+    返回空 dict，调用方据此退回 `report_html()` 那段快照。
+    """
+    blob = (inner(row) or {}).get("report_src")
+    if not isinstance(blob, str) or not blob:
+        return {}
+    try:
+        val = json.loads(gzip.decompress(base64.b64decode(blob.encode("ascii"))))
+    except Exception:                            # noqa: BLE001 - 坏数据当没有
+        return {}
+    return val if isinstance(val, dict) else {}
 
 
 def row_of_run(conn, tool: str, run_id: int, symbol: str) -> dict | None:

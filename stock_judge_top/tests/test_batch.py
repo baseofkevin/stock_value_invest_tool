@@ -122,14 +122,20 @@ class ReuseTest(unittest.TestCase):
         self.assertEqual([r["symbol"] for r in rows], ["sh600519"])
 
     def test_existing_rows_are_reused(self) -> None:
-        """同一基准日已算过的票不再重跑；--refresh 才强制重算。"""
+        """同一基准日已算过、且带渲染入参的票不再重跑；--refresh 才强制重算。
+
+        2026-12-05 起复用的门槛多了一条：行里得有 `report_src`（看板要拿它
+        实时重画报告）。所以夹具必须带上，否则这条用例验的就不是"复用"了。
+        """
         from stock_data_fetch import results as results_db
         results_db.save("top", [{"code": "sh600519", "name": "贵州茅台",
-                                 "close": 1500.0, "views": []}],
+                                 "close": 1500.0, "views": [],
+                                 "report_src": "stub"}],
                         "2026-11-13", argv="test")
         calls = []
         orig = batch._one
-        batch._one = lambda *a, **k: calls.append(a) or {"ok": False}
+        batch._one = lambda *a, **k: calls.append(a) or {
+            "code": a[0]["code"], "name": a[0].get("name"), "ok": True}
         try:
             rc = batch.run_targets([{"code": "sh600519", "name": "贵州茅台"}],
                                    "2026-11-13", quiet=True)
@@ -137,6 +143,34 @@ class ReuseTest(unittest.TestCase):
             batch._one = orig
         self.assertEqual(rc, 0)
         self.assertEqual(calls, [])
+
+    def test_rows_without_render_input_are_recomputed(self) -> None:
+        """没有 `report_src` 的旧行按"没算过"重算。
+
+        复用只把库里的 payload 搬进新批次，搬不出渲染入参；要是照样复用，
+        看板的报告就永远停在入库那版——改了模板、新加「涨因拆解」都不显示，
+        而且重跑多少次都不会变。
+        """
+        from stock_data_fetch import results as results_db
+        results_db.save("top", [{"code": "sh600519", "name": "贵州茅台",
+                                 "close": 1500.0, "views": []}],
+                        "2026-11-13", argv="test")
+        calls = []
+        orig = batch._one
+
+        def fake(target, *a, **k):
+            calls.append(target)
+            return {"code": target["code"], "name": target.get("name"),
+                    "ok": True, "views": []}
+
+        batch._one = fake
+        try:
+            rc = batch.run_targets([{"code": "sh600519", "name": "贵州茅台"}],
+                                   "2026-11-13", quiet=True)
+        finally:
+            batch._one = orig
+        self.assertEqual(rc, 0)
+        self.assertEqual([t["code"] for t in calls], ["sh600519"])
 
 
 class CliGuardTest(unittest.TestCase):

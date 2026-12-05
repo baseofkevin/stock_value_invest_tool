@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -124,7 +125,23 @@ def _payload(data: dict | None) -> dict:
         # 渲染在这里做、不在 web 里做：四个工具各有同名 config.py，同一进程里
         # 没法同时 import；而且复用（不 --force）时这段 HTML 跟着行一起读回来。
         "report_html": _pack_report(data),
+        # 实时渲染用的入参（2026-12-05）：看板每次请求拿它调 render_html() 重画，
+        # 改模板/章节立刻生效，不必重跑批次。report_html 留作旧行与失败兜底。
+        # 存的是整份 `data`（约 70KB），压完约等于那段 HTML：渲染要财报、分部、
+        # 估值序列、风险检查，抽成"明细"那种薄表就画不出五节。
+        "report_src": _pack_src(data),
     }
+
+
+def _pack_src(data: dict | None) -> str:
+    """渲染入参入库串；失败返回空串（看板退回 report_html，不崩）。"""
+    if not data:
+        return ""
+    try:
+        from stock_data_fetch import results as results_db
+        return results_db.pack_json(data)
+    except Exception:                          # noqa: BLE001
+        return ""
 
 
 def _pack_report(data: dict) -> str:
@@ -209,6 +226,30 @@ def _existing(target_date: str | None) -> dict[str, dict]:
         out[sym] = r
         out[sym[-6:]] = r
     return out
+
+
+def _reusable(hit: dict) -> bool:
+    """这一行能不能直接复用（跳过重算）。
+
+    **只有结论不够。** 看板要拿 `payload.report_src`（`_payload()` 里压进去的
+    渲染入参）在每次请求时**实时重画**五节报告；复用是把库里的 payload 原样
+    搬进新批次，搬过来的行仍然缺入参，看板只能退回 `report_html` 快照。
+    那就会变成"改了模板 / 加了章节，页面却一动不动"。
+
+    所以缺入参的行按"没算过"处理，重算一次（顺带补入参）。2026-12-05 之前
+    的旧行第一次续跑会全量重算一遍——一次性代价，换"改代码立刻生效"。
+    """
+    payload = hit.get("payload")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload or "{}")
+        except (TypeError, ValueError):
+            return False
+    if not isinstance(payload, dict):
+        return False
+    # 质量的行把展示字段平铺在外层、真正的 payload 再嵌一层，两处都看
+    inner = payload.get("payload") if isinstance(payload.get("payload"), dict) else payload
+    return bool(payload.get("report_src") or inner.get("report_src"))
 
 
 def _row_fields(payload: dict) -> dict:
@@ -361,7 +402,7 @@ def _run_batch(args: argparse.Namespace) -> int:
     pending: list[str] = []
     for code in codes:
         hit = existing.get(code) or existing.get(code[-6:])
-        if hit:
+        if hit and _reusable(hit):
             reused[code] = hit
         else:
             pending.append(code)

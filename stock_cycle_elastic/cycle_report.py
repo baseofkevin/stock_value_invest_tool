@@ -259,11 +259,14 @@ def run_single(args):
     try:
         charts = metrics.series_for_chart(stock["quarters"], config)
         from stock_data_fetch import results as results_db
+        rise = batch.build_rise(code)
         decision["report_html"] = results_db.pack_html(
-            render.render(stock, decision, m, charts,
-                          rise=batch.build_rise(code)))
+            render.render(stock, decision, m, charts, rise=rise))
+        decision["report_src"] = results_db.pack_json(
+            render.report_input(stock, m, charts, rise))
     except Exception:                          # noqa: BLE001 - 渲染失败不拖垮落库
         decision["report_html"] = ""
+        decision["report_src"] = ""
 
     # 单只也入库：不落库的话"跑一只看看"就成了看板里看不到的黑数。
     item = batch.ItemResult(code, stock.get("name") or "")

@@ -47,10 +47,12 @@
 {% endif %}
 
 {# 三份报告不堆在一页：上面一条标签栏，下面只摆当前那一份（?focus= 决定打开时停在哪）。
-   报告是工具**算完就渲染好**存在 payload.report_html 里的，看板只解压、不重画：
-   五节质量初筛 / 三个判断 + 含义说明 / 四因子卡片，看板复刻必然走形。
+   报告**每次打开都由 iframe 现画**（`/stock/<code>/report/<tool>` → `web/report.py`）：
+   入参是工具入库时存的 payload.report_src，渲染器是工具自己那份，所以改模板、
+   加章节立刻生效。只有 2026-12-05 之前的旧行没有入参，退回入库时那份 HTML 快照，
+   标签栏里会写明「入库快照」。
    用 iframe 是为了两边 CSS 互不干扰（报告自带一整套全局样式），高度由下面脚本撑开。
-   旧行没有 report_html 时退回看板自己的明细视图（_stock_*.html）。 #}
+   两边都没有报告时退回看板自己的明细视图（_stock_*.html）。 #}
 <nav class="tabs{% if has_report %} report-tabs{% endif %}">
   {% for key in tabs %}
   <a class="tab {{ 'on' if key == active }}" href="/stock/{{ symbol }}?focus={{ key }}">{{ tab_label[key] }}</a>
@@ -58,11 +60,16 @@
   {% if active_row %}
   <span class="tab-meta">
     {% if active_row|hasreport %}
-      {{ active_row.kind_label }} · 基准日 {{ active_row.target_date }} · {{ active_row.started_at|clock }} 跑的
+      {% if active_live %}
+        <span class="live-tag" title="报告在每次打开时用当前代码重画，不是入库时的旧稿">实时渲染</span>
+      {% else %}
+        <span class="snap-tag" title="这条结果没有渲染入参，只能看入库时那份旧稿；重跑一次该批就能实时渲染">入库快照</span>
+      {% endif %}
+      {{ active_row.kind_label }} · 基准日 {{ active_row.target_date }} · {{ active_row.started_at|clock }} 的数据
       <a href="/stock/{{ symbol }}/report/{{ active }}?run={{ active_row.run_id }}" target="_blank" rel="noopener">单独打开这页 ↗</a>
     {% else %}
       {{ active_row.kind_label }} · 基准日 {{ active_row.target_date }} · {{ active_row.started_at|clock }}
-      —— 这条结果里没存原版报告（旧行），下面用看板自己的明细视图
+      —— 这条结果里没存报告（旧行），下面用看板自己的明细视图
     {% endif %}
   </span>
   {% endif %}

@@ -166,6 +166,16 @@ def _data(payload):
             continue
         peaks.append({"i": at, "d": item["peak"], "px": series[at].get("px")})
 
+    # 灰点：局部最高但没进归因表（边界 / 门槛 / 合并 / 超上限）。
+    # 只画点、不画竖线——竖线是"做过拆解的段"，两者不能混。
+    unmarked = []
+    for item in payload.get("unmarked") or []:
+        at = index_of.get(item.get("d"))
+        if at is None or not item.get("px"):
+            continue
+        unmarked.append({"i": at, "d": item["d"], "px": item["px"],
+                         "why": item.get("why") or ""})
+
     years = [""] * len(labels)
     seen = set()
     for i, day in enumerate(labels):
@@ -176,8 +186,9 @@ def _data(payload):
 
     start = (meta.get("start") or (labels[0] if labels else ""))[:7]
     end = (meta.get("end") or (labels[-1] if labels else ""))[:7]
-    return {"labels": labels, "lanes": lanes, "peaks": peaks, "years": years,
-            "weeks": meta.get("weeks") or len(labels), "start": start, "end": end}
+    return {"labels": labels, "lanes": lanes, "peaks": peaks, "unmarked": unmarked,
+            "years": years, "weeks": meta.get("weeks") or len(labels),
+            "start": start, "end": end}
 
 
 def build_html(payload, name, code):
@@ -205,7 +216,8 @@ def build_html(payload, name, code):
         )
 
     note = (f'{esc(data["start"])} 至 {esc(data["end"])}　|　周频 {data["weeks"]} 周　|　'
-            "竖虚线 = 历史大顶　|　空白 = 净利为负或未披露　|　PE/PB/PS 对数轴")
+            "竖虚线 = 已拆解的历史大顶　|　灰点 = 局部最高但未拆解（悬停看原因）"
+            "　|　空白 = 净利为负或未披露　|　PE/PB/PS 对数轴")
 
     return (
         '<div class="rise8">'
@@ -301,6 +313,13 @@ window.__rise8boot = function(){
         data: markers, showLine: false, pointRadius: 4, pointHoverRadius: 5,
         pointBackgroundColor: '#fff', pointBorderColor: '#1f2933', pointBorderWidth: 1.6
       });
+      var grays = D.labels.map(function(){ return null; });
+      D.unmarked.forEach(function(p){ if (p.px) grays[p.i] = p.px; });
+      datasets.push({
+        data: grays, showLine: false, pointRadius: 3.4, pointHoverRadius: 5,
+        pointBackgroundColor: '#b4b2a9', pointBorderColor: '#888780',
+        pointBorderWidth: 1, unmarked: true
+      });
     }
     canvas.__rise = D;
     canvas.__cfg = cfg;
@@ -314,9 +333,19 @@ window.__rise8boot = function(){
           legend: { display: false },
           tooltip: {
             displayColors: false, padding: 8, cornerRadius: 6,
+            filter: function(item){
+              return item.parsed.y !== null && item.parsed.y !== undefined;
+            },
             callbacks: {
               title: function(items){ return items.length ? D.labels[items[0].dataIndex] : ''; },
               label: function(item){
+                if (item.dataset && item.dataset.unmarked) {
+                  var hit = null;
+                  for (var k = 0; k < D.unmarked.length; k++) {
+                    if (D.unmarked[k].i === item.dataIndex) { hit = D.unmarked[k]; break; }
+                  }
+                  return hit ? ('局部最高，未拆解：' + hit.why) : '局部最高，未拆解';
+                }
                 var unit = lane.unit === '倍' ? ' 倍' : lane.unit === '亿元' ? ' 亿元' : ' ' + lane.unit;
                 return lane.label + ' ' + fmt(item.parsed.y, lane.unit) + unit;
               }

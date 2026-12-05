@@ -62,7 +62,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/trend/week.json` | 同上 | `shared.db.market_index_week` | 周视图翻页/换跨度/跳日期时按需取的一段（JSON） |
 | `/trend/day.json` | 同上 | `shared.db.market_index_day` | 日视图翻页/换跨度/跳日期时按需取的一段（JSON） |
 | `/stock/<code>` | 个股 | 四张结果表（按 `db.ORDER`） | 四边结论并排、标签切换；`?focus=` 决定打开时停在哪一页 |
-| `/stock/<code>/report/<tool>` | 原版单股报告 | `payload.report_html` | 解压后原样返回；`?run=` 指定哪一次 |
+| `/stock/<code>/report/<tool>` | 原版单股报告 | `payload.report_src`（**实时渲染**），旧行退回 `payload.report_html` | 每次请求用工具自己的渲染器现画；`?run=` 指定哪一次；响应头 `X-Report-Rendered: live|snapshot` |
 | `/book` | 原书学习 | `static/five-rules-book-full-learning.html` | 5.5MB 自包含 HTML，只在末尾补一个返回浮标 |
 | `/dataflow` | 代码流程 | 仓库根目录的 `dataflow.html` | 图由 `scripts/gen_dataflow.py` 生成；**只读根目录那一份**，不往 `static/` 存副本（副本最容易忘记更新） |
 | `/dataflow` | 代码执行流程 | 仓库根的 `dataflow.html` | 同上，补另一个配色的浮标 |
@@ -341,13 +341,26 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 `views` 优先用 `payload.views_full`（比 `views` 多 `headline` / `metrics`）：
 单只页那张卡要说清"为什么是这个结论"，只有状态词是不够的。
 
-`/report/<tool>` 返回工具渲染好的原版报告（`payload.report_html`，gzip + base64
-存库，`db.report_html()` 解压）。没有就是 404 加一句人话（"2026-11-15 之前跑的行，
-或那次渲染失败"），而**不是**空页面。
+`/report/<tool>` 返回单股报告。**2026-12-05 起是实时渲染**：工具入库时把「渲染
+入参」压进 `payload.report_src`（`results.pack_json`），看板每次请求解出来，交给
+`web/report.py` 在**子进程**里调该工具自己的渲染函数重画。改模板、加章节、改阈值
+立刻生效，不必重跑批次。标签栏会标「实时渲染」；2026-12-05 之前跑的行没有入参，
+退回 `payload.report_html` 那段入库快照，标「入库快照」，两边都没有才 404。
 
-**为什么报告要在工具那边渲染好再存库**：四个工具各有一个同名 `config.py`，
-同一个 Flask 进程里没法同时 import 它们，所以看板只解压、不渲染——页面呈现的
-就是当时那份报告，不随首页代码改动而变化。
+**为什么渲染放子进程**：三个工具各有一个**顶层同名** `config.py`
+（`cycle/render.py`、`screen/render.py` 都是 `import config`），一个 Flask 进程里
+只能有一个 `config`，第二个工具会读到别人的阈值。`web/render_worker.py` 每次
+渲染起一个 Python，`sys.path` 只放该工具目录，和命令行跑出来完全同一条路。
+单份约 0.7 秒，按「工具目录代码指纹 + 入参摘要」缓存；改一行模板指纹就变，
+缓存自然失效。
+
+`report_html` 仍然保留：旧行要能看、子进程失败也要有东西兜底。渲染失败绝不 500——
+`web/report.py` 返回空串，路由退回快照。
+
+**续跑复用的门槛是"有入参"，不是"算过"**（2026-12-05）：三个工具的复用路径只把库里
+的 payload 原样搬进新批次，搬不出入参来。所以 `--force` 之外的续跑要求行里已有
+`report_src`，缺了就按"没算过"重算——否则"改了模板 / 新加一章，页面一动不动"，
+而且重跑多少次都不会变好。旧行第一次续跑会全量重算一遍，之后恢复成秒级复用。
 
 ### `/book` 与 `/dataflow`
 
@@ -394,6 +407,8 @@ web/
   __main__.py        4 行，python3 -m web 的入口
   app.py           1094 行：应用工厂 + 17 条路由 + 格式化工具
   db.py            1228 行：所有 SQL 与页面数据组装（**路由里不写 SQL**）
+  report.py         实时渲染单股报告：子进程隔离 + 按代码指纹缓存
+  render_worker.py  子进程入口（python3 render_worker.py <tool> ← stdin JSON）
   review.py          14 行：兼容层，规则已搬到 stock_review_assess/
   templates/        17 个 Jinja 模板（1 个壳 + 16 个整页/片段）
   static/           style.css / chart.umd.min.js / chart-filter.js /
@@ -412,7 +427,8 @@ web/
 ```text
 db._load(row)   → row["data"] = json.loads(payload 列)      读不出来给 {}
 db.inner(row)   → 沿 data["payload"] 向下剥，最多 3 层        页面只认这个
-db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML
+db.report_src(row)  → inner(row)["report_src"] → gzip → base64 → 渲染入参 dict
+db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML（旧行兜底）
 ```
 
 `_js()` 遇到坏 JSON 返回空 dict，`inner()` 剥不到就返回原 dict——老库、手改过的库
@@ -434,7 +450,7 @@ db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML
 | `tone` | 状态词 → 色调 class（见下） |
 | `poslabel` / `cycle_state` | `low/high/neutral/na` → 低位/高位/中位/不适用；`周期·高位` → `高位` |
 | `quoteurl` | `sh600519` → 东财行情页（认不出返回空串，模板据此不渲染链接） |
-| `detail` / `hasreport` | 从 payload 里取"明细" / 判断有没有原版报告 |
+| `detail` / `hasreport` | 从 payload 里取"明细" / 判断能不能出报告（有 `report_src` 或 `report_html`） |
 
 `quoteurl` 的路径**不统一**：沪深是 `quote.eastmoney.com/sh600519.html`，
 北交所是 `quote.eastmoney.com/bj/920992.html`（少了那道斜杠会 404）；末尾
