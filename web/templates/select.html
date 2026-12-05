@@ -79,7 +79,7 @@
             data-y="{{ r.turnover20 if r.turnover20 is not none else '' }}"
             data-mcap="{{ r.market_cap_yi if r.market_cap_yi is not none else '' }}">
           <td class="code">{{ r.symbol }}</td>
-          <td class="name">{{ r.name or '—' }}
+          <td class="name"><a href="/stock/{{ r.symbol }}">{{ r.name or '—' }}</a>
             <label class="excl" title="勾上后这只票在本页灰显，周期 / 质量 / 顶部 / 评估都不再显示它">
               <input type="checkbox" class="excl-box"
                      data-symbol="{{ r.symbol }}"

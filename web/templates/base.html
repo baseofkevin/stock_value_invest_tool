@@ -13,15 +13,16 @@
 <body class="{% block bodyclass %}{% endblock %}">
 <div class="topbar">
   <div class="topbar-inner">
-    {# 字标 FRSI（Five Rules of Stock Investing）+ 中文副题：缩写单看不知所指，
-       所以后面跟一句《股市真规则》实践运用，用细分隔线隔开、字号压小，不跟字标抢。
-      「RESULTS.DB · 只读」已删，库名是脚注要讲的事，
+    {# 字标 SVI（Stock Value Invest）单独立在最左：三个字母要够重、够大才压得住整条顶栏。
+      原先跟在它后面的中文副题《股市真规则》实践运用已删——书是这套方法的出处，
+       不是工具的名字，摆在顶栏容易被读成"这是那本书的读书笔记"；
+       那本书的分量改由页尾两组清单来交代。
+      「RESULTS.DB · 只读」也已删，库名是脚注要讲的事，
        摆在顶栏只会天天误读成"这页数据是快照"。
-      最后那枚胶囊是操作者的三条纪律（理性、耐心、正念）：它讲的是"怎么用这套工具"，
-       不是"这工具是什么"，所以不复用副题样式，另做成徽标——看得见，但不与字标竞争。 #}
+      旁边那枚胶囊是操作者的三条纪律（理性、耐心、正念）：它讲的是"怎么用这套工具"，
+       不是"这工具是什么"，所以单独做成徽标——看得见，但不与字标竞争。 #}
     <div class="brand">
-      <span class="brand-mark" title="FRSI · Five Rules of Stock Investing —《股市真规则》的实践运用">FRSI</span>
-      <span class="brand-sub">《股市真规则》实践运用</span>
+      <span class="brand-mark" title="SVI · Stock Value Invest —— 用数据和估值做投资判断">SVI</span>
       <span class="brand-motto" title="理性 · 耐心 · 正念 —— 用这套工具时的三条纪律">理性 · 耐心 · 正念</span>
     </div>
     <nav class="nav">
@@ -54,8 +55,9 @@
       <article class="motto-item motto-item--reason">
         <span class="motto-glyph" aria-hidden="true">理</span>
         <h3 class="motto-k">理性<em>Reason</em></h3>
-        <p>要<b>多看财报和数据</b>，多研究行业和企业，突出<b>企业护城河和垄断性</b>，
-          多用财务数据进行实证，找到<b>业绩兑现但市场尚未定价</b>的时候。</p>
+        {# 整段写成一行：中文里的源码换行会被渲染成一个空格（"的时候， 绝不能"），
+           断行只出现在行尾空白处，不值得为缩进牺牲字距。 #}
+        <p>要<b>多看财报和数据</b>，多研究行业和企业，<b>多用财务数据和逻辑推论</b>进行实证，突出<b>企业护城河和垄断性</b>，瞄准<b>业绩兑现但市场尚未定价</b>的时候，<b>绝不高买，绝不追涨</b>。</p>
       </article>
       <article class="motto-item motto-item--patience">
         <span class="motto-glyph" aria-hidden="true">耐</span>
@@ -120,8 +122,8 @@
     </div>
   </section>
 
-  {# 脚注默认留空；个别页面（如 `/extreme`）要讲自己的数据来源，
-     自己覆盖这一块，免得页脚写着"数据来自 results.db"而页面并不是。 #}
+  {# 脚注块默认留空，目前没有页面往里写东西：数据来源这类说明已经收进各页正文。
+     以后哪页要单独讲自己的来源，再覆盖这一块，免得页脚写着"数据来自 results.db"而页面并不是。 #}
   {% block foot %}{% endblock %}
 </main>
 

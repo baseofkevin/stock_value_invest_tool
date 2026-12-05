@@ -321,13 +321,8 @@
 {% endblock %}
 
 {% block foot %}
-<div class="foot">
-  <strong>本网页主要用来存储并展示全市场最热、最冷时间段的股票信息</strong><br>
-  价格来自 <code>shared.db</code> 的 <code>price</code> / <code>index_price</code>
-  （每交易日一份全市场收盘价 + PE/PB/PS，原件）；摘要来自 <code>results.db</code>
-  的 <code>price_stat</code>（同一份数据算出来的每日结论，一天一行）。
-  原件与派生各归其库，页面只读，刷新即最新。
-</div>
+{# 页脚说明已按用户要求清空（原为「本网页主要用来存储并展示…」+ 价格 / 摘要来源两段）。
+   `block foot` 保留：base.html 里它是可选块，留空只是不渲染那个 div。 #}
 {% endblock %}
 
 {% block scripts %}

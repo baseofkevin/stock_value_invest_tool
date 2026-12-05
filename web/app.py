@@ -10,7 +10,7 @@
 --------
     /            跳转到 /batches（首页：批次表 + A股大势；原来的「概览」页已删）
     /batches     首页：全流程总览 + 每周五盘后那一批票四步齐不齐；顶部是 A股大势横幅
-    /select      选股：池内换手分位（排序依据）+ 行业分布（名称不可点）
+    /select      选股：池内换手分位（排序依据）+ 行业分布（名称可点进个股页）
     /exclude     排除 / 恢复一只票（选股页名称后的勾选框走这里；**唯一写库的入口**）
     /cycle       周期：三个判断的分布 + 毛利率波动 × 弹性散点
     /quality     质量：Q × V 散点（结论用颜色区分）+ 结论分布
@@ -500,7 +500,7 @@ BACK_HOME = """
 .back-home:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 @media print { .back-home { display: none; } }
 </style>
-<a class="back-home" href="/batches" title="返回 FRSI 看板">&larr; 返回看板</a>
+<a class="back-home" href="/batches" title="返回 SVI 看板">&larr; 返回看板</a>
 """
 
 
@@ -534,7 +534,7 @@ FLOW_BACK = """
 .flow-back:focus-visible { outline: 2px solid #2f6152; outline-offset: 3px; }
 @media print { .flow-back { display: none; } }
 </style>
-<a class="flow-back" href="/batches" title="返回 FRSI 看板">&larr; 返回看板</a>
+<a class="flow-back" href="/batches" title="返回 SVI 看板">&larr; 返回看板</a>
 """
 
 

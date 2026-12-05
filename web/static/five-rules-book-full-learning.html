@@ -3529,7 +3529,6 @@ body[data-theme] .ch-send[data-tooltip]::after{box-sizing:border-box}
 <body data-theme="warm-paper" data-mode="overview">
   <main class="page">
     <div class="page-tools" aria-label="页面工具">
-      <button id="guideBtn" class="guide-toggle" type="button" title="打开小巴新手引导并修改画像">小巴导读</button>
       <label for="themePicker" class="sr-only">页面主题</label>
       <select id="themePicker" class="theme-picker" aria-label="页面主题">
         <option value="warm-paper">海盐云纱</option>
@@ -3546,43 +3545,10 @@ body[data-theme] .ch-send[data-tooltip]::after{box-sizing:border-box}
     <footer class="footer">依据英文原版全书逐单元编写；中文为学习性转述，引用与页码保留原书定位。</footer>
   </main>
 
-  <div class="guide-overlay" id="guideOverlay" aria-hidden="true">
-    <section class="guide-card" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
-      <div class="guide-intro">
-        <div class="guide-avatar" aria-hidden="true">巴</div>
-        <div>
-          <p class="guide-kicker">你的材料学习向导 · 小巴</p>
-          <h2 class="guide-title" id="guideTitle">第一次来？一分钟学会这个页面</h2>
-          <p class="guide-lede">我会帮你找到内容、核对出处、保存重点，并按“严谨解释→画像类比→图片说明”逐层帮助你理解。</p>
-        </div>
-      </div>
-      <div class="guide-steps" aria-label="页面交互说明">
-        <div class="guide-step"><strong>换一种阅读氛围</strong><span>右上角可在三套主题之间切换，选择会自动记住。</span></div>
-        <div class="guide-step"><strong>切换学习模块</strong><span>点击顶部模块栏，在框架、内容、术语、规则、自检和笔记间切换。</span></div>
-        <div class="guide-step"><strong>发起动态自检</strong><span>选择全部、指定章节或自定义要求，复制口令后到对话框逐题作答。</span></div>
-        <div class="guide-step"><strong>核对知识出处</strong><span>点击“显示出处”，即可查看内容来自哪份文件、哪一页或哪张幻灯片。</span></div>
-        <div class="guide-step"><strong>不懂就问小巴</strong><span>首次先严谨解释；你说没懂后我才用画像举例，再不懂才用图片。</span></div>
-        <div class="guide-step"><strong>保存重点与错题</strong><span>内容旁的“☆”保存笔记；AI 测验结束后可把错题记录导回本页。</span></div>
-      </div>
-      <div class="guide-profile">
-        <h3>需要时，再用你熟悉的方式解释</h3>
-        <p>只需简单告诉我职业和兴趣。首次讲解仍保持学术严谨；只有你明确表示没懂时，我才调用画像举例。无需填写姓名、公司或联系方式。</p>
-        <div class="guide-fields">
-          <label for="profileProfession">你的职业或主要身份
-            <input id="profileProfession" type="text" maxlength="80" placeholder="例如：销售、产品经理、学生、工程师">
-          </label>
-          <label for="profileInterests">你的兴趣爱好
-            <input id="profileInterests" type="text" maxlength="120" placeholder="例如：股票、汽车、游戏、旅行、运动">
-          </label>
-        </div>
-        <p class="guide-privacy">画像仅保存在当前浏览器；只有你主动复制追问时，它才会进入给 AI 的提示词。</p>
-      </div>
-      <div class="guide-actions">
-        <button id="guideSkip" type="button">暂时跳过</button>
-        <button class="guide-save" id="guideSave" type="button">保存画像，开始学习</button>
-      </div>
-    </section>
-  </div>
+  <!-- 小巴新手引导弹窗（#guideOverlay）已于 2026-12-05 按用户要求整块删除：
+       首次进入不再自动弹出，顶栏的「小巴导读」按钮也一并去掉。
+       职业 / 兴趣画像的输入框随之消失，脚本里只保留从 localStorage 读取。
+       对应的 .guide-* 样式仍留在 <style> 里（只占字节、不影响渲染）。 -->
 
   <div class="dd-overlay" id="ddOverlay">
     <div class="dd-popover" role="dialog" aria-modal="true" aria-labelledby="ddTitle">
@@ -3774,7 +3740,6 @@ body[data-theme] .ch-send[data-tooltip]::after{box-sizing:border-box}
       }
       var readerStorageScope = makeReaderStorageScope();
       var readerProfileStorageKey = "knowledge-learning-assistant-reader-profile:v2:" + readerStorageScope;
-      var readerGuideSeenKey = "knowledge-learning-assistant-guide-seen:v2:" + readerStorageScope;
       var readerProfile = { profession:"", interests:"" };
       var upgradeDepthCopy = byId("upgradeDepthCopy");
       if (upgradeDepthCopy) {
@@ -3785,13 +3750,12 @@ body[data-theme] .ch-send[data-tooltip]::after{box-sizing:border-box}
           copyText(prompt, function() { showToast("系统学习口令已复制"); }, function() { showToast("复制失败，请手动选择文本"); });
         };
       }
-      var guideOverlay = byId("guideOverlay");
-      var profileProfession = byId("profileProfession");
-      var profileInterests = byId("profileInterests");
       function cleanProfileText(value) {
         return typeof value === "string" ? value.trim() : "";
       }
       function loadReaderProfile() {
+        /* 2026-12-05 起页面上没有画像输入框了（引导弹窗已删）：这里只读不写 ——
+           早先存过的画像仍会进小巴的提示词，只是没法在页面里改、也不会再被问。 */
         try {
           var parsed = JSON.parse(localStorage.getItem(readerProfileStorageKey) || "{}");
           readerProfile = {
@@ -3799,8 +3763,6 @@ body[data-theme] .ch-send[data-tooltip]::after{box-sizing:border-box}
             interests:cleanProfileText(parsed.interests)
           };
         } catch (error) { readerProfile = { profession:"", interests:"" }; }
-        if (profileProfession) { profileProfession.value = readerProfile.profession; }
-        if (profileInterests) { profileInterests.value = readerProfile.interests; }
       }
       function readerProfileContext() {
         var parts = [];
@@ -3819,38 +3781,7 @@ body[data-theme] .ch-send[data-tooltip]::after{box-sizing:border-box}
       function xiaobaPromptHeader(meta, source) {
         return "你是通用材料学习助手“小巴”。\n学习材料：“" + (meta.title || "未命名材料") + "”；材料类型：" + (meta.sourceType || "未注明") + "。\n" + readerProfileContext() + "\n\n" + knowledgeSourceProtocol(meta, source) + "\n\n" + progressiveExplanationProtocol() + "\n\n";
       }
-      function setGuideOpen(open) {
-        if (!guideOverlay) { return; }
-        guideOverlay.classList.toggle("active", open);
-        guideOverlay.setAttribute("aria-hidden", open ? "false" : "true");
-        if (open && profileProfession) { setTimeout(function() { profileProfession.focus(); }, 120); }
-      }
-      function markGuideSeen() {
-        try { localStorage.setItem(readerGuideSeenKey, "1"); } catch (error) { /* optional */ }
-      }
-      function saveReaderProfile() {
-        var profession = cleanProfileText(profileProfession ? profileProfession.value : "");
-        var interests = cleanProfileText(profileInterests ? profileInterests.value : "");
-        if (!profession || !interests) {
-          showToast("请填写职业和兴趣，或选择“暂时跳过”");
-          return;
-        }
-        readerProfile = { profession:profession, interests:interests };
-        try {
-          localStorage.setItem(readerProfileStorageKey, JSON.stringify(readerProfile));
-          markGuideSeen();
-        } catch (error) { showToast("画像仅在本次页面有效"); }
-        setGuideOpen(false);
-        showToast("小巴已记住你的学习画像");
-      }
       loadReaderProfile();
-      if (byId("guideBtn")) { byId("guideBtn").onclick = function() { loadReaderProfile(); setGuideOpen(true); }; }
-      if (byId("guideSave")) { byId("guideSave").onclick = saveReaderProfile; }
-      if (byId("guideSkip")) { byId("guideSkip").onclick = function() { markGuideSeen(); setGuideOpen(false); }; }
-      if (guideOverlay) { guideOverlay.onclick = function(event) { if (event.target === guideOverlay) { setGuideOpen(false); } }; }
-      try {
-        if (localStorage.getItem(readerGuideSeenKey) !== "1") { setGuideOpen(true); }
-      } catch (error) { setGuideOpen(true); }
 
       var moduleTabs = Array.prototype.slice.call(document.querySelectorAll(".tab"));
       moduleTabs.forEach(function(tab, tabIndex) {

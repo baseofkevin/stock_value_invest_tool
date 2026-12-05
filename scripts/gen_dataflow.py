@@ -49,7 +49,7 @@ from html import escape as _esc
 from pathlib import Path
 
 #: 页脚那个日期：内容核对到哪一天。改了内容记得一起改。
-VER = "2026-11-23"
+VER = "2026-12-05"
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -179,13 +179,14 @@ def s_upstream():
                     ("b", "东财 datacenter 一天一份全市场：6 页 × 1000 行"),
                     ("b", "沪深300 日K 一次（给 /extreme 第五张卡）"),
                     ("b", "翻到第 30 页说明拿到的不是「一天」，直接报错"),
-                ], sub="stock_extreme_point · 自己抓，不经 hub", tone="bypass"),
+                ], sub="stock_extreme_point · 抓取走数据层 market.py，落库自管", tone="bypass"),
                 Block("旁路② A股大势的源", [
                     ("b", "东财 push2his 周K：f61 就是周换手率（中证不给）"),
                     ("b", "中证 index-perf：日频收盘 + 滚动 PE，一次 970KB"),
                     ("b", "东财国债 RPTA_WEB_TREASURYYIELD：10Y，2015 起"),
                     ("b", "乐咕破净统计：2005 至今全A破净家数/总数"),
-                ], sub="stock_market_trend · 四个源，全部标准库", tone="bypass"),
+                    ("b", "沪深300 日K：只喂看板日线视图，不进任何判定"),
+                ], sub="stock_market_trend · 五个抓取 / 四个接口，HTTP 走数据层", tone="bypass"),
             ]),
         ])
 
@@ -266,7 +267,7 @@ def s_shared_db():
         after="按需取数：ensure / ensure_many / scan_many",
         rows=[Row([Inv(SHARED_TABLES)])],
         notes=["19 张里 13 张由 ② 写；price / index_price / market_* 这 6 张由两个旁路写——"
-               "取数走 ⑨ stock_data_fetch.market（全仓唯一 HTTP 层），落库在各自包里，"
+               "取数走 ② 的 stock_data_fetch.market（全仓唯一 HTTP 层），落库在各自包里，"
                "不走 hub、不过 schema 版本闸（横截面是当期快照，删了补不回来）"])
 
 
@@ -342,13 +343,16 @@ RESULT_TABLES = [
 def s_results_db():
     return Section(
         "s5", "⑤", "results.db（派生结论层 · 8 张表）",
-        "四个工具 + 两个旁路自动写，写失败只 warn 一行；每条结果带 payload = detail + report_html；excluded 是看板唯一的写",
+        "四个工具 + 两个旁路自动写，写失败只 warn 一行；每条结果带 payload = detail + report_src + report_html（兜底）；excluded 是看板唯一的写",
         nav="⑤ results.db", tone="db",
         after="读库（只读连接）",
         rows=[Row([Inv(RESULT_TABLES)])],
         notes=[
-            "payload.detail ≈ 4–5KB 摘要（旧行没存 report_html 时降级用）；"
-            "payload.report_html = 工具自己渲染的整份 HTML（gzip+base64，约原文 1/2），看板只解压、不重画",
+            "payload.detail ≈ 4–5KB 摘要（个股页内联用）；payload.report_src = 报告「渲染入参」"
+            "（gzip+base64），看板每次请求都在子进程里用工具自己的渲染器现画 —— 改模板、改文案立刻生效，不必重跑批次",
+            "payload.report_html = 入库那一刻的 HTML 快照（同样 gzip+base64），现在只是兜底："
+            "旧行没有 report_src、或子进程渲染失败 / 超时才用它。渲染要走子进程，是因为三个工具顶层都有同名 config.py，"
+            "一个 Flask 进程里同时 import 三个做不到（web/report.py）",
             "↑ 反向依赖：④ 的周期 / 质量 / 顶部批量时读 select_result 的名单（--from-select）；"
             "market_regime 按「基准日」一周一行，重跑覆盖当周、跨周追加",
         ])
@@ -357,13 +361,13 @@ def s_results_db():
 # ---------------------------------------------------------------- ⑥ 看板
 WEB_PAGES = [
     ("/batches", "首页：批次表——四工具跑没跑、缺哪格、怎么补跑；顶上是 A股大势横幅"),
-    ("/select", "选股：拖框 / 点行业 / 点市值筛名单（名称不可点）"),
+    ("/select", "选股：拖框 / 点行业 / 点市值筛名单，点名称进个股页"),
     ("/cycle", "周期：σ × 弹性散点 + 产能分位 + 需求端限定语"),
     ("/quality", "质量：Q × V 散点 + 结论分布"),
     ("/top", "顶部：距 250 日高点最近 20 只 + 四因子矩阵"),
     ("/review", "综合评估：四表并起来算赔率分 + 三条超级成长股标识"),
     ("/extreme", "冷热极点：选交易日看全市场 + 单票历史曲线"),
-    ("/trend", "大势历史：顶部换手率 × 周收盘双轴图；按基准日查每周的 趋势 / ERP / 破净 / 量能"),
+    ("/trend", "大势历史：周 / 日双视图（周 = 换手率 × 收盘双轴，日 = 252 日口径只画不判）；按基准日查每周的 趋势 / ERP / 破净 / 量能"),
     ("/book", "原书学习：《成功投资的五条法则》全书页（自包含 HTML）"),
     ("/stock/<代码>", "单票：原版报告三标签（顶部 / 质量 / 周期），?focus= 决定先看哪份"),
 ]
@@ -372,12 +376,18 @@ WEB_PAGES = [
 def s_web():
     return Section(
         "s6", "⑥", "看板 ./run.py web",
-        "只读：results.db，加 shared.db 的 annotation 表（人工标注）；`/` 直接进首页",
+        "只读：results.db 全读；shared.db 只读 price / index_price / annotation（人工标注）；"
+        "`/` 直接进首页",
         nav="⑥ 看板", tone="web",
         after="旁路一：./run.py extreme",
         rows=[Row([Inv(WEB_PAGES, tone="web")])],
         notes=["人看页面 → 决定先研究哪几只（所有工具都不下买卖结论）；"
                "导航 9 项按取用顺序排，`/stock/<代码>` 从表格里的名称点进去",
+               "市值开关不在导航里，是个动作路由 `/mvcap`：`?on=1&lo=&hi=` 写一年期 cookie 后跳回来处 —— "
+               "两个都留空走默认上限 300 亿，只填 lo = 只看下限，只填 hi / 留尾横杠 = 不限上限；"
+               "选股 / 周期 / 质量 / 顶部 / 综合评估 / 首页同时生效，`?min_mv=&max_mv=` 可临时覆盖",
+               "查不到市值的票怎么算，取决于有没有下限：只设上限 → 留下（缺行情不是大市值的证据）；"
+               "设了下限 → 剔掉（用户在主动挑区间，「没准」不该占名额）",
                "另有 `/dataflow`（首页 hero 右上角那个入口）：就是本页，仓库根的 dataflow.html，"
                "由 scripts/gen_dataflow.py 生成，自包含 HTML、不拉任何外链"])
 
@@ -386,8 +396,8 @@ def s_web():
 def s_extreme():
     return Section(
         "s7", "⑦", "旁路①：全市场快照 stock_extreme_point",
-        "独立工具：取数走 stock_data_fetch.market，落库/建表自己管；"
-        "不 import hub/router/coverage，不过 schema 版本闸 · ./run.py extreme --date YYYY-MM-DD",
+        "独立工具：source.py 只是 stock_data_fetch.market 的薄壳，库 / 表 / 摘要口径自管；"
+        "不 import hub/router/coverage、不过 schema 版本闸 · ./run.py extreme --date YYYY-MM-DD",
         nav="⑦ 旁路①", tone="bypass",
         after="旁路二：./run.py trend",
         rows=[
@@ -420,50 +430,57 @@ def s_extreme():
             ]),
         ],
         notes=["约 5579 只 ×（收盘价 / 涨跌幅 / PE(TTM) / PB(MRQ) / PS(TTM) / 总市值 / 流通市值）；"
-               "涨跌停阈值 主板 9.8 · 双创 19.8 · 北交所 29.8 · ST 4.8；中位数只取正值"])
+               "涨跌停阈值 主板 9.8 · 双创 19.8 · 北交所 29.8 · ST 4.8；中位数只取正值",
+               "原件归 shared、结论归 results（2026-12-04 起，价格不再复制到结果库）："
+               "看板 /extreme 同时开两个只读连接——价格读 shared、摘要读 results；"
+               "`--code` 是唯一的单只 upsert，不执行整天替换"])
 
 
 # ---------------------------------------------------------------- ⑧ 旁路②
 def s_trend():
     return Section(
         "s8", "⑧", "旁路②：A股大势 stock_market_trend",
-        "独立工具：抓原件 → 三路判定 → 一周一行写结果库；./run.py trend [--date] [--recompute]",
+        "独立工具：五个抓取 → 三路判定 → 一周一行写结果库；五个抓取里只有四路喂结论 · "
+        "./run.py trend [--date] [--recompute]",
         nav="⑧ 旁路②", tone="bypass",
         rows=[
             Row([
-                Block("抓四路原件", [
-                    ("b", "东财周K（f61 = 周换手率）"),
-                    ("b", "中证 index-perf（日频 PE）"),
-                    ("b", "东财 10Y 国债 · 乐咕破净"),
-                ], sub="四个源，全部标准库", tone="bypass"),
+                Block("抓五路原件", [
+                    ("b", "① 东财周K（f61 = 周换手率）→ 趋势 + 量能"),
+                    ("b", "② 中证 index-perf 日频 PE → 赔率"),
+                    ("b", "③ 东财 10Y 国债 → 赔率的减项"),
+                    ("b", "④ 乐咕破净率 → 情绪状态"),
+                    ("b", "⑤ 东财日K → 不喂任何结论，只画看板日线"),
+                ], sub="四个接口，HTTP 走数据层 market.py", tone="bypass"),
                 Block("shared.db 四张 raw", [
                     ("b", "market_index_week"),
                     ("b", "market_index_day"),
                     ("b", "market_index_perf"),
                     ("b", "market_macro"),
-                ], sub="只存上游原值，主键 upsert", tone="bypass"),
+                ], sub="五路落四张表：周K / 日K 分表，国债与破净按 series 同表", tone="bypass"),
                 Block("三路判定 rules.py", [
                     ("b", "趋势 / 赔率 / 情绪"),
                     ("b", "纯函数，不碰网络与库"),
                     ("b", "三路各算各的，不合成总分"),
-                    ("b", "量能五档：M = 近 52 周中位，但地量固定 1%"),
+                    ("b", "趋势至少要 64 根周线；量能五档：M = 近 52 周中位，但地量固定 1%"),
                     ("b", "缩量 <0.9M / 平稳 0.9~1.1M / 放量 ≥1.1M / 天量 ≥1.5M"),
                 ], sub="趋势与赔率看分位；量能看相对水位", tone="bypass"),
                 Block("降级与 stale", [
-                    ("b", "任一路失败 → 上次原件"),
+                    ("b", "四路里任一路失败 → 上次原件"),
                     ("b", "结果行标 stale=1"),
+                    ("b", "第⑤路日K 不进 stale：成败只留一行 stderr"),
                     ("b", "三路全无才退出码 2"),
                 ], sub="--recompute 不联网重算", tone="bypass"),
                 Block("/trend + 首页横幅", [
                     ("b", "market_regime 一周一行"),
-                    ("b", "顶部换手率 × 周收盘双轴图"),
-                    ("b", "首页只摆最近 8 周"),
-                    ("b", "完整历史进 /trend"),
+                    ("b", "周 / 日双视图：周线首屏 260 根（5 年）可翻页，日线另一套口径"),
+                    ("b", "日线只画不判：252 交易日、地量 0.2%"),
+                    ("b", "按基准日闭区间筛周记；首页只摆最近 8 周"),
                 ], sub="只作背景板，不参与选股", tone="web"),
             ]),
         ],
         notes=["data_asof 取三路里最旧的那一天并照实标「数据截至」；中证滞后 1–2 个交易日是常态；"
-               "乐咕是页面上的固定 token，变了就 403（只这一路降级）",
+               "乐咕 403 先怀疑 UA 再怀疑 token（旧假 UA 被判成机器人，换真 Chrome UA 后同一 token 直接 200）",
                "周中跑的那一次，东财会给一根「当周至今」的 bar（换手只累计到当天）："
                "rules.split_partial() 把它摘掉，改用上一完整周判，页面上画空心点标「未走完」"])
 
@@ -472,20 +489,22 @@ def s_trend():
 #: （标题, 副标题, 条目）。前四块讲四个工具的判据，后四块讲综合评估 / 标识 /
 #: 冷热口径 / 大势口径——按「看结论时最先被追问的那几条」排序。
 DETAILS = [
-    ("选股：当前五道闸与逐股去向", "stock_kline_screen/rules.py · params.py", [
-        ("b", "⑦ 新鲜度：age = S − d* ≤ N（每周 N=4）"),
-        ("b", "② 放量：vcross = 量(d*) ÷ 前 5 日均量 ≥ 1.0"),
-        ("b", "③ 数据兜底：d* 必须在横截面里查得到（停牌/缺口即剔，不筛涨幅）"),
-        ("b", "④ 均线：MA20(d*) ≥ MA60×0.95；close/MA60 上限默认关闭"),
-        ("b", "⑤ 风控：d* 与 S 各查一次——非 ST、非次新（<3 年）"),
-        ("b", "⑧ 底部位置：r=close/max(close,750日) ≤0.55；lr=close/min(close,750日) ≤1.50"),
-        ("b", "⑧b：窗口内单日 <-21% 判疑似除权即剔（bj 跳过）；不足 750 根亦剔"),
-        ("b", "已落地：750 日窗口 r≤0.55 / lr≤1.50（2026-12-03）；只收 lr 不动 r，同时压两个会让名单被 ±0.02 噪声主导（README §3.9 ⑥）"),
-        ("b", "已删：池前涨幅预筛（§3.5）、③ 涨幅区间与 ⑥（§3.6）、④c MA20 三日斜率（§3.8）"),
-        ("b", "去向只有三种：FS（定位失败）/ JD（裁决失败）/ TN（换手硬过滤）"),
-        ("b", "收尾断言：候选池 = 入选 + Σ剔除，且两边无交集"),
-        ("b", "换手：20 日均额 ÷ S 日流通市值；分位 <20/40/60 给 ★★★ / ★★ / ★"),
-        ("b", "门槛：MIN_HISTORY=70（含当日 ≥71 根），不足直接判 FS"),
+    ("选股：一道候选池 + 四道闸 · 逐股去向", "stock_kline_screen/pipeline.py · rules.py · params.py", [
+        ("h", "候选池 + 加载"),
+        ("b", "候选池：need 窗口内有价的股票并集，不做涨幅预筛"),
+        ("b", "加载：K 线不足 71 根（MIN_HISTORY=70）直接剔，归 FS「历史不足」，不进 find_start"),
+        ("h", "闸 1 找启动日（find_start）"),
+        ("b", "从 S 回扫「连续收盘 > MA20」取 d*（上限 20 天），并断言 d* 前一天不站上 MA20 —— 要的是真上穿"),
+        ("h", "闸 2 判定（judge，顺序即剔除原因的输出顺序）"),
+        ("b", "⑦ 新鲜度 age = S − d* ≤ 4；② 放量 vcross = 量(d*) ÷ 前 5 日均量 ≥ 1.0"),
+        ("b", "③ 兜底：d* 必须在横截面查得到（停牌 / 缺口即剔，不筛涨幅）"),
+        ("b", "④ 均线：MA20 ≥ MA60×0.95（close/MA60 上限默认关闭）；⑤ 风控：d* 与 S 各查一次非 ST"),
+        ("b", "⑧ 位置：750 日窗（2026-12-03 起）r ≤0.55 / lr ≤1.50；窗内单日 <−21% 判疑似除权即剔"),
+        ("h", "闸 3 / 闸 4（只碰闸 2 的幸存者）"),
+        ("b", "闸 3 次新：查 list_date，上市不满 3 年剔（NEW_STOCK_YEARS=3）"),
+        ("b", "闸 4 换手：20 日均额 ÷ S 日流通市值 + 全市场分位，只排序不淘汰；<20/40/60 给 ★★★ / ★★ / ★"),
+        ("t", "已删：池前涨幅预筛（§3.5）、③ 涨幅区间与 ⑥（§3.6）、④c MA20 三日斜率（§3.8）、① 毛利率改善（只标注不淘汰，12-04 下线）"),
+        ("b", "去向三种：FS 定位失败 / JD 裁决失败 / TN 换手硬过滤；收尾断言 候选池 = 入选 + Σ剔除，两边无交集"),
     ]),
     ("周期：三判据与三档", "stock_cycle_elastic/config.py · decide.py", [
         ("h", "① 是不是周期股（两条通道 OR）"),

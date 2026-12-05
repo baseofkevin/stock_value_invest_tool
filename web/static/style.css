@@ -28,7 +28,7 @@ a:hover{text-decoration:underline}
   border-bottom:1px solid var(--line);
 }
 .topbar-inner{max-width:1200px;margin:0 auto;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
-/* 顶栏字标：只剩 FRSI 四个字母，所以它得够重、够大，才能压住整条顶栏。
+/* 顶栏字标：只剩 SVI 三个字母，所以它得够重、够大，才能压住整条顶栏。
    渐变从墨蓝走到青绿，与 hero 同一套色，右边那排导航不会跟它抢。
    先给实色，再在支持 background-clip 的浏览器上换渐变——否则一旦不支持，
    color:transparent 会让字标整块消失。 */
@@ -38,17 +38,11 @@ a:hover{text-decoration:underline}
   margin-right:-.14em;              /* 抵消最后一个字母的字距，右侧不留空 */
   color:var(--navy);font-family:var(--font-display,inherit);
 }
-/* 中文副题：缩写后紧跟一句"这本书在讲什么"，细线隔开、字号压到 12px，
-   让 FRSI 仍是顶栏唯一的大字 */
-.brand-sub{
-  font-size:12px;font-weight:600;line-height:1.2;color:#5b6880;
-  padding-left:10px;border-left:1px solid var(--line);letter-spacing:.01em;
-}
-/* 副题后的纪律胶囊：理性 · 耐心 · 正念。
-   与副题同级但更小一号、字距开一档，青绿浅底 + 1px 细边做成徽标，
-   读起来像贴在旁边的注脚——看得见，但不跟 FRSI 抢视线。
-   用胶囊而不是再接一段同色文字：这两段话性质不同（这是什么 / 怎么用它），
-   加底色才分得开；nowrap 保证它整体折行，不会被拆成"理性 ·" + 换行 + "耐心"。 */
+/* 字标后的纪律胶囊：理性 · 耐心 · 正念。
+   字号比字标小两档、字距开一档，青绿浅底 + 1px 细边做成徽标，
+   读起来像贴在旁边的注脚——看得见，但不跟 SVI 抢视线。
+   （原先这里是「中文副题 + 胶囊」两级，副题删掉后胶囊直接跟在字标后面，
+     间距由 .brand 的 gap:10px 给，不再靠分隔线撑。） */
 .brand-motto{
   font-size:11px;font-weight:600;line-height:1.2;letter-spacing:.14em;
   color:var(--teal);background:var(--ok-bg);border:1px solid #9fe1cb;
