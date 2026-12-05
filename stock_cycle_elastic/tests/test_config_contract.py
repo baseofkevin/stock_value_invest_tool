@@ -107,13 +107,20 @@ class TestReadmeInSync(unittest.TestCase):
         self.assertGreater(len(self.readme), 1000)
 
     def test_all_referenced_constants_exist(self):
-        """README 里用反引号标出的全大写常量，除了废弃黑名单，都得存在。"""
+        """README 里用反引号标出的全大写常量，除了废弃黑名单，都得存在。
+
+        2026-12-05 起允许落在 `cycle/rise.py`（涨因拆解那套参数）：它**不参与判定**，
+        所以不进 `config.py`（否则「恰好 11 个判定阈值」那条就破了）。但"README 提到
+        的常量必须真的存在"这条一样适用于它，所以两个模块都查。
+        """
+        from cycle import rise
+
         names = set(re.findall(r"`([A-Z][A-Z0-9_]{3,})`", self.readme))
         allowed_missing = set(config.DEPRECATED_PARAM_NAMES)
         for name in sorted(names - allowed_missing):
             with self.subTest(name=name):
-                self.assertTrue(hasattr(config, name),
-                                f"README 提到 {name}，config.py 里没有")
+                self.assertTrue(hasattr(config, name) or hasattr(rise, name),
+                                f"README 提到 {name}，config.py / rise.py 里都没有")
 
     def test_threshold_values_match(self):
         """README 参数表里的数值不能跟 config 对不上。"""

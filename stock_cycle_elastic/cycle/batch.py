@@ -21,7 +21,6 @@ import config
 from cycle import build as build_mod
 from cycle import codes as codes_mod
 from cycle import decide, detail, fetch, metrics, render
-
 #: 代码列的可能列名（小写比较）
 CODE_COLUMNS = ("代码", "股票代码", "证券代码", "code", "symbol", "secuCode")
 #: 名称列的可能列名
@@ -122,6 +121,21 @@ class ItemResult:
         self.duplicate = False
 
 
+def build_rise(code):
+    """涨因拆解的 payload（八泳道图 + 归因表的数据）。
+
+    取数走 `fetch.fetch_rise`（只读），计算走 `rise.build`（纯函数）。
+    任何一步失败都返回 `None`：报告少一节图，但**不能**因为一张附加图
+    把整份报告或落库搞挂 —— 涨因拆解是解释层，不是判定层。
+    """
+    try:
+        from cycle import rise as rise_mod
+
+        return rise_mod.build(**fetch.fetch_rise(code))
+    except Exception:                        # noqa: BLE001
+        return None
+
+
 def process_one(code, name_hint="", force=False):
     """取数 → 构建 → 指标 → 判定。返回 (ok, decision, stock, error)。
 
@@ -153,7 +167,7 @@ def process_one(code, name_hint="", force=False):
         charts = metrics.series_for_chart(stock["quarters"], config)
         from stock_data_fetch import results as results_db
         decision["report_html"] = results_db.pack_html(
-            render.render(stock, decision, m, charts))
+            render.render(stock, decision, m, charts, rise=build_rise(code)))
     except Exception:                          # noqa: BLE001 - 渲染失败不拖垮落库
         decision["report_html"] = ""
     return True, decision, stock, ""

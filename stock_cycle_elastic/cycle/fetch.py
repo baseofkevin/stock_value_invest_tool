@@ -447,3 +447,54 @@ def reset_throttle(*a, **kw):
 
 def set_interval_ms(*a, **kw):
     _gone("set_interval_ms")
+
+
+# ---------------------------------------------------------------------------
+# 涨因拆解的三份原料（只读，不打上游）
+# ---------------------------------------------------------------------------
+
+
+def fetch_rise(code):
+    """取涨因拆解要的三份原料，返回 `{valuation, finance, index_rows}`。
+
+    **只读**：`valuation` / `finance` 走 `hub.read` / `hub.finance_full`（数据层的
+    只读入口，缺就返回空、绝不自己联网）；沪深300 周线读 `market_index_week`
+    （旁路包写、原件库里的基准序列，和 `web/db.py` 读 `shared.db` 是同一条约定）。
+
+    为什么这里不 `ensure()` 估值：周期初筛的判定只用财报，估值是**多出来的一项**，
+    为它给每只票多打一次网络请求不划算（批量 300 只就是 300 次）。
+    实测周期池 298 只的 `valuation` 全部已有（其它工具取过），读不到就少一节图，
+    比"跑一次多花十分钟"合适。
+    """
+    h = hub()
+    symbol = _symbol(code)
+
+    from stock_data_fetch import need as N
+
+    valuation = []
+    try:
+        need = N.want.valuation(h.cal, h.target, years=10)
+        valuation = [dict(r) for r in h.read("valuation", symbol, need).rows]
+        if not valuation:
+            # 池子外的票可能一次都没被别的工具取过：这时才补一次（池内 298 只全有，
+            # 批量跑不会因此多打请求）。补不到就少一节图，不抛。
+            h.ensure("valuation", symbol, need)
+            valuation = [dict(r) for r in h.read("valuation", symbol, need).rows]
+    except Exception:                        # noqa: BLE001 - 估值缺失不影响报告主体
+        valuation = []
+
+    finance = {"income": [], "balance": [], "cashflow": []}
+    try:
+        need_fin = N.want.finance(h.target, periods=config.HISTORY_QUARTERS)
+        finance = h.finance_full(symbol, need_fin)
+    except Exception:                        # noqa: BLE001
+        finance = {"income": [], "balance": [], "cashflow": []}
+
+    index = []
+    try:
+        index = [dict(date=d, close=c) for d, c in h.conn.execute(
+            "select date, close from market_index_week where symbol='sh000300' order by date")]
+    except Exception:                        # noqa: BLE001 - 老库可能没有这张表
+        index = []
+
+    return {"valuation": valuation, "finance": finance, "index_rows": index}

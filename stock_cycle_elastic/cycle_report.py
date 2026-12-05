@@ -260,7 +260,8 @@ def run_single(args):
         charts = metrics.series_for_chart(stock["quarters"], config)
         from stock_data_fetch import results as results_db
         decision["report_html"] = results_db.pack_html(
-            render.render(stock, decision, m, charts))
+            render.render(stock, decision, m, charts,
+                          rise=batch.build_rise(code)))
     except Exception:                          # noqa: BLE001 - 渲染失败不拖垮落库
         decision["report_html"] = ""
 

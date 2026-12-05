@@ -116,6 +116,45 @@ ul.pm-list li{padding-left:12px}
 .chart .band-low{fill:#e8f4ec}
 .chart .band-high{fill:#fbeceb}
 
+/* ---- 涨因拆解：八泳道 ---- */
+.rise-lead{font-size:13px;color:#33463f;margin:0 0 10px}
+.rise8{border:1px solid var(--line);border-radius:10px;padding:12px 14px 10px;background:#fff}
+.rise8-head{display:flex;justify-content:space-between;align-items:baseline;
+  gap:12px;margin-bottom:6px}
+.rise8-head b{font-size:13px;color:#2b3d36;font-weight:600}
+.rise8-head span{font-size:10.5px;color:var(--muted)}
+.rl{display:grid;grid-template-columns:96px minmax(0,1fr) 54px;align-items:center;gap:10px}
+.rl:nth-child(odd){background:#fbfcfd}
+.rl-name{font-size:11.5px;font-weight:600;text-align:right;line-height:1.25}
+.rl-name em{display:block;font-style:normal;font-size:9.5px;font-weight:400;color:var(--muted)}
+.rl-plot{position:relative;height:52px}
+.rl.last .rl-plot{height:66px}
+.rl-none{display:flex;align-items:center;padding-left:8px;font-size:10.5px;
+  color:#9aa4b0;border-bottom:1px dashed var(--line)}
+.rl-last{font-size:11px;text-align:right;font-variant-numeric:tabular-nums}
+.rise8-foot{margin-top:4px;font-size:10px;color:var(--muted);line-height:1.6}
+.rise8-fail{margin-top:6px;font-size:11.5px;color:var(--warn);background:#fdf9f2;
+  border-radius:6px;padding:6px 9px}
+
+table.rise{width:100%;border-collapse:collapse;font-size:12px;margin-top:14px;
+  font-variant-numeric:tabular-nums}
+table.rise th{background:var(--soft);color:#40566a;font-weight:600;font-size:11px;
+  padding:7px 6px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--line)}
+table.rise th:first-child,table.rise td:first-child{text-align:left}
+table.rise td{padding:7px 6px;border-bottom:1px solid var(--line);text-align:right;
+  white-space:nowrap}
+table.rise tr:last-child td{border-bottom:0}
+.tier{display:inline-block;border-radius:999px;padding:2px 8px;font-size:10.5px;
+  font-weight:700;white-space:nowrap;background:#eef1f4;color:#5a6069}
+.tier-solid{background:#dff3e7;color:#1f7a4d}
+.tier-half{background:#fdf0d0;color:#9a6700}
+.tier-weak{background:#fbe3e1;color:#b3261e}
+
+.rise-notes{margin-top:14px;font-size:11.5px;color:#5b6b66;line-height:1.8}
+.rise-notes p{margin:5px 0}
+.rise-notes b{color:#425466}
+.rise-notes .mono{background:#f6f9f7;border-radius:4px;padding:1px 5px;font-size:11px}
+
 /* ---- 脚注 ---- */
 .foot{color:var(--muted);font-size:12px;margin-top:22px;line-height:1.85}
 .foot b{color:#425466}
@@ -174,6 +213,8 @@ ul.pm-list li{padding-left:12px}
       {{CHARTS}}
     </div>
   </section>
+
+  {{RISE_SECTION}}
 
   <div class="foot">
     <p><b>口径与边界</b></p>

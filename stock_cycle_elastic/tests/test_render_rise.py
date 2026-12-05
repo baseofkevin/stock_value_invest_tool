@@ -1,0 +1,99 @@
+"""渲染测试：涨因拆解那一节拼出来的 HTML。
+
+测的是"能不能被看板原样吐出来" —— 报告是独立文档（`/stock/<code>/report/cycle`
+直接返回），所以这里盯四件事：
+
+1. 八条泳道各有一个 canvas（少一条就是数据没进去）；
+2. 数据块里的 `<` 必须转成 `\\u003c`，否则 JSON 里一个 `</script>` 就把页面截断；
+3. 脚本只依赖看板里已有的 `/static/chart.umd.min.js`，不引 CDN 作为主路径；
+4. 名字/代码走 `esc`，不接受原文拼进 HTML。
+"""
+
+import json
+import re
+import unittest
+
+import tests.helpers  # noqa: F401  （注入 sys.path）
+from cycle import render, rise
+
+
+def payload_of(peaks=2, weeks=80):
+    """造一份最小 payload（结构同 rise.build 的返回）。"""
+    series = []
+    for i in range(weeks):
+        day = f"20{18 + i // 52}-{1 + (i % 52) // 4:02d}-{(i % 4) * 7 + 1:02d}"
+        series.append({
+            "d": day, "idx": 3000.0 + i, "px": 10.0 + i * 0.01,
+            "rev": 1e9 + i * 1e7, "ded": 1e8 + i * 1e6, "cf": 1.1e8 + i * 1e6,
+            "pe": 20.0 + i * 0.1, "pb": 2.0 + i * 0.01, "ps": 2.0 + i * 0.01,
+        })
+    peak_list = [{
+        "peak": series[40]["d"], "base": series[0]["d"], "weeks": 40,
+        "total": 0.87, "revenue": 0.3, "margin": 0.2, "market": 0.1, "mood": 0.27,
+        "share": 0.57, "basis": "扣非", "beta": 1.2, "verify": 0.9,
+        "pe": 0.7, "pb": 0.5, "ps": 0.4, "cash": 0.6,
+        "pe_base": 18.0, "pe_top": 40.0, "pb_base": 1.8, "pb_top": 3.1,
+        "ps_base": 1.9, "ps_top": 3.4,
+        "tier": "Ⅲ 估值先行", "tier_note": "业绩只给了一部分", "flags": ["现金未跟上"],
+    } for _ in range(peaks)]
+    return {"ok": True, "reason": "", "series": series, "peaks": peak_list,
+            "meta": {"weeks": weeks, "start": series[0]["d"], "end": series[-1]["d"],
+                     "fund_start": "2018-12-31", "gaps": []}}
+
+
+class TestRenderRise(unittest.TestCase):
+    def test_section_has_eight_canvases_and_tables(self):
+        html = render.render_rise(payload_of(), "顺灏股份", "002565")
+        self.assertEqual(html.count("<canvas>"), 8)
+        self.assertEqual(html.count('class="rise8"'), 1)
+        self.assertIn("判档", html)
+        self.assertIn("兑现率", html)
+        self.assertIn("Ⅲ 估值先行", html)
+
+    def test_json_block_is_script_safe(self):
+        html = render.render_rise(payload_of(), "顺灏股份", "002565")
+        block = re.search(r'<script type="application/json" class="rise8-data">(.*?)</script>',
+                          html, re.S).group(1)
+        self.assertNotIn("<", block)
+        data = json.loads(block)
+        self.assertEqual(len(data["lanes"]), 8)
+        self.assertEqual(len(data["labels"]), 80)
+
+    def test_uses_local_chartjs_first(self):
+        html = render.render_rise(payload_of(), "顺灏股份", "002565")
+        self.assertIn('/static/chart.umd.min.js', html)
+        local = html.index('/static/chart.umd.min.js')
+        cdn = html.find('cdn.jsdelivr.net')
+        self.assertTrue(cdn == -1 or cdn > local)
+
+    def test_log_lane_drops_non_positive_last_value(self):
+        data = payload_of()
+        data["series"][-1]["pe"] = -30.0        # 亏损期末：PE 负数
+        from cycle import rise_chart
+
+        lanes = {lane["key"]: lane for lane in rise_chart._data(data)["lanes"]}
+        self.assertIsNone(lanes["pe"]["last"])
+        self.assertIn(None, lanes["pe"]["data"][-1:])
+
+    def test_not_ok_renders_explanation(self):
+        html = render.render_rise({"ok": False, "reason": "估值序列不足 40 周"},
+                                  "顺灏股份", "002565")
+        self.assertIn("本节未生成", html)
+        self.assertNotIn("<canvas>", html)
+        self.assertIn("估值序列不足 40 周", html)
+
+    def test_name_is_escaped(self):
+        html = render.render_rise(payload_of(), "<script>x</script>", "000001")
+        self.assertNotIn("<script>x</script>", html)
+        self.assertIn("&lt;script&gt;", html)
+
+    def test_summary_counts_only_decomposable_peaks(self):
+        data = payload_of(peaks=1)
+        data["peaks"][0]["share"] = None
+        data["peaks"][0]["tier"] = "口径受限"
+        text = rise.summary(data)
+        self.assertIn("无法拆解", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1109,10 +1109,157 @@ def _short_date(date_str):
 # ---------------------------------------------------------------------------
 
 
-def render(stock, decision, metrics, charts, generated_at=None):
+# ---------------------------------------------------------------------------
+# 涨因拆解（八泳道 + 归因表）
+# ---------------------------------------------------------------------------
+
+_RISE_HINT = "涨的是生意，还是倍数"
+
+#: 档位 → 颜色类（Ⅰ/Ⅱ 是"生意给的"，Ⅲ 一半，Ⅳ 基本没有）
+_TIER_CLASS = {"Ⅰ": "tier-solid", "Ⅱ": "tier-solid", "Ⅲ": "tier-half", "Ⅳ": "tier-weak"}
+
+
+def _pct(value):
+    return "—" if value is None else f"{value * 100:+.0f}%"
+
+
+def _share(value):
+    return "—" if value is None else f"{value * 100:.0f}%"
+
+
+def _tier_badge(label):
+    if not label or label == "—":
+        return '<span class="tier">—</span>'
+    return f'<span class="tier {_TIER_CLASS.get(label[0], "")}">{esc(label)}</span>'
+
+
+def _multiple(pair):
+    """`(底, 顶)` → `24.1 → 88.6`。
+
+    任一头 ≤ 0 时给「亏损」而不是数字：负数倍数的「涨了多少倍」没有意义
+    （PE 从 19 到 −25 是"利润转亏"，不是"倍数下降"），写成数字会被当成估值变化。
+    """
+    low, high = pair
+    if low is None or high is None:
+        return "—"
+    if low <= 0 or high <= 0:
+        return "亏损"
+    return f"{low:.1f} → {high:.1f}"
+
+
+def render_rise(payload, name, code):
+    """涨因拆解一节：八泳道图 + 归因表 + 倍数校验表 + 判据说明。
+
+    `payload` 是 `rise.build()` 的返回；不足 40 周或没有估值时不硬画，只留一句说明。
+    """
+    if payload is None:
+        return ""                       # 没请求这一节（老报告 / 渲染降级）→ 整节不出
+    if not payload.get("ok"):
+        reason = payload.get("reason") or "库内没有这只票的周频估值序列"
+        return ('<section><h2>涨因拆解<span class="hint">%s</span></h2>'
+                '<p class="small">本节未生成：%s。其余判断与图不受影响。</p></section>'
+                % (esc(_RISE_HINT), esc(reason)))
+
+    from cycle import rise_chart
+
+    peaks = payload.get("peaks") or []
+    meta = payload.get("meta") or {}
+    chart = rise_chart.build_html(payload, name, code)
+
+    head = (
+        '<section><h2>涨因拆解<span class="hint">%s</span></h2>'
+        '<p class="rise-lead">%s</p>'
+        % (esc(_RISE_HINT), esc(_rise_summary(payload)))
+    )
+
+    rows = []
+    for item in peaks:
+        basis = "" if item.get("basis") in (None, "扣非") else ' title="利润率用归母净利折算（扣非为负）"'
+        rows.append(
+            "<tr>"
+            f"<td>{_tier_badge(item.get('tier'))}</td>"
+            f'<td class="mono">{esc(item["peak"])}</td>'
+            f'<td class="mono">{esc(item["base"])}</td>'
+            f'<td class="mono">{item["weeks"]}</td>'
+            f'<td class="mono">{_pct(item["total"])}</td>'
+            f'<td class="mono"{basis}>{_pct(item.get("revenue"))}</td>'
+            f'<td class="mono"{basis}>{_pct(item.get("margin"))}</td>'
+            f'<td class="mono">{_pct(item.get("market"))}</td>'
+            f'<td class="mono">{_pct(item.get("mood"))}</td>'
+            f'<td class="mono">{_share(item.get("share"))}</td>'
+            "</tr>"
+        )
+    attribution = (
+        '<table class="rise"><thead><tr>'
+        "<th>判档</th><th>高点</th><th>起点</th><th>周数</th><th>总涨幅</th>"
+        "<th>营收</th><th>利润率</th><th>大盘</th><th>情绪</th><th>基本面占比</th>"
+        "</tr></thead><tbody>%s</tbody></table>" % "".join(rows)
+    )
+
+    rows = []
+    for item in peaks:
+        flags = item.get("flags") or []
+        verify = item.get("verify")
+        rows.append(
+            "<tr>"
+            f'<td class="mono">{esc(item["peak"])}</td>'
+            f'<td class="mono">{_multiple((item.get("pe_base"), item.get("pe_top")))}</td>'
+            f'<td class="mono">{_multiple((item.get("pb_base"), item.get("pb_top")))}</td>'
+            f'<td class="mono">{_multiple((item.get("ps_base"), item.get("ps_top")))}</td>'
+            f'<td class="mono">{("—" if verify is None else f"{verify:.2f}")}</td>'
+            f'<td class="small">{"、".join(esc(f) for f in flags) if flags else "无"}</td>'
+            "</tr>"
+        )
+    checks = (
+        '<table class="rise"><thead><tr>'
+        "<th>高点</th><th>PE 底→顶</th><th>PB 底→顶</th><th>PS 底→顶</th>"
+        "<th>兑现率</th><th>风险旗</th>"
+        "</tr></thead><tbody>%s</tbody></table>" % "".join(rows)
+    )
+
+    notes = (
+        '<div class="rise-notes">'
+        "<p><b>读数</b> 八条泳道共用周频时间轴，但各自的刻度独立 —— 比的是形状与拐点，"
+        "不是高度；右端数字是最后一期的值。财报按披露日对齐（不是报告期末），"
+        "财报两个披露日之间是常数，图上按直线相连；真正的转折点都在披露那一周，"
+        "那是市场当时才知道的事。</p>"
+        "<p><b>判据</b> 对数可加，四段相加<b>恒等于</b>总涨幅："
+        "<span class=\"mono\">总涨幅 = 营收 + 利润率 + 大盘 + 情绪</span>。"
+        "营收来自营业收入TTM，利润率 = 扣非净利TTM÷营业收入的变化，"
+        "大盘 = β×沪深300，情绪是剩下的部分。因此表里四个数一定加起来等于总涨幅，"
+        "可以自己验算。</p>"
+        "<p><b>四档</b> Ⅰ 景气扩张（基本面 ≥ 60%，营收占一半以上）· "
+        "Ⅱ 弹性兑现（基本面 ≥ 60%，利润率占一半以上）· "
+        "Ⅲ 估值先行（基本面 20%~60%）· "
+        "Ⅳ 纯情绪（基本面 < 20%，再看峰值后 104 周扣非兑现率是否 ≥ 0.8）。</p>"
+        "<p><b>三面旗</b> 现金未跟上（利润率涨了，经营现金流没跟上三成）· "
+        "利润率驱动（营收没动，全靠利润率）· ROE 恶化（PE 涨得比 PB 快，分母在变差）。</p>"
+        "<p><b>边界</b> 估值序列起于 "
+        + esc((meta.get("start") or "")[:7] or "—")
+        + "，扣非与营收 TTM 可算的最早一期是 " + esc(meta.get("fund_start") or "—")
+        + " —— 所以这里说的是「覆盖期内」，不是「全历史」；更早的顶（如 2014/2015）"
+        "不在库内。亏损期的扣非为负，对数不可拆，表里记作「口径受限」或退回归母净利。</p>"
+    )
+    gaps = meta.get("gaps") or []
+    if gaps:
+        notes += '<p class="small">数据说明：%s</p>' % "；".join(esc(g) for g in gaps)
+    notes += "</div>"
+
+    return head + chart + attribution + checks + notes + "</section>"
+
+
+def _rise_summary(payload):
+    """一句话结论：直接调 rise.summary，避免两处各写一套口径。"""
+    from cycle import rise
+
+    return rise.summary(payload)
+
+
+def render(stock, decision, metrics, charts, generated_at=None, rise=None):
     """生成完整 HTML 文本。
 
-    `stock` 是 build() 的返回；`decision` 是 decide() 的返回。
+    `stock` 是 build() 的返回；`decision` 是 decide() 的返回；
+    `rise` 是 `rise.build()` 的返回（可选，取不到就不出这一节）。
     """
     cfg = config
     quarters = stock.get("quarters") or []
@@ -1146,6 +1293,8 @@ def render(stock, decision, metrics, charts, generated_at=None):
         "{{ELASTIC_MEANING}}": render_elastic_meaning(decision, cfg),
         "{{POSITION_MEANING}}": render_position_meaning(decision, cfg),
         "{{CHARTS}}": render_charts(charts, cfg),
+        "{{RISE_SECTION}}": render_rise(rise, stock.get("name") or stock.get("code") or "",
+                                        str(stock.get("code") or "")),
         "{{GM_WINDOW}}": str(cfg.WAVE_WINDOW_QUARTERS),
         "{{QUARTERS}}": str(len(quarters)),
         "{{DATE_FROM}}": esc(date_from),
