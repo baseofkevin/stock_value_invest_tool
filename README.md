@@ -1,9 +1,11 @@
 # stock_value_invest_tool
 
 个人价值投资量化工具箱：周五收盘后跑一遍 **选股 → 周期弹性 → 质量初筛 → 顶部判断 → A股大势**，
-结论进 `results.db`，`./run.py web` 看板读；买入后按需单只查顶部。改代码前先读
-[`ARCHITECTURE.md`](ARCHITECTURE.md)——四条分层原则（`shared.db` 只放原件、`results.db`
-只放结论、联网只走 `stock_data_fetch`、看板只读两库）是硬边界。
+结论进 `results.db`，`./run.py web` 看板读；买入后按需单只查顶部。
+
+> **改这个仓库的任何文件（AI 或人）之前，先读 [`AGENTS.md`](AGENTS.md)**——它把你按到
+> [`ARCHITECTURE.md`](ARCHITECTURE.md)：四条分层原则（`shared.db` 只放原件、`results.db`
+> 只放结论、联网只走 `stock_data_fetch`、看板只读两库）是硬边界，破例要先改文档再改代码。
 
 ## 跑
 
