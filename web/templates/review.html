@@ -89,30 +89,34 @@
       </tr></thead>
       <tbody>
         {% for r in review.buy %}
+        {# 结论胶囊的悬停文本由 tips.review() 拼：赔率分怎么来的（加分/扣分逐项）、
+           周期/弹性/垄断各自的具体数值。分档规则在 stock_review_assess 里，这里只读。 #}
+        {% set tp = tips.review(r, review.cut, review.score_max) %}
         <tr data-symbol="{{ r.symbol }}">
           <td class="n">{{ r.rank }}</td>
           <td class="code">{{ r.symbol }}</td>
           <td class="name"><a href="/stock/{{ r.symbol }}">{{ r.name or '—' }}</a></td>
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
           <td>{{ gates_cell(r) }}</td>
-          <td class="n" title="{{ r.score_text }}"><b>{{ r.score }}</b><span
+          <td class="n" data-tip="{{ r.score_text }}"><b>{{ r.score }}</b><span
               class="muted" style="font-size:11px">/{{ review.score_max }}</span></td>
           <td class="n">{{ r.mcap|num(0) if r.mcap is not none else '—' }}</td>
           <td class="n">{{ r.q|num(1) }}</td>
           <td class="n">{{ r.v|num(1) }}</td>
           <td class="n">{{ r.pct_avg|num(0) if r.pct_avg is not none else '—' }}</td>
-          <td>{% if r.cycle.is_cycle %}<span class="chip {{ r.cycle.position|tone }}">{{ r.position_cn }}</span>
-              {% else %}<span class="chip muted">非周期</span>{% endif %}</td>
+          <td>{% if r.cycle.is_cycle %}<span class="chip {{ r.cycle.position|tone }}" data-tip="{{ tp.cycle }}">{{ r.position_cn }}</span>
+              {% else %}<span class="chip muted" data-tip="{{ tp.cycle }}">非周期</span>{% endif %}</td>
           <td>{% if r.cycle.elastic %}<span class="chip {{ r.cycle.tone }}"
-                   title="营业利润增速 ÷ 营收增速 的中位数（DOL）">{{ r.cycle.text }}</span>
+                   data-tip="{{ tp.elastic }}">{{ r.cycle.text }}</span>
               {% else %}<span class="chip muted"
-                   title="{% if r.cycle.has_cycle %}营收长期走平或季度利润跨零，比值算不出来{% else %}这一批没有周期结果{% endif %}">—</span>{% endif %}</td>
-          <td>{% if r.has_moat %}<span class="chip good">{{ r.moat }}</span>
+                   data-tip="{{ tp.elastic }}">—</span>{% endif %}</td>
+          <td>{% if r.has_moat %}<span class="chip good" data-tip="{{ tp.moat }}">{{ r.moat }}</span>
               {% elif r.moat == '待核实' %}<span class="chip muted"
-                   title="已建记录、还没核实——全市场铺开后的默认状态，不参与打分">待核实</span>
+                   data-tip="{{ tp.moat }}">待核实</span>
               {% else %}<span class="chip muted"
-                   title="{% if r.moat == '无标注' %}查过，没发现垄断性——这是结论，不是缺口{% else %}annotation 表里没有这只票，还没核实过{% endif %}">—</span>{% endif %}</td>
-          <td>{% for h in r.highlights %}<span class="chip {{ h.tone }}" style="margin:0 4px 3px 0">{{ h.text }}</span>{% endfor %}</td>
+                   data-tip="{{ tp.moat }}">—</span>{% endif %}</td>
+          <td>{% for h in r.highlights %}<span class="chip {{ h.tone }}" style="margin:0 4px 3px 0"
+                   data-tip="{{ tips.highlight(h.key, r) }}">{{ h.text }}</span>{% endfor %}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -161,6 +165,7 @@
       </tr></thead>
       <tbody>
         {% for r in review.rows %}
+        {% set tp = tips.review(r, review.cut, review.score_max) %}
         <tr class="stock-row {{ 'dim' if r.tier in ('out', 'nodata') }}"
             data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
             data-tier="{{ r.tier }}">
@@ -168,24 +173,24 @@
           <td class="code">{{ r.symbol }}</td>
           <td class="name"><a href="/stock/{{ r.symbol }}">{{ r.name or '—' }}</a></td>
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
-          <td><span class="chip {{ r.tier_tone }}">{{ r.tier_label }}</span></td>
+          <td><span class="chip {{ r.tier_tone }}" data-tip="{{ tp.tier }}">{{ r.tier_label }}</span></td>
           <td>{{ gates_cell(r) }}</td>
-          <td class="n" title="{{ r.score_text }}"><b>{{ r.score }}</b></td>
+          <td class="n" data-tip="{{ r.score_text }}"><b>{{ r.score }}</b></td>
           <td class="n">{{ r.mcap|num(0) if r.mcap is not none else '—' }}</td>
           <td class="n">{{ r.q|num(1) }}</td>
           <td class="n">{{ r.v|num(1) }}</td>
           <td class="n">{{ r.pct_avg|num(0) if r.pct_avg is not none else '—' }}</td>
-          <td>{% if r.cycle.is_cycle %}<span class="chip {{ r.cycle.position|tone }}">{{ r.position_cn }}</span>{% else %}—{% endif %}</td>
-          <td>{% if r.cycle.elastic %}<span class="chip {{ r.cycle.tone }}">{{ r.cycle.text }}</span>
-              {% else %}<span class="chip muted">—</span>{% endif %}</td>
-          <td>{% if r.has_moat %}<span class="chip good">{{ r.moat }}</span>
-              {% elif r.moat == '待核实' %}<span class="chip muted">待核实</span>
-              {% else %}<span class="chip muted">—</span>{% endif %}</td>
+          <td>{% if r.cycle.is_cycle %}<span class="chip {{ r.cycle.position|tone }}" data-tip="{{ tp.cycle }}">{{ r.position_cn }}</span>{% else %}—{% endif %}</td>
+          <td>{% if r.cycle.elastic %}<span class="chip {{ r.cycle.tone }}" data-tip="{{ tp.elastic }}">{{ r.cycle.text }}</span>
+              {% else %}<span class="chip muted" data-tip="{{ tp.elastic }}">—</span>{% endif %}</td>
+          <td>{% if r.has_moat %}<span class="chip good" data-tip="{{ tp.moat }}">{{ r.moat }}</span>
+              {% elif r.moat == '待核实' %}<span class="chip muted" data-tip="{{ tp.moat }}">待核实</span>
+              {% else %}<span class="chip muted" data-tip="{{ tp.moat }}">—</span>{% endif %}</td>
           <td class="gap-cell">
             {% for g in r.notes %}<span class="gap">
               <span class="chip {{ g.tone }}"
-                    title="{{ g.text }}">{{ g.label }}</span>
-              {% if g.detail %}<span class="gap-detail" title="{{ g.text }}">{{ g.detail }}</span>{% endif %}
+                    data-tip="{{ g.text }}">{{ g.label }}</span>
+              {% if g.detail %}<span class="gap-detail" data-tip="{{ g.text }}">{{ g.detail }}</span>{% endif %}
             </span>{% else %}—{% endfor %}
           </td>
         </tr>

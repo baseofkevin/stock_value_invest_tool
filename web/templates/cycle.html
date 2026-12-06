@@ -57,20 +57,23 @@
       </tr></thead>
       <tbody>
         {% for r in rows %}
+        {# 三枚胶囊的悬停文本由 tips.cycle() 从 payload.detail 里现读（判断①②③ 的
+           结果、指标值、阈值、产能方向）；老行没有明细时它自己降级成一句"重跑一次就有"。 #}
+        {% set tp = tips.cycle(r) %}
         <tr class="stock-row" data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}">
           <td class="code">{{ r.symbol }}</td>
           <td class="name"><a href="/stock/{{ r.symbol }}?focus=cycle">{{ r.name or '—' }}</a></td>
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
-          <td>{% if r.is_cycle %}<span class="chip warn">周期股</span>{% else %}<span class="chip muted">非周期</span>{% endif %}</td>
+          <td>{% if r.is_cycle %}<span class="chip warn" data-tip="{{ tp.cycle }}">周期股</span>{% else %}<span class="chip muted" data-tip="{{ tp.cycle }}">非周期</span>{% endif %}</td>
           <td class="n">{{ r.gm_std_pp|num(2) }}</td>
           <td class="n">{{ r.gm_cv_pct|num(1) }}</td>
           <td class="n">{{ r.gm_median_pct|num(1) }}</td>
           <td class="n">{{ r.elasticity|ratio }}</td>
-          <td><span class="chip {{ 'good' if r.elastic_label == 'strong' else ('muted' if r.elastic_label == 'weak' else 'info') }}">{{ {'strong':'强','weak':'弱','unstable':'不稳定'}.get(r.elastic_label, r.elastic_label or '—') }}</span></td>
+          <td><span class="chip {{ 'good' if r.elastic_label == 'strong' else ('muted' if r.elastic_label == 'weak' else 'info') }}" data-tip="{{ tp.elastic }}">{{ {'strong':'强','weak':'弱','unstable':'不稳定'}.get(r.elastic_label, r.elastic_label or '—') }}</span></td>
           <td class="n">{{ r.position_pct|num(1) }}</td>
           <td>
-            <span class="chip {{ r.position_label|tone }}">{{ r.position_label|poslabel }}</span>
-            {% if r.demand %}<span class="demand {{ r.demand.tone }}" title="{{ r.demand.tip }}">{{ r.demand.text }}</span>{% endif %}
+            <span class="chip {{ r.position_label|tone }}" data-tip="{{ tp.position }}">{{ r.position_label|poslabel }}</span>
+            {% if r.demand %}<span class="demand {{ r.demand.tone }}" data-tip="{{ r.demand.tip }}">{{ r.demand.text }}</span>{% endif %}
           </td>
         </tr>
         {% endfor %}

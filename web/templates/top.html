@@ -30,7 +30,8 @@
 
 <section class="panel">
   <h2>四因子状态矩阵（<span id="top-count">{{ rows|length }} 只</span>）</h2>
-  <p class="sub">每一格都是该维度的独立结论；横向看不出"总分"，这正是它的设计。</p>
+  <p class="sub">每一格都是该维度的独立结论；横向看不出"总分"，这正是它的设计。
+    <b>悬停任意一格</b>看它为什么是这个档：headline、关键指标、工具写的判定说明。</p>
   {# 点图筛出来的那只（或那一档动量）：和周期页同一套提示条。 #}
   <div class="select-filter" id="top-filter" hidden>
     <span id="top-filter-text"></span>
@@ -47,6 +48,9 @@
       </tr></thead>
       <tbody>
         {% for r in rows %}
+        {# 四因子 + 周期位置的悬停文本由 tips.top() 从 payload.views_full 现读：
+           每格的状态、一句话 headline、指标、判定说明都在工具写的那一片里。 #}
+        {% set tp = tips.top(r) %}
         <tr class="stock-row" data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
             data-mom="{{ r.momentum_state or '—' }}">
           <td class="code">{{ r.symbol }}</td>
@@ -54,11 +58,11 @@
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
           <td class="n">{{ r.pos250|pct }}</td>
           <td class="n">{{ r.days_since_high }}</td>
-          <td><span class="chip {{ r.momentum_state|tone }}">{{ r.momentum_state or '—' }}</span></td>
-          <td><span class="chip {{ r.turnover_state|tone }}">{{ r.turnover_state or '—' }}</span></td>
-          <td><span class="chip {{ r.earnings_state|tone }}">{{ r.earnings_state or '—' }}</span></td>
-          <td><span class="chip {{ r.volume_state|tone }}">{{ r.volume_state or '—' }}</span></td>
-          <td>{% if r.cycle_state %}<span class="chip {{ r.cycle_state|tone }}">{{ r.cycle_state|cycle_state }}</span>{% else %}—{% endif %}</td>
+          <td><span class="chip {{ r.momentum_state|tone }}" data-tip="{{ tp.momentum }}">{{ r.momentum_state or '—' }}</span></td>
+          <td><span class="chip {{ r.turnover_state|tone }}" data-tip="{{ tp.turnover }}">{{ r.turnover_state or '—' }}</span></td>
+          <td><span class="chip {{ r.earnings_state|tone }}" data-tip="{{ tp.earnings }}">{{ r.earnings_state or '—' }}</span></td>
+          <td><span class="chip {{ r.volume_state|tone }}" data-tip="{{ tp.volume }}">{{ r.volume_state or '—' }}</span></td>
+          <td>{% if r.cycle_state %}<span class="chip {{ r.cycle_state|tone }}" data-tip="{{ tp.cycle }}">{{ r.cycle_state|cycle_state }}</span>{% else %}—{% endif %}</td>
           <td class="n">{% if r.pe_pct is not none %}P{{ r.pe_pct|num(0) }}{% else %}—{% endif %}</td>
           <td class="n">{{ r.target_upside|pct }}</td>
         </tr>

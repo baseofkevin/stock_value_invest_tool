@@ -873,3 +873,31 @@ table.grid td .quote-link{white-space:nowrap;font-size:12px}
   .motto-glyph{font-size:48px;top:-10px;right:0}
   .motto-note{margin-left:0;flex-basis:100%}
 }
+
+/* --------------------------------------------------- 悬停说明（tip.js） */
+/* 四个页面的胶囊把"为什么是这个结论"放在 `data-tip` 里，由 `static/tip.js`
+   弹一个 fixed 定位的气泡。为什么不用原生 title：这些表都在 `.scroll` 里，
+   原生提示样式不可控、约 1 秒才出、长句子（判定说明常三四百字）没法换行对齐。 */
+[data-tip]{cursor:help}
+.chip[data-tip]:hover{border-color:#94a3b8}
+.sv-tip{
+  position:fixed;z-index:130;box-sizing:border-box;
+  max-width:min(460px,calc(100vw - 24px));
+  max-height:min(60vh,540px);overflow:auto;
+  padding:9px 12px;border-radius:10px;
+  border:1px solid rgba(148,163,184,.28);
+  background:#0f172a;color:#f1f5f9;
+  font-size:12px;line-height:1.6;
+  white-space:pre-wrap;word-break:break-word;
+  box-shadow:0 14px 34px rgba(15,23,42,.32);
+  pointer-events:none;             /* 气泡本身不挡鼠标，否则会闪 */
+}
+.sv-tip::-webkit-scrollbar{width:6px}
+.sv-tip::-webkit-scrollbar-thumb{background:rgba(148,163,184,.45);border-radius:3px}
+@media print{.sv-tip{display:none!important}}
+
+/* 质量页的「理由」列：整句进胶囊，过宽用省略号收尾，悬停看全文＋命中明细 */
+.chip.reason{
+  max-width:360px;overflow:hidden;text-overflow:ellipsis;
+  vertical-align:middle;white-space:nowrap;
+}

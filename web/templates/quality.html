@@ -30,7 +30,9 @@
 
 <section class="panel">
   <h2>明细（<span id="quality-count">{{ rows|length }} 只</span>）</h2>
-  <p class="sub">风险检查列是"命中 / 提示 / 已知项"，已知项越少说明数据越不完整。</p>
+  <p class="sub">风险检查列是"命中 / 提示 / 已知项"，已知项越少说明数据越不完整。
+    质量档、估值档、理由都是结论胶囊，<b>悬停看依据</b>：Q 的五维逐项得分、
+    V 的三个分项与历史分位、命中风险的原话。</p>
   {# 点图筛出来的那只（或那一档结论）：和周期页同一套提示条。 #}
   <div class="select-filter" id="quality-filter" hidden>
     <span id="quality-filter-text"></span>
@@ -49,18 +51,21 @@
       </tr></thead>
       <tbody>
         {% for r in rows %}
+        {# 三枚结论胶囊（质量档 / 估值档 / 理由）的悬停文本与配色都由 tips.quality()
+           现算：明细读 payload.detail，档位→色调只在那一处映射。 #}
+        {% set tp = tips.quality(r) %}
         <tr class="stock-row" data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
             data-concl="{{ r.conclusion or '—' }}">
           <td class="code">{{ r.symbol }}</td>
           <td class="name"><a href="/stock/{{ r.symbol }}?focus=quality">{{ r.name or '—' }}</a></td>
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
           <td class="n"><b>{{ r.q|num(1) }}</b></td>
-          <td>{{ r.q_grade or '—' }}</td>
+          <td>{% if r.q_grade %}<span class="chip {{ tp.q_tone }}" data-tip="{{ tp.q }}">{{ r.q_grade }}</span>{% else %}—{% endif %}</td>
           <td class="n">{{ r.v|num(1) }}</td>
-          <td>{{ r.v_grade or '—' }}</td>
+          <td>{% if r.v_grade %}<span class="chip {{ tp.v_tone }}" data-tip="{{ tp.v }}">{{ r.v_grade }}</span>{% else %}—{% endif %}</td>
           <td><span class="chip {{ r.conclusion|tone }}">{{ r.conclusion or '—' }}</span></td>
           <td class="n">{{ r.risks_hit if r.risks_hit is not none else '—' }} / {{ r.risks_watch if r.risks_watch is not none else '—' }} / {{ r.risks_known if r.risks_known is not none else '—' }}</td>
-          <td style="max-width:420px">{{ r.reason or '—' }}</td>
+          <td style="max-width:420px">{% if r.reason %}<span class="chip reason {{ tp.reason_tone }}" data-tip="{{ tp.reason }}">{{ r.reason }}</span>{% else %}—{% endif %}</td>
         </tr>
         {% endfor %}
         <tr id="quality-empty" hidden><td colspan="10" class="select-empty">

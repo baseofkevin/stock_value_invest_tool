@@ -52,7 +52,7 @@ from pathlib import Path
 from flask import (Flask, Response, abort, g, jsonify, redirect,
                    render_template, request, url_for)
 
-from . import db, report as report_lib, review
+from . import db, report as report_lib, review, tips
 from stock_review_assess import config as review_config
 # 评估页的外部输入（财务派生 / 垄断性标注）由评估包自己的取数层负责，
 # `web` 只把 symbols 递过去——取数逻辑不能住在展示层（见 ARCHITECTURE.md §2）。
@@ -554,7 +554,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                  detail=_detail, hasreport=_has_report,
                                  cyclereads=_cycle_reads)
     app.jinja_env.globals.update(TOOLS=db.TOOLS, ORDER=db.ORDER, TODAY=dt.date.today,
-                                 KIND_LABEL=db.KIND_LABEL)
+                                 KIND_LABEL=db.KIND_LABEL, tips=tips)
 
     @contextmanager
     def conn():
