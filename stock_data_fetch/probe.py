@@ -45,6 +45,8 @@
 
 from __future__ import annotations
 
+from .clock import market_today
+
 import argparse
 import datetime as dt
 import json
@@ -453,7 +455,7 @@ def probe_suspension(conn, cal: TradingCalendar, symbol: str, *, look_back: int 
 
 
 def _days_ago(n: int) -> str:
-    return (dt.date.today() - dt.timedelta(days=n)).isoformat()
+    return (market_today() - dt.timedelta(days=n)).isoformat()
 
 
 # ---------------------------------------------------------------- 入口

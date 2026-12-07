@@ -268,7 +268,8 @@ def _score(qua: dict, cyc: dict, top: dict, sel: dict, moat: str) -> dict:
 
 # ---------------------------------------------------------------- 提示
 
-def _notes(qua: dict, cyc: dict, top: dict, sel: dict) -> list[dict]:
+def _notes(qua: dict, cyc: dict, top: dict, sel: dict,
+           no_v_count: int | None = None) -> list[dict]:
     """研究时的提示（**不影响分档**）。每条 {key,label,text,tone}。
 
     label 是表里那个短胶囊，text 是完整一句话（悬停看）。全部可解释——
@@ -291,9 +292,10 @@ def _notes(qua: dict, cyc: dict, top: dict, sel: dict) -> list[dict]:
                             + "。用户口径里「财务要有走好的趋势」正是这一条，扣 2 分"})
 
     if qua["v"] is None:
+        n_txt = f"本批 {no_v_count} 只如此" if no_v_count else "本批多只如此"
         out.append({"key": "v", "label": "缺 V 分", "tone": "muted",
                     "text": "机构覆盖不到 3 家，估值分算不出来；"
-                            "本批 63 只如此，多为小市值——所以不扣分，看 PB/PS 分位代替"})
+                            f"{n_txt}，多为小市值——所以不扣分，看 PB/PS 分位代替"})
 
     if cyc["is_cycle"] and cyc["position"] == "high":
         out.append({"key": "cycle", "label": "周期高位", "tone": "warn",
@@ -372,7 +374,8 @@ def _highlights(qua: dict, cyc: dict, top: dict, sel: dict, moat: str) -> list[d
     return out[:6]
 
 
-def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None) -> dict:
+def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None,
+             no_v_count: int | None = None) -> dict:
     """一只票的综合评估结果（纯函数：只吃数据，不碰数据库）。
 
     `moat` 是这只票的垄断性标注（`shared.db` 的 `annotation`），由 `build()`
@@ -433,12 +436,12 @@ def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None) -> dict
         # 工具判回避但 Q 没有低于硬线、也没有致命项：降为观察而不是排除。
         # 用户会在个股页看到回避的理由，自己判断它是否已经过去。
         tier = "watch"
-        item["notes"] = _notes(qua, cyc, top, sel)
+        item["notes"] = _notes(qua, cyc, top, sel, no_v_count)
     elif qua["conclusion"].startswith("数据不足"):
         tier = "watch"
-        item["notes"] = _notes(qua, cyc, top, sel)
+        item["notes"] = _notes(qua, cyc, top, sel, no_v_count)
     else:
-        item["notes"] = _notes(qua, cyc, top, sel)
+        item["notes"] = _notes(qua, cyc, top, sel, no_v_count)
         # 未核实**不挡**买入：工具查不到的事不该替人否决（否则第 3 条
         # 永远是 unknown，整页一只都进不来）。核实过、并明确不过的才挡。
         tier = "buy" if item["score"] >= BUY_CUT else "watch"
@@ -464,10 +467,13 @@ def build(rows: list[dict], moats: dict[str, str] | None = None,
         if financials is not None else None
 
     items = []
+    # “缺 V 分”的数量是按**本批**算的，不是写死的 63。先扫一遍再生成 notes，
+    # 单只 evaluate() 不传时退回“本批多只如此”。
+    no_v_count = sum(1 for r in rows if _quality(r)["v"] is None)
     for r in rows:
         sym = str(r.get("symbol") or "").lower()
         gs = _gates.check(fins.get(sym)) if fins is not None else None
-        items.append(evaluate(r, known.get(sym, ""), gs))
+        items.append(evaluate(r, known.get(sym, ""), gs, no_v_count))
 
     def key(it):
         tier = TIERS[it["tier"]]["order"]

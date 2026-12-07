@@ -44,6 +44,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .clock import market_now, market_today
 from .config import ANNOTATION_KIND_MOAT, ANNOTATION_STALE_DAYS, MOAT_TYPES, Config
 
 MOAT_KIND = ANNOTATION_KIND_MOAT
@@ -66,7 +67,7 @@ _EMPTY_MOAT: dict[str, Any] = {
 
 
 def _now() -> str:
-    return dt.datetime.now().isoformat(timespec="seconds")
+    return market_now().isoformat(timespec="seconds")
 
 
 def _split_sources(raw: Any) -> list[str]:
@@ -127,7 +128,7 @@ def row_to_moat(row: Any) -> dict[str, Any]:
     moat_type = normalize_moat_type(row["moat_type"] if "moat_type" in row.keys() else None)
     verified = str(row["verified"] or "") if "verified" in row.keys() else ""
     vdate = _parse_date(verified)
-    stale = bool(vdate and (dt.date.today() - vdate).days > ANNOTATION_STALE_DAYS)
+    stale = bool(vdate and (market_today() - vdate).days > ANNOTATION_STALE_DAYS)
     out = {
         # 「待核实」不是结论：报告里不该出现垄断块，否则等于替没核过的票背书。
         "annotated": moat_type not in ("无标注", "待核实"),
@@ -441,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
             # 没给 verified 就填今天：新录的标注默认"今天核实过"，
             # 否则它会因为 verified 为空而永远不显示「待复核」，也没人知道它多旧。
             if "verified" not in opts:
-                opts["verified"] = dt.date.today().isoformat()
+                opts["verified"] = market_today().isoformat()
             rec = put(conn, symbol, replace=replace, **opts)
             conn.commit()
             print(f"已写入 {path}")

@@ -34,6 +34,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+from .clock import market_now, market_today
 from .config import CALENDAR_NAME, Config
 from .need import Need
 from .sources import eastmoney as em
@@ -83,7 +84,7 @@ def fetch_days(years: int = DEFAULT_YEARS, *, today: str | None = None,
     连续 30 分钟拒连。改用 westock 的日历接口之后反而更对：拿"指数有没有成交"去推
     "市场开没开市"，本来就绕了一层。**指数日线只能当备用证据。**
     """
-    today = today or dt.date.today().isoformat()
+    today = today or market_today().isoformat()
     start = (dt.date.fromisoformat(today) - dt.timedelta(days=365 * years + 10)).isoformat()
     order = ["westock", "szse", "eastmoney"] if source == "auto" else [source]
     errs: list[str] = []
@@ -195,7 +196,7 @@ def check(days: list[str], *, today: str | None = None) -> list[str]:
     （比如 2026-11-13 只有 210 个交易日），拿 [230,260] 去卡它们会误报——第一版
     就是这么写的，于是 `--years 12` 在任何时候都报"2026 年 210 个交易日，明显偏少"。
     """
-    today = today or dt.date.today().isoformat()
+    today = today or market_today().isoformat()
     problems: list[str] = []
     if len(days) < 1000:
         problems.append(f"只有 {len(days)} 个交易日，明显偏少")
@@ -238,7 +239,7 @@ def build(out: Path, *, years: int = DEFAULT_YEARS, today: str | None = None,
     `merge=True` 时与 `out` 里已有的日历**取并集**：备用源只有 5 年，
     不能因为一次"东财被封时的补救运行"把 11 年的日历截成 5 年。
     """
-    today = today or dt.date.today().isoformat()
+    today = today or market_today().isoformat()
     days = set(fetch_days(years, today=today, source=source))
     kept = 0
     if merge and out.exists():
@@ -266,7 +267,7 @@ def build(out: Path, *, years: int = DEFAULT_YEARS, today: str | None = None,
         "days": days,
         # 下面两个键是给 `doctor` 审计的，kline-screen 的旧解析器不读它们
         "source": f"{source}",
-        "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "generated_at": market_now().isoformat(timespec="seconds"),
         "warnings": warnings,
     }
     if not dry_run:

@@ -60,6 +60,8 @@ import threading
 import time
 from pathlib import Path
 
+from stock_data_fetch.clock import market_now, market_today
+
 ROOT = Path(__file__).resolve().parent
 #: 运行日志。原来放在 `output/logs/`，而 `output/` 下只剩这一个用处，
 #: 于是把目录本身删掉、日志直接落在仓库根的 `logs/`（文件名带时间戳，好翻）。
@@ -123,7 +125,8 @@ def load_calendar() -> list[str]:
         return []
 
 
-def pick_date(explicit: str | None, days: list[str]) -> str:
+def pick_date(explicit: str | None, days: list[str],
+              now: dt.datetime | None = None) -> str:
     """定下这次跑哪一天。
 
     `explicit` 为 "today"/None 时按「交易日 + 过了 15:05」取今天，否则取上一个交易日
@@ -146,7 +149,7 @@ def pick_date(explicit: str | None, days: list[str]) -> str:
         raise BadDate("错误：没有交易日历（state/trading_calendar.json）。\n"
                       "      先跑：python3 -m stock_data_fetch.build_calendar")
 
-    now = dt.datetime.now()
+    now = now or market_now()
     today = now.date().isoformat()
     is_trading_today = today in set(days)
     if is_trading_today and now.time() >= dt.time(*CLOSE_GRACE):
@@ -803,7 +806,7 @@ def ensure_calendar(tee: Tee, day_wanted: str | None, auto: bool) -> tuple[str, 
     这正是每周五必须先跑的那一步。
     """
     days = load_calendar()
-    now = dt.datetime.now()
+    now = market_now()
     today = now.date().isoformat()
     stale = (not days) or days[-1] < today
     # 周末不自动更新：周六周日跑一次只会白打一次上游，而日历本来就该停在上周五。
@@ -1206,7 +1209,7 @@ def cmd_backup(args, tee: Tee) -> int:
         return 0
 
     where.mkdir(parents=True, exist_ok=True)
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = market_now().strftime("%Y%m%d-%H%M%S")
     rc = 0
     done = 0
     for name, src in todo:
@@ -1285,9 +1288,9 @@ def interactive() -> int:
             say("请输入 0-7。")
             continue
 
-        day_hint = input(f"基准日（回车=自动，今天 {dt.date.today()}）: ").strip() or None
+        day_hint = input(f"基准日（回车=自动，今天 {market_today()}）: ").strip() or None
 
-        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = market_now().strftime("%Y%m%d-%H%M%S")
         tee = Tee(LOG_DIR / f"run-{stamp}.log", verbose=False)
         try:
             if choice == "1":
@@ -1600,7 +1603,7 @@ def main(argv: list[str] | None = None) -> int:
         args.extra = list(getattr(args, "extra", []) or []) + list(unknown)
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = market_now().strftime("%Y%m%d-%H%M%S")
     tee = Tee(LOG_DIR / f"run-{stamp}.log",
               verbose=bool(getattr(args, "verbose", False)))
     try:

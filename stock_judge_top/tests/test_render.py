@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from stock_judge_top.render import html as html_mod      # noqa: E402
 from stock_judge_top.render import text as text_mod      # noqa: E402
 from stock_judge_top.tests import fixtures as fx               # noqa: E402
 
@@ -32,6 +33,15 @@ class TextReportTest(unittest.TestCase):
         with redirect_stdout(buf):
             text_mod.print_report(r)
         self.assertIn("—", buf.getvalue())
+
+    def test_html_report_survives_missing_code_date(self):
+        """老 report_src / 测试 fixture 可能没有 code/date，不能 500。"""
+        r = fx.result()
+        r.pop("code", None)
+        r.pop("date", None)
+        out = html_mod.html_report(r)
+        self.assertIn("<!DOCTYPE html>", out)
+        self.assertIn("—", out)
 
 
 if __name__ == "__main__":

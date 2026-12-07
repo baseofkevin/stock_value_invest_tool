@@ -371,6 +371,19 @@ class TestFatal(unittest.TestCase):
 
 
 class TestRiskChecks(unittest.TestCase):
+    def test_imputed_goodwill_is_unknown_not_clear(self):
+        """商誉查不到 ≠ 商誉为 0：必须是 unknown，并进入可买阻断。"""
+        annual = helpers.annual_series(5, goodwill=None, goodwill_imputed=True)
+        data = helpers.data_with_annual(annual)
+        checks = score._risk_checks(data)
+        gw = [c for c in checks if c["key"] == "goodwill"][0]
+        self.assertEqual(gw["status"], "unknown")
+        self.assertIn("商誉", gw["detail"])
+        q = score._quality(data)
+        dq = score._data_quality(data, q, checks)
+        self.assertTrue(any("商誉" in b or "goodwill" in b for b in dq["buy_blockers"]),
+                        dq)
+
     def test_always_fourteen_checks(self):
         """无论数据好坏，检查项数量恒为 `RISK_CHECK_COUNT`。
 

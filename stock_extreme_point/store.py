@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from stock_data_fetch.clock import market_now, market_today
+
 import datetime as dt
 import sqlite3
 import sys
@@ -74,7 +76,7 @@ def _tx(conn: sqlite3.Connection):
 
 
 def _now() -> str:
-    return dt.datetime.now().isoformat(timespec="seconds")
+    return market_now().isoformat(timespec="seconds")
 
 
 def write_day(conn: sqlite3.Connection, day: str, rows: list[dict], *,
@@ -251,7 +253,7 @@ def prune(shared: sqlite3.Connection, results: sqlite3.Connection,
     """
     if keep_days <= 0:
         return 0
-    base = today or dt.date.today().isoformat()
+    base = today or market_today().isoformat()
     cutoff = (dt.date.fromisoformat(base) - dt.timedelta(days=keep_days)).isoformat()
     with _tx(shared):
         cur = shared.execute("DELETE FROM price WHERE date < ?", (cutoff,))

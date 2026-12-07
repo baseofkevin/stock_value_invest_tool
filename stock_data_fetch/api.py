@@ -34,8 +34,10 @@ from . import coverage as C
 from . import db, router as R
 from . import sources as S
 from . import stmt
+from .clock import market_now, market_today
 from .config import KLINE_KEEP_BARS, SCAN_RETENTION_DAYS
-from .errors import EmptyResult, InsufficientDepth, MarketOpenError, PartialData
+from .errors import (EmptyResult, HoleUnreachable, InsufficientDepth,
+                     MarketOpenError, PartialData)
 from .need import Need, want
 from .throttle import Throttle
 
@@ -132,7 +134,7 @@ def _locked(state_dir: Path, name: str) -> Iterator[None]:
 def ensure(hub, domain: str, symbol: str, need: Need, *,
            force: bool = False, now: dt.datetime | None = None) -> Range:
     """保证"区间覆盖 + 无阻塞洞 + 够点数"，否则抛。"""
-    now = now or dt.datetime.now()
+    now = now or market_now()
     conn = hub.conn
     throttle = getattr(hub, "throttle", None) or Throttle(hub.cfg)
     rtr = _router(hub, throttle)
@@ -141,12 +143,17 @@ def ensure(hub, domain: str, symbol: str, need: Need, *,
     if C.hit(cov, need):
         _touch(conn, symbol)
         return _range(conn, domain, symbol, need, fetched=False)
+    if cov is not None and cov.partial >= 2 and not force:
+        # 永久缺表：库里再问一次也不会变，直接按数据不足返回，不要进入联网路径。
+        C.verdict(cov, need)
 
     with _locked(hub.cfg.state_dir, f"{domain}__{symbol}"):
         cov = C.read(conn, domain, symbol, need.fp)          # 双检
         if C.hit(cov, need):
             _touch(conn, symbol)
             return _range(conn, domain, symbol, need, fetched=False)
+        if cov is not None and cov.partial >= 2 and not force:
+            C.verdict(cov, need)
 
         if force:
             with db.tx(conn):
@@ -218,6 +225,11 @@ def _pull(hub, rtr: R.Router, domain: str, symbol: str, need: Need,
         why = next((e.message for e in got.errors if e.code == "INCOMPLETE_STMT"), "")
         with db.tx(hub.conn):
             C.mark_partial(hub.conn, domain, symbol, need.fp, why=why, span=seg)
+        cov = C.read(hub.conn, domain, symbol, need.fp)
+        if cov is not None and cov.partial >= 2:
+            raise HoleUnreachable(
+                f"{symbol} 的 {domain} 数据不足：上游永久缺表（{why or '缺表'}），"
+                "已停止重取", domain=domain, symbol=symbol)
         # 缺表时**一行都没写**（见下面的入库口校验），别照抄"已落库"那句。
         tail = "残缺数据未入库，补齐后才会写" if why else "已取到的部分已落库"
         raise PartialData(
@@ -260,6 +272,11 @@ def _pull(hub, rtr: R.Router, domain: str, symbol: str, need: Need,
         with db.tx(hub.conn):
             C.mark_partial(hub.conn, domain, symbol, need.fp, why=why,
                            span=(rows[0].get("period"), rows[-1].get("period")))
+        cov = C.read(hub.conn, domain, symbol, need.fp)
+        if cov is not None and cov.partial >= 2:
+            raise HoleUnreachable(
+                f"{symbol} 的 {domain} 数据不足：连续多次缺表（{why}），已停止重取",
+                domain=domain, symbol=symbol)
         raise PartialData(
             f"{symbol} 的 {domain} 三表不齐（{why}）：上游这次只回了部分报表，"
             "残缺数据未入库（否则会覆盖掉库里的完整原文），下次运行会重取",
@@ -455,7 +472,7 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
     「工具想要的历史比 GC 保留深度还深」时才被打破，`force` 就是那个口子：
     调用方自己按 250 根切窗（上游单只单次上限），这里只管取与落库。
     """
-    now = now or dt.datetime.now()
+    now = now or market_now()
     conn = hub.conn
     throttle = getattr(hub, "throttle", None) or Throttle(hub.cfg)
     rtr = _router(hub, throttle)
@@ -867,7 +884,7 @@ def prune_scan(hub, keep_days: int | None = None,
         keep = int(db.meta_get(hub.conn, "scan_retention_days") or SCAN_RETENTION_DAYS)
     if keep <= 0:
         return 0
-    base = today or hub.target or dt.date.today().isoformat()
+    base = today or hub.target or market_today().isoformat()
     cutoff = (dt.date.fromisoformat(base) - dt.timedelta(days=keep)).isoformat()
     try:
         with db.tx(hub.conn):
@@ -902,10 +919,10 @@ def prune_kline(hub, keep_bars: int | None = None,
     **覆盖记录跟着改**：删掉旧 bar 后 `cov.start` 会指向一个已经不存在的日期。
     不处理的话，`missing_segments` 的"到期缺口"分支（读 `hole_detail`）还会去补
     那些刚被删掉的日期，天天白打上游。所以同一事务里把 `start_date` / `n` 按实际
-    重数，并把 `hole_detail` 清空——真的缺口会在下一次 `merge()` 里被 `recount_holes`
-    重新发现，不需要我们在这里维护。
+    重数，并用 `recount_holes` 按日历重算保留区间内的缺口——不能清空 `hole_detail`，
+    那会把保留区间内真实缺的交易日洗白，`hit()` 随后拿有洞的数据当完整数据。
 
-    `keep_bars` 缺省用 `config.KLINE_KEEP_BARS`（400）。`today` 用 `hub.target`：
+    `keep_bars` 缺省用 `config.KLINE_KEEP_BARS`（800）。`today` 用 `hub.target`：
     补跑历史时"保留最近 N 根"是相对那个日期的，用真实今天会误删补跑窗口。
 
     失败不抛，理由同 `prune_scan`。
@@ -923,14 +940,20 @@ def prune_kline(hub, keep_bars: int | None = None,
     cutoff = days[-keep]
     try:
         with db.tx(hub.conn):
+            # 先记下会被裁剪的票：UPDATE 只改 start/n，缺口在下面按日历重算。
+            syms = [r[0] for r in hub.conn.execute(
+                "SELECT symbol FROM coverage WHERE domain='kline' "
+                "AND start_date IS NOT NULL AND start_date < ?", (cutoff,))]
             cur = hub.conn.execute("DELETE FROM kline WHERE date < ?", (cutoff,))
             hub.conn.execute(
                 "UPDATE coverage SET "
                 "  start_date = (SELECT MIN(date) FROM kline k WHERE k.symbol = coverage.symbol),"
-                "  n          = (SELECT COUNT(*)   FROM kline k WHERE k.symbol = coverage.symbol),"
-                "  holes      = 0, hole_detail = '[]' "
+                "  end_date   = (SELECT MAX(date) FROM kline k WHERE k.symbol = coverage.symbol),"
+                "  n          = (SELECT COUNT(*)   FROM kline k WHERE k.symbol = coverage.symbol) "
                 "WHERE domain = 'kline' AND start_date IS NOT NULL AND start_date < ?",
                 (cutoff,))
+            for sym in syms:
+                C.recount_kline_symbol(hub.conn, cal, sym)
         n = cur.rowcount or 0
     except Exception as e:                   # noqa: BLE001 - 清理失败不该阻断运行
         log.warning("kline 清理失败（不影响本次结果）：%s", e)
@@ -1458,7 +1481,7 @@ def _watermark(conn, domain: str, rows: list[dict]) -> None:
 # ---------------------------------------------------------------- 小工具
 
 def _now() -> str:
-    return dt.datetime.now().isoformat(timespec="seconds")
+    return market_now().isoformat(timespec="seconds")
 
 
 def _rel_diff(a, b) -> float:

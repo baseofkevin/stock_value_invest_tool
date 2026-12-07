@@ -27,7 +27,6 @@ import os
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +37,7 @@ from screen.batch import CsvError, read_csv_table  # noqa: E402
 from screen.compute import build_report_data  # noqa: E402
 from screen.fetch import (DataError, close_hub, fetch_all, load_bundle,  # noqa: E402
                           normalize_code, set_quiet)
+from stock_data_fetch.clock import market_today  # noqa: E402
 from screen.score import compute_scores  # noqa: E402
 from screen.validate import ScreenError, SkipStock, validate
 from screen.detail import build_detail  # noqa: E402
@@ -302,7 +302,7 @@ def _save_results(results: dict[str, ReportResult], target_date: str | None,
         return
     # 有结果、但拿不到 payload 的（数据缺口太大）如实记成失败。
     results_db.save("quality", rows,
-                    target_date or datetime.now().date().isoformat(),
+                    target_date or market_today().isoformat(),
                     argv="stock_quality_screen", kind=kind,
                     n_fail=len(results) - len(rows))
 
@@ -367,16 +367,20 @@ def _run_batch(args: argparse.Namespace) -> int:
         target_date = _resolve_date(args.from_select)
         items = _items_from_results(target_date)
         source = f"结果库 选股 {target_date or '最近一次'}"
+        save_kind = "batch"
     else:
         # CSV 模式也必须有一个基准日做续跑键：interrupt 后结果按今天落库，
         # 再跑同一份 CSV 才能 `_existing()` 命中并跳过已算完的票。
-        target_date = datetime.now().date().isoformat()
+        target_date = market_today().isoformat()
         try:
             items = _items_from_csv(args.csv_input)
         except CsvError as exc:
             print(f"错误：{exc}", file=sys.stderr)
             return 2
         source = os.path.basename(args.csv_input)
+        # 用户自备 CSV 不是周五正式批次：单独记 kind，看板清理非周五 batch 时
+        # 不会误删；个股页仍能按 symbol 读到最后一份。
+        save_kind = "csv"
     if not items:
         print("错误：名单是空的，没有可算的股票", file=sys.stderr)
         return 2
@@ -452,7 +456,7 @@ def _run_batch(args: argparse.Namespace) -> int:
                 future.cancel()
             pool.shutdown(wait=False, cancel_futures=True)
             # 已算完的先写库：不写的话这一批等于白跑
-            _save_results(results, target_date)
+            _save_results(results, target_date, kind=save_kind)
             print("\n已中断：已完成的结果已写入 results.db；"
                   "重新运行会跳过库里已有的票。", file=sys.stderr)
             sys.stdout.flush()
@@ -461,7 +465,7 @@ def _run_batch(args: argparse.Namespace) -> int:
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
 
-    _save_results(results, target_date)
+    _save_results(results, target_date, kind=save_kind)
 
     ok = sum(1 for r in results.values() if r.data or r.payload)
     skipped = sum(1 for r in results.values() if r.skipped)

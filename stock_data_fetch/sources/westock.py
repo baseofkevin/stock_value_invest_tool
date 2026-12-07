@@ -48,6 +48,7 @@ import urllib.request
 from pathlib import Path
 
 from .. import stmt
+from ..clock import market_today
 from ..errors import EmptyResult, SourceUnavailable
 from ..need import Need
 from .base import BatchError, Got
@@ -642,7 +643,7 @@ def _years_for(start: str | None) -> int:
     if not start:
         return 11
     try:
-        days = (dt.date.today() - dt.date.fromisoformat(start)).days
+        days = (market_today() - dt.date.fromisoformat(start)).days
     except ValueError:
         return 11
     return max(11, days // 365 + 2)

@@ -57,8 +57,10 @@ def report_input(r):
 
 def html_report(r):
     name = r.get("name") or ""
-    code = r["code"]
-    date = r["date"]
+    # 老行/测试 fixture 的 report_src 可能缺 code/date；这里不能硬取键。
+    # 实时渲染失败会退回入库快照，但少一个字段不该让整份报告打不开。
+    code = r.get("code") or r.get("symbol") or "—"
+    date = r.get("date") or "—"
     kline = r.get("kline") or {}
     loc = r.get("local") or {}
     display_name = name if name else code

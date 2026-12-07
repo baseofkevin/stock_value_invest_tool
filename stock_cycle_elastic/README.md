@@ -664,12 +664,12 @@ python3 -m unittest discover -s tests -t .
 
 **全程离线**：共享库被 mock 成 `fake_hub()`，fixture 快照落盘（`tests/fixtures/`）。
 
-**11 个文件，合计 419 项**（2026-11-23 实跑 `Ran 419 tests ... OK`）：
+**13 个文件，合计 450 项**（2026-12-07 实跑 `Ran 450 tests ... OK`）：
 
 | 文件 | 用例 | 覆盖 |
 |---|---:|------|
 | `test_decide.py` | 74 | 阈值组合、金融企业、历史不足、`na` 分支、枚举完备性 |
-| `test_cli.py` | 72 | 参数、退出码、批量编排、`--from-select` 与续跑 |
+| `test_cli.py` | 73 | 参数、退出码、批量编排、`--from-select` 与续跑 |
 | `test_util.py` | 46 | stdev / median / 中位秩分位 |
 | `test_metrics_position.py` | 37 | 判断③、中位秩边界 |
 | `test_metrics_elastic.py` | 36 | 判断②、分母保护、极值裁剪、跨零占比 |
@@ -679,6 +679,8 @@ python3 -m unittest discover -s tests -t .
 | `test_codes.py` | 26 | 代码归一化、东方财富 URL |
 | `test_config_contract.py` | 26 | 参数契约、防漂移、无输出目录、无直连上游 |
 | `test_fmt.py` | 11 | 数值格式化、边界保护（`nan`/`inf` → `—`）、展示不翻转标签 |
+| `test_rise.py` | 23 | 涨幅分布、阶段划分 |
+| `test_render_rise.py` | 7 | 涨幅图渲染契约 |
 
 > 原版 `test_fetch.py` 里有 44 个用例测的是节流、退避分档、解析重试
 > —— 这些机制已迁到 `stock_data_fetch`，由共享库自己的测试覆盖。

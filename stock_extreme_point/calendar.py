@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+from stock_data_fetch.clock import market_now
+
 import datetime as dt
 import json
 from bisect import bisect_right
@@ -63,7 +65,7 @@ def target(cal: Calendar, now: dt.datetime | None = None) -> str:
     "今天不是交易日"、"日历还没更新到今天"三种情形。
     宁可少取一天，也别去问上游一个还没发布的日子（只会得到"返回数据为空"）。
     """
-    now = now or dt.datetime.now()
+    now = now or market_now()
     today = now.date().isoformat()
     grace = now.replace(hour=config.CLOSE_GRACE[0], minute=config.CLOSE_GRACE[1],
                         second=0, microsecond=0)

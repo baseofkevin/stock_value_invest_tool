@@ -18,6 +18,7 @@ import sqlite3
 from dataclasses import dataclass, field, replace
 
 from .calendar import TradingCalendar
+from .clock import MARKET_TZ, market_now
 from .errors import HoleUnreachable, InsufficientDepth, PartialData
 from .need import Need
 
@@ -81,9 +82,14 @@ class Hole:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Hole":
+        def _int(v) -> int:
+            try:
+                return int(v or 0)
+            except (TypeError, ValueError):
+                return 0
         return cls(start=d.get("from") or d.get("start") or "",
                    end=d.get("to") or d.get("end") or "",
-                   n=int(d.get("n") or 0), retry=int(d.get("retry") or 0),
+                   n=_int(d.get("n")), retry=_int(d.get("retry")),
                    next_try_at=d.get("next_try_at"), cls=d.get("cls") or "retry",
                    reason=d.get("reason") or "no_data")
 
@@ -105,9 +111,16 @@ def hole_is_waiting(h: Hole, now: dt.datetime) -> bool:
     if h.permanent or not h.next_try_at:
         return False
     try:
-        return now < dt.datetime.fromisoformat(h.next_try_at)
+        target = dt.datetime.fromisoformat(h.next_try_at)
     except ValueError:                              # pragma: no cover - 脏数据就当到期
         return False
+    # 老库写的是 naive 时间戳，新代码用带 +08:00 的市场时钟；两者不能直接比。
+    # 统一按市场时区解释（老数据本来就是在同一台中国时区的机器上写的）。
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=MARKET_TZ)
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=MARKET_TZ)
+    return now < target
 
 
 # ---------------------------------------------------------------- Coverage
@@ -123,6 +136,7 @@ class Coverage:
     holes: int = 0
     detail: list[Hole] = field(default_factory=list)
     partial: int = 0
+    """0=完整；1=上次不完整（可重试）；2=永久缺表（已停止重取）。"""
     src: str | None = None
     updated_at: str | None = None
 
@@ -188,7 +202,10 @@ def miss_reasons(cov: Coverage | None, need: Need) -> list[str]:
         # 对着一条残缺缓存反复重试，而缓存里就是缺的。见 `mark_partial`。
         gaps = [h.reason.split(":", 1)[1] for h in cov.detail
                 if h.reason.startswith("missing_stmt:")]
-        if gaps:
+        if cov.partial >= 2:
+            out.append("上游永久缺表，已停止重取（数据不足）"
+                       + (f"：{gaps[-1]}" if gaps else ""))
+        elif gaps:
             out.append(f"上次取数不完整（{gaps[-1]}）")
         else:
             out.append("上次取数被限频截断")
@@ -225,6 +242,11 @@ def verdict(cov: Coverage | None, need: Need) -> Coverage:
 
     if cov is None:
         raise InsufficientDepth(f"{where}：库里没有覆盖记录", domain=need.domain)
+    if cov.partial >= 2:
+        # 永久缺表不是“下次会好”的限频截断：再重取也不会变。抛 HoleUnreachable
+        # 让调用方按“数据不足/可跳过”处理，避免每轮都白打上游。
+        raise HoleUnreachable(f"{where}：数据不足，{reasons}", domain=need.domain,
+                              symbol=cov.symbol)
     if cov.partial:
         raise PartialData(f"{where}：{reasons}", domain=need.domain, symbol=cov.symbol)
     if cov.blocking:
@@ -288,10 +310,32 @@ def recount_holes(cal: TradingCalendar, have: set[str], start: str | None,
         if prev is None:
             detail.append(Hole(a, b, n=cal.count(a, b)))
         elif fs and fe and fs <= a and b <= fe and not prev.permanent:
-            detail.append(prev.bump(now or dt.datetime.now()))   # 刚要过这一段，还是缺
+            detail.append(prev.bump(now or market_now()))   # 刚要过这一段，还是缺
         else:
             detail.append(prev)
     return len(detail), detail
+
+
+def recount_kline_symbol(conn: sqlite3.Connection, cal: TradingCalendar,
+                         symbol: str, fp: str = "fq=raw") -> Coverage | None:
+    """按交易日历重算一只票的 K 线覆盖与缺口（只改 K 线域）。
+
+    `prune_kline` / `maintain --apply` 删掉旧 bar 后调用。不能简单写 `holes=0`：
+    保留区间内真实缺的交易日也会被洗白，`hit()` 随后把有洞的数据当完整数据。
+    """
+    cov = read(conn, "kline", symbol, fp)
+    if cov is None:
+        return None
+    dates = {r[0] for r in conn.execute(
+        "SELECT date FROM kline WHERE symbol=?", (symbol,))}
+    if not dates:
+        return cov
+    start, end = min(dates), max(dates)
+    holes, detail = recount_holes(cal, dates, start, end, cov.detail)
+    cov.start, cov.end, cov.n = start, end, len(dates)
+    cov.holes, cov.detail = holes, detail
+    write(conn, cov)
+    return cov
 
 
 # ---------------------------------------------------------------- 待补区间
@@ -327,7 +371,7 @@ def missing_segments(cov: Coverage | None, need: Need, cal: TradingCalendar,
       于是首次运行一次都不打上游，直接报"库里没有覆盖记录"。
     - `dividend` 的 `need.end` 是 `None`（除权日没有上界），同理返回空列表。
     """
-    now = now or dt.datetime.now()
+    now = now or market_now()
 
     if need.domain in POINT_DOMAINS:
         # 一股一份：要么整份重取，要么不用取（`hit` 已经判过了）。没有"补一段"这回事。
@@ -379,7 +423,7 @@ def merge(conn: sqlite3.Connection, *, cal: TradingCalendar, need: Need, symbol:
       不保留旧边界：K 线是会滚动删除的，保留旧 `start` 会在 GC 之后重算出一个
       "老数据被删了"的假缺口，且这个假缺口要重试 6 次才变 permanent。
     """
-    now = now or dt.datetime.now()
+    now = now or market_now()
     stamp = now.isoformat(timespec="seconds")
     spec = DOMAIN_SPEC.get(need.domain)
     if spec is None:
@@ -431,7 +475,7 @@ def merge_point(conn: sqlite3.Connection, *, domain: str, symbol: str, as_of: st
     `n` 默认 1（"这一份拿到了"），`scan` 传真实行数——`doctor` 的深度检查与
     `probe` 的横截面探针都要看它，写死 1 会让"只回来 3 只票"看起来和 5026 只一样正常。
     """
-    stamp = (now or dt.datetime.now()).isoformat(timespec="seconds")
+    stamp = (now or market_now()).isoformat(timespec="seconds")
     cov = Coverage(domain=domain, symbol=symbol, fp=fp, start=as_of, end=as_of,
                    n=max(1, int(n)), holes=0, detail=[], partial=0, src=src, updated_at=stamp)
     write(conn, cov)
@@ -440,7 +484,7 @@ def merge_point(conn: sqlite3.Connection, *, domain: str, symbol: str, as_of: st
 
 def write(conn: sqlite3.Connection, cov: Coverage) -> None:
     """写回一行覆盖。`updated_at` 缺省填当下——调用方不必为了一个时间戳去拼 `Coverage`。"""
-    stamp = cov.updated_at or dt.datetime.now().isoformat(timespec="seconds")
+    stamp = cov.updated_at or market_now().isoformat(timespec="seconds")
     conn.execute(
         "INSERT INTO coverage(domain,symbol,fp,start_date,end_date,n,holes,hole_detail,"
         "partial,src,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
@@ -463,22 +507,35 @@ def mark_partial(conn: sqlite3.Connection, domain: str, symbol: str, fp: str,
     可能是"这次只回了资产负债表"。现在把原因和区间写进 `hole_detail`（`reason` 以
     `missing_stmt:` 开头），下次 `miss_reasons()` 能照实说，`doctor` 也看得见。
 
-    洞的 `cls` 用 `retry`：它是"再问一次可能就好了"，不是永久缺陷。数据补齐后
-    `merge()` 会按 `partial=0` + `detail=[]` 整个重写，这条记录随之消失——不需要
-    额外的清理逻辑。同一只票重复标记时只留最新一条，避免每跑一次多一条。
+    前两次仍用 `retry`（再问一次可能就好）；连续第 3 次同一只票仍缺表时，
+    洞转 `permanent`、`partial=2`，`ensure()` 直接拒绝联网，`verdict()` 抛
+    `HoleUnreachable`（工具据此输出"数据不足"）。这不是永久缺陷的断言，而是
+    "上游历史数据不会因为多问几遍长出来"的止损。`force=True` / `clear_holes()`
+    会把 `partial` 一起归零，给显式重试留口子。数据补齐后 `merge()` 会按
+    `partial=0` + `detail=[]` 整个重写，记录随之消失。
     """
     cov = read(conn, domain, symbol, fp)
     if cov is None:
         cov = Coverage(domain=domain, symbol=symbol, fp=fp)
-    cov.partial = 1
+    prev = next((h for h in cov.detail
+                 if h.reason.startswith("missing_stmt:")), None)
+    retry = (prev.retry + 1) if prev else 0
+    # 连续 3 次运行都缺同一张表，就不再把它当“下次可能好”：上游历史数据
+    # 不会因为多问几遍长出来。partial=2 是永久缺表标记，`ensure` 直接拒绝
+    # 联网，`verdict` 抛 HoleUnreachable（工具输出“数据不足”）。
+    permanent = retry >= 2
+    cov.partial = 2 if permanent else 1
     if why:
         start, end = span if span else (None, None)
         hole = Hole(start=start or cov.start or "", end=end or cov.end or "",
-                    n=0, cls="retry", reason=f"missing_stmt:{why}")
+                    n=0, retry=retry,
+                    cls="permanent" if permanent else "retry",
+                    next_try_at=None,
+                    reason=f"missing_stmt:{why}")
         cov.detail = [h for h in cov.detail
                       if not h.reason.startswith("missing_stmt:")] + [hole]
         cov.holes = len(cov.detail)
-    cov.updated_at = (now or dt.datetime.now()).isoformat(timespec="seconds")
+    cov.updated_at = (now or market_now()).isoformat(timespec="seconds")
     write(conn, cov)
 
 
@@ -489,6 +546,7 @@ def clear_holes(conn: sqlite3.Connection, domain: str, symbol: str, fp: str) -> 
         return
     cov.detail = []
     cov.holes = 0
+    cov.partial = 0
     write(conn, cov)
 
 
@@ -521,7 +579,7 @@ def settle(conn: sqlite3.Connection, domain: str, symbol: str, fp: str,
             out.append(h)
     if changed:
         cov.detail = out
-        cov.updated_at = (now or dt.datetime.now()).isoformat(timespec="seconds")
+        cov.updated_at = (now or market_now()).isoformat(timespec="seconds")
         write(conn, cov)
     return changed
 
@@ -539,5 +597,5 @@ def touch_access(conn: sqlite3.Connection, symbol: str, now: dt.datetime | None 
     滚动裁剪已经够用，股票级回收只在"几千只票的库里绝大多数再也不会被看"
     时才划算。见 `stock_data_fetch/README.md` §10「已知遗留」。
     """
-    stamp = (now or dt.datetime.now()).isoformat(timespec="seconds")
+    stamp = (now or market_now()).isoformat(timespec="seconds")
     conn.execute("UPDATE stock SET last_access_at=? WHERE symbol=?", (stamp, symbol))

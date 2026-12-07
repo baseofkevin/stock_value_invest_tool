@@ -763,12 +763,17 @@ def _risk_checks(data: dict[str, Any]) -> list[dict[str, Any]]:
 
     # 13 商誉（20% 警惕 / 30% 高危）
     gw, eq = latest.get("goodwill"), latest.get("equity")
-    if gw is None or eq in (None, 0):
-        add("goodwill", "安全", "商誉", "unknown", "商誉或净资产字段缺失", "高")
+    if gw is None or eq in (None, 0) or latest.get("goodwill_imputed"):
+        # “接口没返回商誉”不是“商誉为 0”。这里必须保留 unknown：
+        # 0 会算成 0% 风险并判 clear，而 goodwill 是 BUY_CRITICAL_CHECKS，
+        # clear 不会进入 buy_blockers，等于给未知风险开了买入通道。
+        detail = ("商誉字段缺失（接口未返回，已按未知处理，建议核对年报）"
+                  if latest.get("goodwill_imputed")
+                  else "商誉或净资产字段缺失")
+        add("goodwill", "安全", "商誉", "unknown", detail, "高")
     else:
         ratio = gw / eq
-        detail = f"商誉/归母净资产 = {_p(ratio * 100)}" + (
-            "（接口未返回商誉，按 0 处理，建议核对年报）" if latest.get("goodwill_imputed") else "")
+        detail = f"商誉/归母净资产 = {_p(ratio * 100)}"
         if ratio > config.GOODWILL_EQUITY_HIT:
             status = "hit"
         elif ratio > config.GOODWILL_EQUITY_WATCH:

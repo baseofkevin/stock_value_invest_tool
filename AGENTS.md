@@ -45,12 +45,12 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 # ② 路由里没有 SQL：应零命中
 grep -rn "SELECT \|INSERT \|UPDATE " web/app.py
 
-# ③ 六个包的测试全绿
+# ③ 七套测试全绿（看板 / run.py / 跨模块 + 六个工具包）
 python3 -m unittest discover -s tests -t .
 python3 -m stock_extreme_point.tests && python3 -m stock_data_fetch.tests
 python3 -m stock_kline_screen.tests && python3 -m stock_judge_top.tests
-(cd stock_cycle_elastic && python3 -m unittest discover -s tests -t .)   # 419 项
-(cd stock_quality_screen && python3 -m unittest discover -s tests -t .)  # 283 项
+(cd stock_cycle_elastic && python3 -m unittest discover -s tests -t .)
+(cd stock_quality_screen && python3 -m unittest discover -s tests -t .)
 ```
 
 **测试红了不许交付**，也不许用"跟这次改动无关"绕过——先确认是不是你引起的，再解释。

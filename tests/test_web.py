@@ -861,11 +861,14 @@ class TestReviewRules(unittest.TestCase):
         self.assertGreaterEqual(item["score"], review.BUY_CUT)   # 分数照算，只是不进挡
 
     def test_missing_v_does_not_block_buy(self):
-        """V 缺失不再一票否决——缺 V 的 63 只里 60 只市值<200 亿。"""
+        """V 缺失不再一票否决，也不许把“本批 63 只”这种旧样本数字写死。"""
         from web import review
         item = review.evaluate(self._row(q=70.0, v=None))
         self.assertEqual(item["tier"], "buy")
-        self.assertIn("缺 V 分", [g["label"] for g in item["notes"]])
+        notes = [g for g in item["notes"] if g["label"] == "缺 V 分"]
+        self.assertTrue(notes)
+        self.assertIn("本批多只如此", notes[0]["text"])
+        self.assertNotIn("63", notes[0]["text"])
 
     def test_trend_weak_penalises_but_does_not_veto(self):
         """毛利率走弱只扣 2 分：7 分 → 5 分，仍在优先研究里。"""
@@ -1089,10 +1092,10 @@ class TestNavAndLinks(WebCase):
         self.assertNotIn("<script src=", html)
         self.assertEqual(self.client().get("/dataflow.svg").status_code, 404)
 
-    def test_select_names_are_not_links(self):
-        """选股页的名称不点：那一页看的是"名单和排序依据"，不需要跳走。"""
+    def test_select_names_are_links(self):
+        """选股页的名称可点：点进去看这只票的个股结论与工具明细。"""
         html = self.client().get("/select").get_data(as_text=True)
-        self.assertNotIn("/stock/sh600019", html)
+        self.assertIn("/stock/sh600019", html)
         self.assertIn("宝钢股份", html)
         # 长表在固定框里滚；图表联动靠行上的 data-*。
         self.assertIn('class="stock-scroll select-scroll"', html)
@@ -1305,15 +1308,15 @@ class TestStockReports(WebCase):
         self.assertIn("宝钢股份", html)
         self.assertNotIn("入库快照标题", html)          # 快照没有混进来
 
-    def test_report_route_falls_back_when_render_fails(self):
-        """入参坏了（这里故意缺 code/date）→ 退回快照，不能 500、不能白页。"""
+    def test_report_route_tolerates_missing_code_date(self):
+        """入参缺 code/date 也要能现画，不能 500，也不必退回快照。"""
         client = self.client()
         self._save_with_src("top", "sh600019", {"动量的状态": "低位"},
                             title="兜底快照", body="<p>还能看</p>")
         resp = client.get("/stock/sh600019/report/top")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.headers.get("X-Report-Rendered"), "snapshot")
-        self.assertIn("兜底快照", resp.get_data(as_text=True))
+        self.assertEqual(resp.headers.get("X-Report-Rendered"), "live")
+        self.assertIn("—", resp.get_data(as_text=True))
 
     def test_stock_page_marks_live_vs_snapshot(self):
         """标签栏要能看出这份报告是现画的还是入库旧稿。"""
@@ -2098,6 +2101,21 @@ class TestFridayBatches(WebCase):
             self.assertEqual(singles, 4)
             # 再跑一次：没有可删的，不该报错也不该动周五那批
             self.assertEqual(results_db.prune_test_batches(conn, apply=True)["runs"], 0)
+        finally:
+            conn.close()
+
+    def test_prune_keeps_user_csv_batches(self):
+        """用户自备 CSV 的批量（kind='csv'）不是试跑，清理非周五 batch 时不许删。"""
+        self._two_batches()
+        _save_demo(self.db_path, date="2026-11-12", kind="csv")
+        conn = results_db.connect(self.db_path)
+        try:
+            preview = results_db.prune_test_batches(conn, apply=False)
+            self.assertNotIn("2026-11-12", preview["dates"])
+            results_db.prune_test_batches(conn, apply=True)
+            left = conn.execute(
+                "select count(*) from run where kind='csv'").fetchone()[0]
+            self.assertEqual(left, 4, "CSV 批次的四行结果应完整保留")
         finally:
             conn.close()
 

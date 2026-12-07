@@ -46,6 +46,8 @@
 
 from __future__ import annotations
 
+from ..clock import market_today
+
 import datetime as dt
 import http.client
 import json
@@ -156,7 +158,7 @@ def _fetch_one(symbol: str, need: Need, *,
     （westock 的 `fq=qfq` 就是等差）会天然差 `派现/股价`，那不是在查错。
     """
     beg = (need.start or "1990-01-01").replace("-", "")
-    end = (need.end or dt.date.today().isoformat()).replace("-", "")
+    end = (need.end or market_today().isoformat()).replace("-", "")
     params = {
         "secid": secid(symbol), "ut": UT,
         "fields1": "f1,f2,f3,f4,f5,f6",
@@ -258,7 +260,7 @@ def _mainop(codes: list[str], need: Need) -> Got:
     """主营构成。整份 JSON 塞进 `snapshot.payload`——它的字段（分产品/分地区/分行业）
     随上游变，建表就是给自己挖迁移坑（`SCHEMA` §3）。"""
     years = int(need.extra.get("mainop_years") or 4)
-    since = f"{dt.date.today().year - years}-12-31"
+    since = f"{market_today().year - years}-12-31"
     got = Got()
     for sym in codes:
         raw = _datacenter("RPT_F10_FN_MAINOP", MAINOP_COLS,

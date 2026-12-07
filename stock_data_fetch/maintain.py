@@ -50,7 +50,9 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from . import coverage as C
 from . import db
+from .calendar import TradingCalendar
 from .config import Config, KLINE_KEEP_BARS, SCAN_RETENTION_DAYS, SCHEMA_VERSION
 
 
@@ -92,9 +94,9 @@ def audit(conn: sqlite3.Connection) -> dict:
         "objects": {k: round(v / 1e6, 2) for k, v in
                     sorted(sizes.items(), key=lambda kv: -kv[1]) if v > 1e5},
         "rows": counts,
-        "kline_bars_per_symbol": conn.execute(
+        "kline_bars_per_symbol": tuple(conn.execute(
             "SELECT MIN(c), CAST(AVG(c) AS INT), MAX(c) FROM "
-            "(SELECT COUNT(*) c FROM kline GROUP BY symbol)").fetchone(),
+            "(SELECT COUNT(*) c FROM kline GROUP BY symbol)").fetchone()),
         "kline_symbols": conn.execute(
             "SELECT COUNT(DISTINCT symbol) FROM kline").fetchone()[0],
         "cov_orphan_fp": orphan,
@@ -104,12 +106,14 @@ def audit(conn: sqlite3.Connection) -> dict:
             "SELECT COUNT(*) FROM finance WHERE raw_json IS NOT NULL").fetchone()[0],
         "scan_days": conn.execute(
             "SELECT COUNT(DISTINCT date) FROM scan").fetchone()[0],
-        "scan_span": conn.execute("SELECT MIN(date), MAX(date) FROM scan").fetchone(),
+        "scan_span": (lambda r: tuple(r) if r else None)(
+            conn.execute("SELECT MIN(date), MAX(date) FROM scan").fetchone()),
     }
 
 
 def apply(conn: sqlite3.Connection, *, scan_days: int = SCAN_RETENTION_DAYS,
-          kline_bars: int = KLINE_KEEP_BARS, verbose: bool = True) -> dict:
+          kline_bars: int = KLINE_KEEP_BARS, verbose: bool = True,
+          calendar_path: Path | None = None) -> dict:
     """执行清理。返回每一步做了什么。"""
     did: dict = {}
 
@@ -166,12 +170,18 @@ def apply(conn: sqlite3.Connection, *, scan_days: int = SCAN_RETENTION_DAYS,
             conn.execute(
                 "UPDATE coverage SET "
                 "  start_date = (SELECT MIN(date) FROM kline k WHERE k.symbol = coverage.symbol),"
-                "  n          = (SELECT COUNT(*)   FROM kline k WHERE k.symbol = coverage.symbol),"
-                "  holes = 0, hole_detail = '[]' "
+                "  end_date   = (SELECT MAX(date) FROM kline k WHERE k.symbol = coverage.symbol),"
+                "  n          = (SELECT COUNT(*)   FROM kline k WHERE k.symbol = coverage.symbol) "
                 "WHERE domain='kline' AND start_date IS NOT NULL AND start_date < ?", (cut,))
         did["prune_kline"] = deleted_kline
+
+        # 删掉的是**区间起点之前**的 K 线，原先落在 start..cut 里的缺口已经被一起删掉。
+        # 这里必须按交易日历重算洞，不能简单 `holes=0`：那会把保留区间内真实缺的
+        # 交易日也一起洗白，`hit()` 随后就会拿一份有洞的数据当完整数据用。
+        did["kline_holes"] = _recount_kline_holes(conn, calendar_path)
     else:
         did["prune_kline"] = 0
+        did["kline_holes"] = "skipped（未触发 K 线裁剪）"
 
     # ⑤ VACUUM：真正把腾出来的页还给文件系统（必须在事务外）
     did["vacuum"] = "skipped"
@@ -181,6 +191,29 @@ def apply(conn: sqlite3.Connection, *, scan_days: int = SCAN_RETENTION_DAYS,
     except sqlite3.Error as e:
         did["vacuum"] = f"失败：{e}"
     return did
+
+
+def _recount_kline_holes(conn: sqlite3.Connection,
+                         calendar_path: Path | None = None) -> str:
+    """按交易日历重算每只票的 K 线缺口，保留旧洞的退避信息。
+
+    `prune_kline` 只删 `cut` 之前的数据，保留区间内本来缺的交易日**没有**被删；
+    统一写 `holes=0` 会让这些真实缺口从 coverage 里消失，`hit()` 就会误判完整。
+    日历不可用时宁可不改洞（留着旧记录），也不要把洞洗白。
+    """
+    try:
+        cal = TradingCalendar.load(calendar_path or Config.from_env().calendar_path)
+    except Exception as exc:                       # noqa: BLE001
+        return f"skipped（日历不可用：{exc}）"
+
+    syms = [r[0] for r in conn.execute(
+        "SELECT symbol FROM coverage WHERE domain='kline' AND fp='fq=raw'")]
+    changed = 0
+    with db.tx(conn):
+        for sym in syms:
+            if C.recount_kline_symbol(conn, cal, sym) is not None:
+                changed += 1
+    return f"recounted {changed} symbols"
 
 
 def _print(a: dict) -> None:
@@ -228,7 +261,8 @@ def main(argv: list[str] | None = None) -> int:
         if not a.apply:
             return 0
         print("\n开始清理 ...")
-        did = apply(conn, scan_days=a.scan_days, kline_bars=a.kline_bars)
+        did = apply(conn, scan_days=a.scan_days, kline_bars=a.kline_bars,
+                    calendar_path=cfg.calendar_path)
         for k, v in did.items():
             print(f"  {k}: {v}")
         after = audit(conn)

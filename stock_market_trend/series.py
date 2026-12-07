@@ -33,6 +33,8 @@
 
 from __future__ import annotations
 
+from stock_data_fetch.clock import market_today
+
 import datetime as dt
 import sqlite3
 import statistics
@@ -333,7 +335,7 @@ def day_series(n: int = TURNOVER_DAYS, db: str | Path | None = None,
     low, high, heavy = low[cut], high[cut], heavy[cut]
     ranks = ranks[offset:]
 
-    ref = today or dt.date.today().isoformat()
+    ref = today or market_today().isoformat()
     last_date = str(rows[-1][0])
     recent = vals[-win:]
     return {

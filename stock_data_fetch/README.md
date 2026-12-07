@@ -608,6 +608,17 @@ partial                     → PartialData          （限频截断，已取到
 
 ---
 
+### 4.7 时间：默认"现在"只走 `clock.py`
+
+数据层、`run.py`、各旁路包和看板的默认时间统一从 `stock_data_fetch.clock` 取：
+`market_now()` / `market_today()` / `market_today_iso()` 都固定用 `Asia/Shanghai`，
+没有 tzdata 的精简镜像退化为固定 `+08:00`。原因很直接——服务器常跑在 UTC，
+裸 `datetime.now()` 会把"今天 15:05 后算收盘"判成"今天 07:05"或"明天"，整条链
+的基准日、盘中拦截、日历新鲜度都会跟着漂。
+
+需要可测试的函数继续接受 `now=` / `today=` 注入；测试里不要 monkeypatch
+`run.dt`，那只会改一个模块的引用，改不了 `clock` 的默认值。
+
 ## 5. 节流与源路由
 
 ### 5.1 令牌桶：按返回行数，不按请求数
@@ -990,6 +1001,11 @@ stmt.describe(gap)     # → "缺 利润表、现金流量表"
 `miss_reasons()` 会照实说「上次取数不完整（缺 现金流量表）」，`doctor` 也看得见；
 数据补齐后 `merge()` 整块重写 `partial=0 + detail=[]`，洞自动消失。
 
+同一只票**连续第 3 次运行仍缺同一张表**时，`mark_partial()` 把洞转 `permanent`、
+`partial=2`：`ensure()` 直接拒绝联网，`verdict()` 抛 `HoleUnreachable`，工具输出
+「数据不足」。上游历史数据不会因为多问几遍就长出来，继续重取只是白烧配额。
+`force=True` 或 `clear_holes()` 会同时把 `partial` 归零，给显式重试留口子。
+
 **库里历史遗留的残缺数据要桥接一次**（新校验只管新写入，老数据 `partial=0` 会一直命中缓存）：
 
 ```bash
@@ -1250,7 +1266,7 @@ hub = preflight()
 | 写库 | 绝不 | 绝不 | **会写**（默认 dry-run） | **会写**（默认只审计，`--apply` 才动） |
 | 回答什么问题 | "库自己有没有坏" | "库和上游/另一家源对不对得上" | "库里的历史行能不能修" | "这些数据该不该留、删了会怎样" |
 | 什么时候跑 | 四个工具启动前随手跑 | 换源、换口径、怀疑数据时手动跑 | `probe` 报 MISMATCH 之后 | 库大了、启动变慢时手动跑 |
-| 退出码 | `ERROR` 有 → 1，否则 0 | `MISMATCH` 有 → 1，否则 0 | **恒 0** | 恒 0（**库不存在 → 2**） |
+| 退出码 | `ERROR` 有 → 1（`--strict` 时 WARN 也 → 1），否则 0 | `MISMATCH` 有 → 1，否则 0 | **恒 0** | 恒 0（**库不存在 → 2**） |
 
 四个都不进 `preflight()`。启动路径一旦依赖网络，上游抖一下四个工具就都起不来；
 而 `repair` / `maintain` 会改数据，更不能自动触发。
@@ -1259,7 +1275,7 @@ hub = preflight()
 
 | 工具 | 参数 |
 |---|---|
-| `doctor` | `--db` / `--calendar` / `--json` / `--quiet`（只打问题，不打概览） |
+| `doctor` | `--db` / `--calendar` / `--json` / `--quiet`（只打问题，不打概览）/ `--strict`（WARN 也退 1） |
 | `probe` | 五个探针开关 `--calendar --qfq --dividend --valuation --suspension`（`probe.py:461` 的 `PROBES` 元组，全不传 = 全跑）/ `--symbols a,b`（逗号分隔，默认取库里 K 线最全的 3 只）/ `--db` / `--calendar-file` / `--json` |
 | `repair` | 位置参数只能传 `dividend`（`choices=("dividend",)`）/ `--symbols` / `--years`（默认 `DEFAULT_YEARS`）/ `--db` / `--apply` |
 | `maintain` | `--apply` / `--json` / `--scan-days`（默认 `SCAN_RETENTION_DAYS=120`）/ `--kline-bars`（默认 `KLINE_KEEP_BARS=800`） |
@@ -1280,7 +1296,7 @@ hub = preflight()
 | ② | `adopt_cov` | 把 `domain='kline' AND fp=''` 的孤儿覆盖改挂到 `fp='fq=raw'`（数据本来就是 raw，只是当年没记 fp）。有同名 `fq=raw` 记录的不动 | 没有孤儿 → 0 |
 | ②b | `drop_dup_cov` | 删与 `fq=raw` 重复的 `fp=''` 行，**但只在当前口径那条 `n` 不比它差时**删——免得丢掉更完整的历史覆盖。这批行是 `doctor` 误报的源头 | 没有重复 → 0 |
 | ③ | `prune_scan` | `scan` 保留 `--scan-days` 天，同时删对应 `coverage(domain='scan')`。**基准日取 `MAX(scan.date)` 而不是 `date.today()`**——补跑历史时"今天是哪天"是相对的 | `scan` 空 → 0 |
-| ④ | `prune_kline` | `kline` 按**全市场统一日期**留最近 `--kline-bars` 个交易日（`SELECT DISTINCT date` 后取第 `-kline_bars` 天为切点），同事务把受影响 coverage 的 `start_date`/`n` 重算、`holes=0`、`hole_detail='[]'` | K 线不同日期数 ≤ 400 → 0 |
+| ④ | `prune_kline` | `kline` 按**全市场统一日期**留最近 `--kline-bars` 个交易日（`SELECT DISTINCT date` 后取第 `-kline_bars` 天为切点），同事务把受影响 coverage 的 `start_date`/`end_date`/`n` 重算，并按交易日历 `recount_holes` 重算保留区间内的洞（不能清空，否则真实缺口被洗白）；结果记在 `kline_holes` | K 线不同日期数 ≤ 800 → 0 |
 | ⑤ | `vacuum` | `VACUUM`（必须在事务外），把腾出的页真正还给文件系统 | 失败不抛，记 `失败：<原因>` |
 
 **注意第 ④ 步不是"每股留 800 根"**：切点是全市场统一的日期，所以停牌久的票会剩不到 800 根、
@@ -1303,6 +1319,7 @@ hub = preflight()
 ```
 python3 -m stock_data_fetch.doctor            # 人读
 python3 -m stock_data_fetch.doctor --json     # 给脚本
+python3 -m stock_data_fetch.doctor --strict   # 有 WARN 也退 1（发布/启动闸）
 ```
 
 体检工具顺手改了库，就没法拿它当"体检"了——所以连接是 `mode=ro`，库不存在时**报 ERROR
@@ -1466,12 +1483,12 @@ python3 -m stock_data_fetch.repair dividend --symbols sh601318 --apply   # 真�
 | 7d | `snapshot` 两个东财补丁子域（`gbalance` / `gcashflow`，schema v3） | ✅ |
 | 7e | 全市场价格/估值快照**拆出**本层（schema 回到 v6，见 §10.1） | ✅ |
 
-**合计 990 项测试全绿**（2026-12-04 实跑，全部离线；再加 10 项真上游用例要 `STOCKHUB_LIVE=1` 才跑，跑了是 1000 项）：
+**合计 1004 项测试全绿**（2026-12-07 实跑，全部离线；再加 10 项真上游用例要 `STOCKHUB_LIVE=1` 才跑，跑了是 1014 项）：
 
 | 文件 | 项数 | 覆盖 |
 |---|---|---|
-| `test_coverage` | 117 | `need` / `hit` / 洞 / 退避 / `verdict` / `missing_segments` / 落库 |
-| `test_fetch` | 120 | 节流 / 路由 / `ensure` / 瞬断 / 降级（含 6 项联网用例） |
+| `test_coverage` | 122 | `need` / `hit` / 洞 / 退避 / `verdict` / `missing_segments` / 落库 |
+| `test_fetch` | 123 | 节流 / 路由 / `ensure` / 瞬断 / 降级（含 6 项联网用例） |
 | `test_scan` | 92 | 横截面适配器 / `totalStocks` 截断校验 / 保留 120 天 / `fp` 带日期 |
 | `test_gates` | 65 | 六道闸与边界 / 长日历（含深交所源）/ `Config` 确定性 / 闸 1 新语义 |
 | `test_tencent` | 64 | 无鉴权通道 / 元组顺序坑 / `amount` 缺失 / 逐点对账 |
@@ -1479,7 +1496,7 @@ python3 -m stock_data_fetch.repair dividend --symbols sh601318 --apply   # 真�
 | `test_annotation` | 53 | 枚举（8 值）/ yaml 往返 / 删除 / v4→v6 迁移 |
 | `test_repair` | 37 | 判据 / 留痕 / dry-run / 幂等 |
 | `test_factor` | 32 | 因子 / qfq / 幂等 / 缓存 |
-| `test_doctor` | 32 | 四条不变式 / 深度 / 短日历 WARN / 输出 |
+| `test_doctor` | 38 | 四条不变式 / 深度 / 短日历 WARN / 输出 |
 | `test_finance` | 28 | 三表判据 `stmt` / 缺表算失败 / 一行都不入库 / 补齐后自愈 |
 | `test_bulk` | 42 | `ensure_bulk` 的增量 / 整段 / 切窗 / 拆半 / 退避 / 根数够时放行 |
 | `test_results` | 28 | 结果库：符号归一 / 写失败不影响主流程 / payload 原样 / 同批去重（`unittest` 风格，`main()` 已接进聚合） |
@@ -1487,9 +1504,9 @@ python3 -m stock_data_fetch.repair dividend --symbols sh601318 --apply   # 真�
 
 ```bash
 cd ~/MyData/stock_value_invest_tool
-python3 -m stock_data_fetch.tests                 # 一次跑全 14 个文件（990 项），任一失败返回非 0
+python3 -m stock_data_fetch.tests                 # 一次跑全 14 个文件（1004 项），任一失败返回非 0
 python3 -m stock_data_fetch.tests.test_results    # 单跑某一个文件也行
-STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests # 连联网用例一起跑（1000 项）
+STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests # 连联网用例一起跑（1014 项）
 STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westock 的 4 项真上游用例
 ```
 
@@ -1683,7 +1700,7 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 | **coverage** | 覆盖记录：某域某股某口径，覆盖到哪天、几个洞、是否 partial |
 | **fp** | 口径指纹：决定"库里这份数据还能不能用" |
 | **hole** | 缺口。段落级或点位级，带退避状态，5 次仍空 → `permanent` |
-| **partial** | 限频截断后的标记。**不推进 `end_date`**，下次接着补 |
+| **partial** | 0=完整；1=限频/缺表（可重试，**不推进 `end_date`**）；2=连续缺表已停止重取（工具输出「数据不足」） |
 | **blocking_holes** | 非 permanent 的洞。命中判定只看它 |
 | **空表（empty_reason）** | 只有三个值（`sources/base.py:81-82` 的字段注释）：`no_data`（该股确实没有）/ `code_moved`（代码已迁移）/ `param_error`（多半参数或接口变了，要当错误）。<br>⚠️ 早先文档里写的 `new_stock` / `suspended` **代码里没有**：停牌不是 `empty_reason`，而是 `coverage.reason` 的一个取值（`coverage.py:72`：`no_data` / `upstream_skip` / `suspended`），是另一个字段 |
 | **coverage.reason** | 覆盖记录上的"这段为什么没取全"：`no_data` / `upstream_skip` / `suspended`。**别和 `empty_reason` 混**，前者挂在覆盖上、后者挂在一次 `fetch()` 的返回上 |

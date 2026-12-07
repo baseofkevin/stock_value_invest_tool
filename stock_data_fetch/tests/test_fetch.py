@@ -36,8 +36,9 @@ from stock_data_fetch import api, coverage as C, sources                  # noqa
 from stock_data_fetch import router as R
 from stock_data_fetch.calendar import TradingCalendar                     # noqa: E402
 from stock_data_fetch.config import DEFAULT_CALENDAR, DEFAULT_SCHEMA, Config  # noqa: E402
-from stock_data_fetch.errors import (EmptyResult, PartialData,            # noqa: E402
-                              SourceUnavailable, ThrottleTimeout)
+from stock_data_fetch.errors import (EmptyResult, HoleUnreachable,         # noqa: E402
+                                    PartialData, SourceUnavailable,
+                                    ThrottleTimeout)
 from stock_data_fetch.hub import preflight                                # noqa: E402
 from stock_data_fetch.need import Need, want                              # noqa: E402
 from stock_data_fetch.sources import eastmoney as em, tdx                 # noqa: E402
@@ -413,6 +414,13 @@ def test_finance_stmt_gap(tmp: Path) -> None:
             expect_raise("再跑一次不命中残缺缓存（仍去上游）", PartialData,
                          hub.ensure, "finance", sym, need)
             check("确实又打了一次上游", len(fake.calls) > n0, str(fake.calls))
+
+            expect_raise("第三次缺表 → 永久标记（数据不足）", HoleUnreachable,
+                         hub.ensure, "finance", sym, need)
+            n1 = len(fake.calls)
+            expect_raise("永久标记后再问一次仍报数据不足", HoleUnreachable,
+                         hub.ensure, "finance", sym, need)
+            check("永久标记后不再打上游", len(fake.calls) == n1, str(fake.calls))
     finally:
         hub.close()
 

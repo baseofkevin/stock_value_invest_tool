@@ -42,6 +42,7 @@ from pathlib import Path
 from . import coverage as C
 from . import db
 from .calendar import TradingCalendar
+from .clock import market_now, market_today
 from .config import Config, SCHEMA_VERSION
 from .errors import HubNotReady
 from .need import MIN_VALUATION_WEEKS, fingerprint
@@ -187,7 +188,7 @@ def check_calendar(cfg: Config, rep: Report) -> TradingCalendar | None:
     rep.facts.update({"calendar_path": str(path), "calendar_days": len(cal.days),
                       "calendar_span": f"{cal.days[0]}..{cal.days[-1]}",
                       "calendar_years": round(span_days / 365, 1)})
-    problems = cal.sanity(dt.date.today().isoformat(), cfg.calendar_max_lag_days)
+    problems = cal.sanity(market_today().isoformat(), cfg.calendar_max_lag_days)
     if problems:
         rep.error("cal.sanity", "日历自检不过", "；".join(problems))
     if span_days < CALENDAR_NEEDED_YEARS * 365:
@@ -205,19 +206,62 @@ def domain_overview(conn: sqlite3.Connection, rep: Report) -> list[dict]:
         return []
     rows = conn.execute(
         "SELECT domain, COUNT(*) symbols, SUM(n) rows_, SUM(holes) holes, "
-        "       SUM(partial) partial, MIN(src) src, MIN(start_date) min_start, "
+        "       SUM(partial) partial, "
+        "       SUM(CASE WHEN partial >= 2 THEN 1 ELSE 0 END) partial_permanent, "
+        "       SUM(CASE WHEN partial = 1 THEN 1 ELSE 0 END) partial_temporary, "
+        "       MIN(src) src, MIN(start_date) min_start, "
         "       MAX(end_date) max_end, COUNT(DISTINCT fp) fps "
         "FROM coverage GROUP BY domain ORDER BY domain").fetchall()
     out = [dict(r) for r in rows]
     if out:
         rep.facts["domains"] = out
         for d in out:
-            if d["partial"]:
-                rep.warn("cov.partial", f"{d['domain']} 有 {d['partial']} 条 partial=1",
+            # 洞类型：permanent（停牌/上游永久缺）与 retry（等退避）要分开说，
+            # 否则用户会把“永远补不上”当成“下次再跑就好”。
+            perms = retries = 0
+            kinds: dict[str, int] = {}
+            for r in conn.execute(
+                    "SELECT hole_detail FROM coverage WHERE domain=?", (d["domain"],)):
+                try:
+                    hs = json.loads(r["hole_detail"] or "[]")
+                except (TypeError, ValueError):
+                    continue
+                for x in hs if isinstance(hs, list) else []:
+                    if not isinstance(x, dict):
+                        continue
+                    h = C.Hole.from_dict(x)
+                    if h.permanent:
+                        perms += 1
+                    else:
+                        retries += 1
+                    kinds[h.reason.split(":", 1)[0]] = kinds.get(
+                        h.reason.split(":", 1)[0], 0) + 1
+            d["permanent_holes"], d["retry_holes"] = perms, retries
+            d["gap_kinds"] = kinds
+            d.pop("hole_detail_rows", None)
+            if d["partial_permanent"]:
+                rep.info("cov.partial.permanent",
+                         f"{d['domain']} 有 {d['partial_permanent']} 条永久缺表",
+                         "连续多次仍缺同一张表，已停止重取；相关工具会输出「数据不足」，"
+                         "不再算异常")
+            if d["partial_temporary"]:
+                rep.warn("cov.partial", f"{d['domain']} 有 {d['partial_temporary']} 条 partial=1",
                          "上一次取数被限频截断，这些股票的覆盖不可信，重跑即可")
-            if d["holes"]:
+            if retries:
+                rep.warn("cov.holes", f"{d['domain']} 有 {retries} 个待重试洞",
+                         "这些洞会按退避窗口继续补；补不上才转 permanent")
+            if perms:
+                rep.info("cov.holes.permanent",
+                         f"{d['domain']} 有 {perms} 个永久洞",
+                         "停牌/上游永久缺数据；不阻塞命中，也不再重取，不作为异常")
+            if d["holes"] and not (perms or retries):
                 rep.warn("cov.holes", f"{d['domain']} 有 {d['holes']} 个洞",
-                         "洞不阻塞命中，但要出现在报告里；`permanent` 的永远补不上")
+                         "洞不阻塞命中，但记录不完整；建议重跑一次让覆盖重算")
+            if kinds:
+                rep.info("cov.gap_kinds",
+                         f"{d['domain']} 缺口类型：" + "、".join(
+                             f"{k}={v}" for k, v in sorted(kinds.items())),
+                         "no_data / suspended / upstream_skip 是不同原因，别一律当异常")
     return out
 
 
@@ -368,7 +412,7 @@ def check_state(cfg: Config, conn: sqlite3.Connection, rep: Report) -> None:
             rep.warn("state.throttle_bad", f"节流状态读不了：{p.name}",
                      "坏文件会让下次运行从空桶开始（只是多等，不出错）")
             continue
-        left = max(0.0, float(d.get("cooldown_until") or 0) - dt.datetime.now().timestamp())
+        left = max(0.0, float(d.get("cooldown_until") or 0) - market_now().timestamp())
         snap[p.stem] = {"tokens": round(float(d.get("tokens") or 0), 0),
                         "cooldown_left_s": round(left, 0),
                         "cooldown_len_s": round(float(d.get("cooldown_len") or 0), 0)}
@@ -403,7 +447,7 @@ def run(cfg: Config | None = None) -> Report:
     """跑完全部检查。**不抛异常**，坏一处只掉一项。"""
     cfg = cfg or Config.from_env()
     rep = Report()
-    rep.facts["checked_at"] = dt.datetime.now().isoformat(timespec="seconds")
+    rep.facts["checked_at"] = market_now().isoformat(timespec="seconds")
     conn = None
     try:
         conn = check_db(cfg, rep)
@@ -426,9 +470,11 @@ def run(cfg: Config | None = None) -> Report:
     return rep
 
 
-def render(rep: Report, *, as_json: bool = False, quiet: bool = False) -> str:
+def render(rep: Report, *, as_json: bool = False, quiet: bool = False,
+           strict: bool = False) -> str:
     if as_json:
-        return json.dumps({"ok": not rep.errors, "facts": rep.facts,
+        return json.dumps({"ok": not rep.errors and not (strict and rep.warns),
+                           "strict": strict, "facts": rep.facts,
                            "findings": [f.to_dict() for f in rep.sorted_findings()]},
                           ensure_ascii=False, indent=2)
 
@@ -483,6 +529,8 @@ def render(rep: Report, *, as_json: bool = False, quiet: bool = False) -> str:
     out.append("")
     if n_err:
         out.append(f"结论：❌ 有 {n_err} 个 ERROR、{n_warn} 个 WARN —— 现在不能放心用")
+    elif n_warn and strict:
+        out.append(f"结论：❌ --strict：有 {n_warn} 个 WARN，按不可发布处理")
     elif n_warn:
         out.append(f"结论：⚠️  可用，但有 {n_warn} 个 WARN")
     else:
@@ -496,6 +544,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--calendar", default="", help="默认按 STOCKHUB_CALENDAR / Config 的日历")
     ap.add_argument("--json", action="store_true", help="输出 JSON（给脚本用）")
     ap.add_argument("--quiet", action="store_true", help="只打问题，不打概览")
+    ap.add_argument("--strict", action="store_true",
+                    help="WARN 也返回非 0（发布/启动闸用）")
     args = ap.parse_args(argv)
 
     cfg = Config.from_env()
@@ -505,8 +555,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg.calendar_path = Path(args.calendar).expanduser()
 
     rep = run(cfg)
-    print(render(rep, as_json=args.json, quiet=args.quiet))
-    return 1 if rep.errors else 0
+    print(render(rep, as_json=args.json, quiet=args.quiet, strict=args.strict))
+    return 1 if (rep.errors or (args.strict and rep.warns)) else 0
 
 
 if __name__ == "__main__":                            # pragma: no cover

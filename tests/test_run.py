@@ -38,17 +38,8 @@ class _FakeDT(dt.datetime):
 class DatePickTest(unittest.TestCase):
     days = ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20"]
 
-    def setUp(self) -> None:
-        self._real = run.dt
-        run.dt = type("D", (), {"datetime": _FakeDT, "date": dt.date,
-                                "time": dt.time, "timedelta": dt.timedelta})
-
-    def tearDown(self) -> None:
-        run.dt = self._real
-
     def _pick(self, now: dt.datetime, days=None) -> str:
-        _FakeDT._now = now
-        return run.pick_date(None, self.days if days is None else days)
+        return run.pick_date(None, self.days if days is None else days, now=now)
 
     def test_after_close_uses_today(self) -> None:
         self.assertEqual(self._pick(dt.datetime(2026, 11, 20, 15, 5)), "2026-11-20")

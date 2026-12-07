@@ -237,9 +237,10 @@ def _period_record(d: str, parts: dict[str, dict[str, Any]], capex: dict[int, fl
     debt = num(bal.get("InterestBearDebt"))
     cash = num(bal.get("CashEquivalents"))
     goodwill = num(bal.get("GoodWill"))
+    # **不要拿 0 填“查不到”**：0 会让风险检查直接判 clear，等于替一家
+    # 商誉未知的公司背书。保留 None + imputed 标记，由 score.py 转成
+    # unknown，并进入“关键风险检查缺失”的可买阻断。
     goodwill_imputed = bool(bal) and "GoodWill" not in bal
-    if goodwill is None and goodwill_imputed:
-        goodwill = 0.0
     ebit = _first_num(bal.get("EBIT"), inc.get("EBIT"))
     fin_exp = num(inc.get("FinancialExpense"))
     shares = num(bal.get("PaidInCapital"))

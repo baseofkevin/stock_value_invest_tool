@@ -37,6 +37,8 @@ import os
 import sqlite3
 from pathlib import Path
 
+from stock_data_fetch.clock import market_now
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DB = ROOT / "results.db"
 SHARED_DB = Path(os.environ.get("STOCK_SHARED_DB") or ROOT / "shared.db")
@@ -85,10 +87,11 @@ TOOLS = {
 }
 ORDER = ("select", "cycle", "quality", "top")
 
-#: `run.kind` 的两个取值。老库（schema v1）没有这一列，读的时候按 batch 算。
+#: `run.kind` 的取值。老库（schema v1）没有这一列，读的时候按 batch 算。
+#: `csv` 是用户自备名单的批量，只在个股页出现，不混进周五正式批次。
 KIND_BATCH = "batch"
 KIND_SINGLE = "single"
-KIND_LABEL = {KIND_BATCH: "批量", KIND_SINGLE: "单只"}
+KIND_LABEL = {KIND_BATCH: "批量", KIND_SINGLE: "单只", "csv": "CSV 批量"}
 
 
 def connect(db: str | Path | None = None) -> sqlite3.Connection:
@@ -193,7 +196,7 @@ def set_excluded(symbol: str, on: bool = True, name: str | None = None,
                     " values(?,?,?)"
                     " on conflict(symbol) do update set name=coalesce(?, name)",
                     (sym, (name or "").strip() or None,
-                     dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                     market_now().strftime("%Y-%m-%d %H:%M:%S"),
                      (name or "").strip() or None))
             else:
                 conn.execute(f"delete from {EXCLUDED_TABLE} where symbol=?", (sym,))

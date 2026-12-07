@@ -26,6 +26,7 @@ import sys
 
 import config
 from cycle import batch, build, codes, decide, detail, fetch, fmt, metrics, render
+from stock_data_fetch.clock import market_today
 
 EXIT_OK = 0
 EXIT_PARTIAL = 1
@@ -369,6 +370,7 @@ def run_batch(args):
         target_date = _resolve_date(args.from_select)
         items = batch.read_results(target_date)
         source = f"结果库 选股 {target_date or '最近一次'}"
+        save_kind = "batch"
     else:
         if not os.path.exists(args.csv):
             sys.stderr.write(f"错误：CSV 不存在：{args.csv}\n")
@@ -379,8 +381,10 @@ def run_batch(args):
             sys.stderr.write(f"错误：{exc}\n")
             return EXIT_USAGE
         # 和 quality 一样：CSV 模式也要有基准日，Ctrl-C 后重跑才能复用已算完的票。
-        target_date = dt.date.today().isoformat()
+        target_date = market_today().isoformat()
         source = os.path.basename(args.csv)
+        # 用户 CSV 不是周五正式批次：单独记 kind，看板清理非周五 batch 时不删。
+        save_kind = "csv"
 
     if not items:
         sys.stderr.write("错误：名单是空的，没有可算的股票\n")
@@ -406,6 +410,7 @@ def run_batch(args):
             force=args.force,
             progress=progress,
             target_date=target_date,
+            kind=save_kind,
         )
     except KeyboardInterrupt:
         sys.stderr.write("\n中断：已算出的结果已经写进 results.db。\n")

@@ -62,13 +62,13 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         print(f"  ❌ {name}  {detail}")
 
 
-def expect_raise(name: str, exc, fn, *a, **kw) -> None:
+def expect_raise(name: str, exc, fn, *a, **kw):
     try:
         fn(*a, **kw)
     except exc as e:
         check(name, True)
         print(f"      → {type(e).__name__}: {e}")
-        return
+        return e
     except Exception as e:                              # noqa: BLE001
         check(name, False, f"抛的是 {type(e).__name__}: {e}")
         return
@@ -426,6 +426,24 @@ def test_store(cal: TradingCalendar, tmp: Path) -> None:
     check("mark_partial 置 partial=1", p.partial == 1)
     check("mark_partial 不推进 end_date", p.end == end_before, f"{p.end} vs {end_before}")
     expect_raise("partial 时抛 PartialData", PartialData, C.verdict, p, need)
+
+    # 缺表连续 3 次 → 永久缺表；不再重试，verdict 抛 HoleUnreachable（数据不足）。
+    for _ in range(3):
+        with db.tx(conn):
+            C.mark_partial(conn, "kline", sym, "fq=raw", why="缺 利润表",
+                           span=(bars[0], end), now=dt.datetime(2026, 11, 14, 13, 0))
+    perm_partial = C.read(conn, "kline", sym, "fq=raw")
+    check("缺表 3 次后 partial=2", perm_partial.partial == 2, str(perm_partial.partial))
+    check("缺表 3 次后 hole 标 permanent",
+          bool(perm_partial.detail) and perm_partial.detail[-1].permanent,
+          str(perm_partial.detail))
+    err = expect_raise("永久缺表抛 HoleUnreachable（数据不足）",
+                       HoleUnreachable, C.verdict, perm_partial, need)
+    check("永久缺表的文案点名「数据不足」", "数据不足" in str(err), str(err))
+    with db.tx(conn):
+        C.clear_holes(conn, "kline", sym, "fq=raw")
+    reset = C.read(conn, "kline", sym, "fq=raw")
+    check("force 清洞时 partial 也归零", reset.partial == 0, str(reset.partial))
 
     # 补回中间那天，再只留最后 200 根 → 无洞、纯点数不足
     with db.tx(conn):

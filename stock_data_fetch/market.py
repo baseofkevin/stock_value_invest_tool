@@ -54,6 +54,8 @@
 
 from __future__ import annotations
 
+from .clock import market_today
+
 import datetime as dt
 import http.client
 import json
@@ -337,7 +339,7 @@ def index_perf(start: str = PERF_START, end: str | None = None) -> list[dict]:
     为什么不用第三方：官方一次给 2015 至今、`peg` 零空值，而且与收盘同源，
     趋势和估值口径自洽。代价是**滞后一到两个交易日**（见模块头第 1 条边界）。
     """
-    end = end or dt.date.today().isoformat()
+    end = end or market_today().isoformat()
     data = _get_json(PERF_URL, {
         "indexCode": "000300",
         "startDate": start.replace("-", ""),

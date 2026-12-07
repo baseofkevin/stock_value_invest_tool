@@ -26,6 +26,8 @@
 
 from __future__ import annotations
 
+from stock_data_fetch.clock import market_today
+
 import argparse
 import datetime as dt
 import sys
@@ -240,7 +242,7 @@ def _do_symbol(args, cal) -> int:
         return 1
     if not row:
         _say(f"❌ {day} 没有 {symbol} 的数据。")
-        if day == dt.date.today().isoformat():
+        if day == market_today().isoformat():
             _say("   当天要等收盘后才发布；也可以显式给上一个交易日：--date YYYY-MM-DD")
         return 1
 

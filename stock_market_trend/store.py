@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from stock_data_fetch.clock import market_now
+
 import datetime as dt
 import json
 import sqlite3
@@ -74,7 +76,7 @@ def save(conn: sqlite3.Connection, day: str, result: dict, *, stale: bool = Fals
 
     row = (
         day,
-        dt.datetime.now().replace(microsecond=0).isoformat(),
+        market_now().replace(microsecond=0).isoformat(),
         result.get("data_asof"),
         int(bool(stale)),
         t.get("state"), t.get("score"), t.get("close"), t.get("ma20"),

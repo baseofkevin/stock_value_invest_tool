@@ -39,6 +39,8 @@
 
 from __future__ import annotations
 
+from stock_data_fetch.clock import market_today
+
 import datetime as dt
 import math
 
@@ -119,7 +121,7 @@ def is_running_week(day: str, today: str | None = None) -> bool:
     **两处共用这一个判据**：`split_partial()`（判定前摘掉它）与看板量能图
     （把它画成空心点）。2026-12-04 之前第二条是照抄的一份，改判据要改两处。
     """
-    ref = today or dt.date.today().isoformat()
+    ref = today or market_today().isoformat()
     try:
         return (day <= ref and _iso_week(day) == _iso_week(ref)
                 and dt.date.fromisoformat(ref).weekday() < 4)
@@ -144,7 +146,7 @@ def split_partial(weeks: list[dict], today: str | None = None) -> tuple[list[dic
     """
     if not weeks:
         return weeks, None
-    ref = today or dt.date.today().isoformat()
+    ref = today or market_today().isoformat()
     last = weeks[-1]
     day = str(last.get("date") or "")
     if not is_running_week(day, ref):

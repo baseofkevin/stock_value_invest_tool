@@ -221,6 +221,23 @@ def test_depth_and_partial(tmp: Path) -> None:
     check("K 线 5 根 < 250 → WARN", "depth.kline" in c, str(sorted(c)))
     check("财报 1 期 < 40 → WARN", "depth.finance" in c, str(sorted(c)))
     check("这些都是 WARN，没有 ERROR", rep.errors == [], str([f.code for f in rep.errors]))
+    check("非 strict 时 WARN 仍退 0",
+          _exit_code(["--db", str(cfg.db_path), "--calendar", str(cfg.calendar_path)]) == 0)
+    check("--strict 把 WARN 当失败",
+          _exit_code(["--db", str(cfg.db_path), "--calendar", str(cfg.calendar_path),
+                      "--strict"]) == 1)
+
+    with db.tx(conn):
+        conn.execute("UPDATE coverage SET partial=2 WHERE domain='finance'")
+    rep2 = doctor.run(cfg)
+    c2 = codes(rep2)
+    check("partial=2 → 永久缺表只报 INFO，不算异常",
+          "cov.partial.permanent" in c2 and
+          next(f for f in rep2.findings if f.code == "cov.partial.permanent").level == "INFO",
+          str([(f.code, f.level) for f in rep2.findings]))
+    dom = next(d for d in rep2.facts["domains"] if d["domain"] == "finance")
+    check("域汇总分开临时/永久 partial",
+          dom["partial_temporary"] == 0 and dom["partial_permanent"] > 0, str(dom))
     conn.close()
 
 
@@ -284,6 +301,14 @@ def test_render(tmp: Path) -> None:
           [f.level for f in rep.sorted_findings()]
           == sorted([f.level for f in rep.sorted_findings()],
                     key=lambda x: doctor.LEVEL_ORDER[x]))
+
+    strict_rep = doctor.Report()
+    strict_rep.warn("test.warn", "一条测试 WARN")
+    strict = doctor.render(strict_rep, as_json=True, strict=True)
+    check("strict 的 JSON ok=false（即使没有 ERROR）",
+          json.loads(strict)["ok"] is False, strict[:80])
+    check("非 strict 的同一条 WARN 仍是 ok=true",
+          json.loads(doctor.render(strict_rep, as_json=True))["ok"] is True)
 
     quiet = doctor.render(rep, quiet=True)
     check("quiet 不打概览但保留 WARN/ERROR",

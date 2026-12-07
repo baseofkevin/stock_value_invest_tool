@@ -21,6 +21,7 @@ import config
 from cycle import build as build_mod
 from cycle import codes as codes_mod
 from cycle import decide, detail, fetch, metrics, render
+from stock_data_fetch.clock import market_now
 #: 代码列的可能列名（小写比较）
 CODE_COLUMNS = ("代码", "股票代码", "证券代码", "code", "symbol", "secuCode")
 #: 名称列的可能列名
@@ -184,7 +185,8 @@ def process_one(code, name_hint="", force=False):
 # ---------------------------------------------------------------------------
 
 
-def run_batch(items, workers=4, force=False, progress=None, target_date=None):
+def run_batch(items, workers=4, force=False, progress=None, target_date=None,
+              kind="batch"):
     """跑一批名单。`items` 是 [(code, name)] 或 [ItemResult]。
 
     返回 [ItemResult]。`progress(done, total, code, ok, message)` 可选回调。
@@ -244,10 +246,10 @@ def run_batch(items, workers=4, force=False, progress=None, target_date=None):
             _run_threaded(pending, work, workers)
     except KeyboardInterrupt:
         # 中断前已算完的先入库，重跑才能跳过；不然调用方那句"已写进库"是假的。
-        _save_results(results, target_date)
+        _save_results(results, target_date, kind=kind)
         raise
 
-    _save_results(results, target_date)
+    _save_results(results, target_date, kind=kind)
     return results
 
 
@@ -398,12 +400,12 @@ def _latest_quarter(results) -> str:
 
 
 def _today() -> str:
-    return f"{datetime.datetime.now():%Y-%m-%d}"
+    return f"{market_now():%Y-%m-%d}"
 
 
 def batch_timestamp(now=None):
     """整批共用一个时间戳（`YYYYMMDD-HHMMSS`）。"""
-    now = now or datetime.datetime.now()
+    now = now or market_now()
     return f"{now:%Y%m%d-%H%M%S}"
 
 

@@ -190,7 +190,7 @@ def run(path: str, end: str, *, refresh: bool = False, workers: int = 4,
         print(f"错误：{path} 里没有可用的股票代码")
         return 2
     return run_targets(targets, end, refresh=refresh, workers=workers, db=db,
-                       quiet=quiet, progress=progress, source=path)
+                       quiet=quiet, progress=progress, source=path, kind="csv")
 
 
 def from_select(target_date: str | None, end: str, *, refresh: bool = False,
@@ -210,13 +210,13 @@ def from_select(target_date: str | None, end: str, *, refresh: bool = False,
     targets = [{"code": normalize_code(r["symbol"]),
                 "name": r.get("name") or ""} for r in rows]
     return run_targets(targets, end, refresh=refresh, workers=workers, db=db,
-                       quiet=quiet, progress=progress,
+                       quiet=quiet, progress=progress, kind="batch",
                        source=f"结果库 选股 {target_date or '最近一次'}")
 
 
 def run_targets(targets: list[dict], end: str, *, refresh: bool = False,
                 workers: int = 4, db: str | None = None, quiet: bool = False,
-                progress: bool = False, source: str = "") -> int:
+                progress: bool = False, source: str = "", kind: str = "batch") -> int:
     """跑一批已解析好的 {code, name}。退出码：0 全成 / 1 有失败。
 
     `progress` 控制逐只进度行（`[ 3/38] sh600019 …`）。默认关：紧跟其后的
@@ -274,7 +274,7 @@ def run_targets(targets: list[dict], end: str, *, refresh: bool = False,
         if pool is not None:
             pool.shutdown(wait=False, cancel_futures=True)
             pool = None
-        _save_results(results, end)
+        _save_results(results, end, kind=kind)
         print("\n已中断：已完成的结果已写入 results.db；"
               "重新运行会跳过库里已有的票。")
         return 130
@@ -290,12 +290,12 @@ def run_targets(targets: list[dict], end: str, *, refresh: bool = False,
     failed = [r for r in results if not r["ok"]]
     if not quiet:
         _print_summary(results, failed)
-    _save_results(results, end)
+    _save_results(results, end, kind=kind)
     print(f"批量完成：成功 {len(results) - len(failed)} 只，失败 {len(failed)} 只，共 {total} 只")
     return 0 if not failed else 1
 
 
-def _save_results(results: list[dict], end: str) -> None:
+def _save_results(results: list[dict], end: str, *, kind: str = "batch") -> None:
     """把这一批的四因子状态写进 results.db（派生数据，失败只 warn）。"""
     try:
         from stock_data_fetch import results as results_db
@@ -303,7 +303,9 @@ def _save_results(results: list[dict], end: str) -> None:
         return
     rows = [r for r in results if r.get("ok")]
     if rows:
-        results_db.save("top", rows, end, argv="stock_judge_top --from-select",
+        results_db.save("top", rows, end,
+                        argv=("stock_judge_top --csv" if kind == "csv"
+                              else "stock_judge_top --from-select"), kind=kind,
                         n_fail=len(results) - len(rows))
 
 

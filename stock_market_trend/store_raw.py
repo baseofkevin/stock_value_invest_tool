@@ -23,6 +23,8 @@
 
 from __future__ import annotations
 
+from stock_data_fetch.clock import market_now
+
 import datetime as dt
 import sqlite3
 from pathlib import Path
@@ -83,7 +85,7 @@ create table if not exists market_macro(
 
 
 def _now() -> str:
-    return dt.datetime.now().replace(microsecond=0).isoformat()
+    return market_now().replace(microsecond=0).isoformat()
 
 
 def connect(path: str | Path | None = None, *, create: bool = True) -> sqlite3.Connection:

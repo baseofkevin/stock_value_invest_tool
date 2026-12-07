@@ -33,8 +33,9 @@
 看板要回答两种问题："这周五那批票怎么样"和"我刚才单跑的那只现在什么结论"。
 两者都写进同一张表，靠 `kind` 区分：
 
-* `batch` —— 一次覆盖整份名单（`--from-select` / `--csv` / 选股全池）
-* `single` —— 单只模式（`--stock` / `--stock-code` / 一个代码）
+* `batch` —— 一次覆盖正式名单（`--from-select` / 选股全池），周五批次；
+* `single` —— 单只模式（`--stock` / `--stock-code` / 一个代码）；
+* `csv` —— 用户自备 CSV 的批量，不参与周五试跑清理，个股页仍可读。
 
 没有这一列时只能拿"行数 == 1"去猜，而季报期前后单只跑出来 1 行、
 批量也可能只选出 1 只，猜错就会把单只结果混进周五那一批的统计里。
@@ -52,6 +53,8 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+
+from .clock import market_now
 
 #: 结果库路径：默认仓库根目录的 results.db，可用 `STOCK_RESULTS_DB` 覆盖。
 ROOT = Path(__file__).resolve().parents[1]
@@ -235,8 +238,9 @@ def _num(v):
     return f if f == f and f not in (float("inf"), float("-inf")) else None
 
 
-#: `run.kind` 的合法值。`batch` = 覆盖整份名单，`single` = 单只模式。
-KINDS = ("batch", "single")
+#: `run.kind` 的合法值。`batch` = 正式/选股名单批量，`single` = 单只模式，
+#: `csv` = 用户自备 CSV 的批量（不参与周五正式批次清理，也不会被看板删掉）。
+KINDS = ("batch", "single", "csv")
 
 
 def start_run(conn, tool: str, target_date: str, argv: str | None = None,
@@ -246,7 +250,7 @@ def start_run(conn, tool: str, target_date: str, argv: str | None = None,
     cur = conn.execute(
         "insert into run(tool, target_date, started_at, argv, kind, note) "
         "values(?,?,?,?,?,?)",
-        (tool, target_date, dt.datetime.now().isoformat(timespec="seconds"),
+        (tool, target_date, market_now().isoformat(timespec="seconds"),
          argv, kind, note))
     conn.commit()
     return int(cur.lastrowid)
@@ -254,7 +258,7 @@ def start_run(conn, tool: str, target_date: str, argv: str | None = None,
 
 def finish_run(conn, run_id: int, n_ok: int, n_fail: int) -> None:
     conn.execute("update run set finished_at=?, n_ok=?, n_fail=? where id=?",
-                 (dt.datetime.now().isoformat(timespec="seconds"),
+                 (market_now().isoformat(timespec="seconds"),
                   n_ok, n_fail, run_id))
     conn.commit()
 
@@ -624,7 +628,7 @@ def dedupe(conn: sqlite3.Connection, *, apply: bool = False,
     """
     if not conn.execute("pragma foreign_keys").fetchone()[0]:
         conn.execute("pragma foreign_keys=on")
-    stamp = today or dt.date.today().isoformat()
+    stamp = today or market_now().date().isoformat()
 
     groups: list[dict] = []
     for tool in TOOLS:

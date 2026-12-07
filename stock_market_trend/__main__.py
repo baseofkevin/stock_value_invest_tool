@@ -19,6 +19,8 @@
 
 from __future__ import annotations
 
+from stock_data_fetch.clock import market_today
+
 import argparse
 import datetime as dt
 import json
@@ -90,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--quiet", action="store_true", help="不打印抓取进度")
     args = ap.parse_args(argv)
 
-    day = args.date or dt.date.today().isoformat()
+    day = args.date or market_today().isoformat()
     total = 5
 
     raw = store_raw.connect()

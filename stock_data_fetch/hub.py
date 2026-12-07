@@ -43,6 +43,7 @@ from pathlib import Path
 
 from . import db
 from .calendar import TradingCalendar, is_market_open, target_date
+from .clock import market_now, market_today
 from .config import Config, SCHEMA_VERSION
 from .errors import HubNotReady, MarketOpenError, SchemaMismatch
 from .throttle import Throttle
@@ -196,7 +197,7 @@ class Hub:
             # profile / dividend 没有上界；它们是静态或历史公司行为，不是当日行情。
             return domain in ("profile", "dividend")
         try:
-            return dt.date.fromisoformat(str(end)) < (self.now or dt.datetime.now()).date()
+            return dt.date.fromisoformat(str(end)) < (self.now or market_now()).date()
         except ValueError:
             return False
 
@@ -276,7 +277,7 @@ def preflight(*, allow_intraday: bool | None = None,
         cfg.db_path = Path(db_path)
     if allow_intraday is None:
         allow_intraday = cfg.allow_intraday
-    now = now or dt.datetime.now()
+    now = now or market_now()
 
     # ---- 闸 5 的前半：日历必须能加载（闸 1 依赖它）----
     cal = TradingCalendar.load(cfg.calendar_path)
