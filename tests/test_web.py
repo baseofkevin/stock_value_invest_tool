@@ -61,20 +61,16 @@ def _save_demo(db_path: str, date: str = "2026-11-13", kind: str = "batch") -> N
     ], date, argv="test", db=db_path, kind=kind)
     results_db.save("quality", [
         {"symbol": "sh600019", "name": "宝钢股份", "q": 54.4, "q_grade": "合格",
-         "v": 67.0, "v_grade": "合理", "conclusion": "观察",
-         "reason": "估值便宜，但现金流质量待观察", "risks_hit": 1,
-         "risks_watch": 2, "risks_known": 9,
+         "conclusion": "质量中等", "reason": "质量分 54.4（合格）；风险检查命中 0 项、提示 1 项",
+         "risks_hit": 1, "risks_watch": 2, "risks_known": 9,
          "payload": {"detail": {
              "meta": {"industry": "钢铁", "business": "钢铁业、贸易。",
-                      "price": 6.18, "price_basis": "2026-11-13 收盘", "mcap_yi": 1346},
+                      "price": 6.18, "price_basis": "实时价", "mcap_yi": 1346},
              "q": {"score": 54.4, "grade": "合格", "coverage": 100,
                    "groups": [{"label": "资本回报", "score": 20.0, "max": 30,
                                "coverage": 100,
                                "subs": [{"label": "ROE 中位数", "score": 6.0,
                                           "max": 6, "raw": "6.2%"}]}]},
-             "v": {"score": 67.0, "grade": "合理", "coverage": 100,
-                   "parts": [{"label": "机构目标价空间", "score": 26.8, "max": 40,
-                              "raw": "目标价 7.47 元（+20.9%）"}]},
              "risks": [{"group": "安全", "name": "现金短债比", "status": "watch",
                         "status_label": "提示", "severity": "中",
                         "detail": "0.62（<0.8）"},
@@ -83,18 +79,42 @@ def _save_demo(db_path: str, date: str = "2026-11-13", kind: str = "batch") -> N
                         "detail": "净现比(TTM) 3.25（优秀）"}],
              "risk_counts": {"hit": 0, "watch": 1, "clear": 1},
              "fatal": [],
+             "tracking": [{"metric": "CFO/净利润(TTM)", "current": "3.25",
+                           "threshold": "≥ 0.7", "frequency": "每季"}],
+             "data_quality": {"risks_known": 9, "risks_total": 9, "coverage": 100,
+                              "blockers": []},
+             "decision": {"label": "质量中等",
+                          "reason": "质量分 54.4（合格）；风险检查命中 0 项、提示 1 项"},
+         }}},
+    ], date, argv="test", db=db_path, kind=kind)
+    results_db.save("valuation", [
+        {"symbol": "sh600019", "name": "宝钢股份", "q": 54.4, "q_grade": "合格",
+         "v": 67.0, "v_grade": "合理", "conclusion": "观察",
+         "reason": "估值便宜，但现金流质量待观察", "target_price": 7.47,
+         "coverage": 1,
+         "payload": {"detail": {
+             "meta": {"industry": "钢铁", "price": 6.18,
+                      "price_basis": "2026-11-13 收盘", "mcap_yi": 1346},
+             "quality_ref": {"q": 54.4, "q_grade": "合格", "available": True},
+             "v": {"score": 67.0, "grade": "合理", "coverage": 100,
+                   "parts": [{"label": "机构目标价空间", "score": 26.8,
+                              "weight": 40, "raw": "目标价 7.47 元（+20.9%）"}],
+                   "historical": {"available": False}},
              "valuation": {"rows": [{"label": "PE(TTM)", "current": 14.75,
                                      "percentile": 79, "min": 5.33, "max": 20.68}],
                            "sample": "2018-01-05 至 2026-11-13 · 454 个周点"},
              "forecast": {"available": True, "target_price": 7.47,
+                          "coverage": 1, "rating": {"buy": 2, "increase": 3,
+                                                    "records": 5},
                           "rows": [{"year": 2026, "eps": 0.44, "pe": 13.92,
                                     "pb": 0.65, "profit_yi": 96.7,
                                     "profit_yoy": -6.5}]},
-             "tracking": [{"metric": "CFO/净利润(TTM)", "current": "3.25",
-                           "threshold": "≥ 0.7", "frequency": "每季"}],
-             "data_quality": {"risks_known": 9, "risks_total": 9, "coverage": 100,
-                              "institution": 1, "blockers": []},
-             "decision": {"label": "观察", "reason": "估值便宜，但现金流质量待观察"},
+             "cash_valuation": {"available": False},
+             "fundamental_bottom": {"available": False},
+             "tracking": [{"metric": "PE 分位", "current": "79%",
+                           "threshold": "< 80%", "frequency": "每月"}],
+             "decision": {"label": "观察",
+                          "reason": "估值便宜，但现金流质量待观察"},
          }}},
     ], date, argv="test", db=db_path, kind=kind)
     results_db.save("top", [
@@ -330,6 +350,74 @@ class TestPages(WebCase):
         html = self.client().get("/cycle").get_data(as_text=True)
         self.assertNotIn("合同负债</th>", html)
         self.assertIn("需求端", html)
+
+    def test_quality_page_purifies_old_valuation_conclusion(self):
+        """旧质量行存的是 Q×V 结论：图表和明细要按 Q 档翻成纯质量档。"""
+        client = self.client()
+        results_db.save("quality", [{
+            "symbol": "sh600019", "name": "宝钢股份", "q": 48.5,
+            "q_grade": "偏弱", "conclusion": "回避",
+            "reason": "质量偏弱，估值不够便宜",
+            "risks_hit": 4, "risks_watch": 1,
+        }], "2026-11-13", argv="test", db=self.db_path)
+        html = client.get("/quality").get_data(as_text=True)
+        self.assertIn('data-concl="质量偏弱"', html)
+        self.assertNotIn('data-concl="回避"', html)
+        self.assertIn("质量分 48.5（偏弱）", html)
+
+    def test_valuation_reason_column_is_valuation_only(self):
+        """估值列表的「理由」不再混质量结论；没有估值半句时退回分项。"""
+        html = self.client().get("/valuation").get_data(as_text=True)
+        self.assertIn("<th>估值理由</th>", html)
+        self.assertNotIn("结论结合质量分", html)
+        self.assertNotIn('<th class="n">Q</th>', html)
+        self.assertNotIn("<th>质量档</th>", html)
+        self.assertNotIn("质量 × 估值", html)
+        self.assertNotIn("质量分 Q", html)
+        self.assertIn("估值分 V 分布", html)
+        self.assertIn('id="vdist"', html)
+        self.assertIn('<td colspan="9" class="select-empty">', html)
+        row = re.search(
+            r'<tr class="stock-row" data-symbol="sh600019".*?</tr>', html, re.S)
+        self.assertIsNotNone(row)
+        reason = re.search(r'<span class="chip reason[^>]*>(.*?)</span>',
+                           row.group(0), re.S)
+        self.assertIsNotNone(reason)
+        text = re.sub(r"<[^>]+>", "", reason.group(1)).strip()
+        self.assertNotIn("质量", text)
+        self.assertIn("目标价 7.47", text)
+
+    def test_valuation_inline_js_parses(self):
+        """估值页图表脚本内联：坏一个括号，V 分布与结论环就空白。"""
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("node 不在 PATH")
+        html = self.client().get("/valuation").get_data(as_text=True)
+        scripts = re.findall(
+            r'<script(?![^>]*src=)[^>]*>(.*?)</script>', html, re.S)
+        self.assertTrue(scripts)
+        path = os.path.join(self.tmp, "valuation-inline.js")
+        Path(path).write_text("\n".join(scripts), encoding="utf-8")
+        proc = subprocess.run(["node", "--check", path],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_quality_inline_js_parses(self):
+        """图表脚本是内联的：少一个括号整页图就空白，浏览器不报给 Python。"""
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("node 不在 PATH")
+        html = self.client().get("/quality").get_data(as_text=True)
+        scripts = re.findall(
+            r'<script(?![^>]*src=)[^>]*>(.*?)</script>', html, re.S)
+        self.assertTrue(scripts)
+        path = os.path.join(self.tmp, "quality-inline.js")
+        Path(path).write_text("\n".join(scripts), encoding="utf-8")
+        proc = subprocess.run(["node", "--check", path],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_cycle_charts_filter_the_detail_table(self):
         """点散点圆点 / 产能横条，明细只留这一只（2026-11-23 加）。
@@ -788,14 +876,25 @@ class TestReviewRules(unittest.TestCase):
         顺手拦下。要验某一项就自己传参。
         """
         quality = {}
+        valuation = {}
         if conclusion is not None:
             risks = []
             for name in (trend_hit or []):
                 risks.append({"group": "趋势", "name": name, "status": "hit"})
-            payload = {"fatal": fatal or [], "label": conclusion, "reason": reason}
+            qpayload = {"fatal": fatal or [], "label": conclusion, "reason": reason}
+            vpayload = {"fatal": fatal or [], "label": conclusion, "reason": reason}
             if detail:
-                payload["detail"] = {
+                qpayload["detail"] = {
                     "meta": {"industry": "测试", "mcap_yi": mcap},
+                    "q": {"score": q, "grade": "", "coverage": 100, "groups": []},
+                    "risks": risks, "fatal": fatal or [],
+                    "data_quality": {"risks_known": 14, "risks_total": 14,
+                                     "coverage": 100, "blockers": []},
+                    "decision": {"label": conclusion, "reason": reason},
+                }
+                vpayload["detail"] = {
+                    "meta": {"industry": "测试", "mcap_yi": mcap},
+                    "quality_ref": {"q": q, "q_grade": "", "available": True},
                     "v": {"score": v, "grade": "",
                           "parts": [{"label": "机构目标价空间", "score": 100.0,
                                      "raw": "目标价 10.00 元（+25.0%）"}],
@@ -804,11 +903,19 @@ class TestReviewRules(unittest.TestCase):
                               {"key": "pb", "label": "PB", "percentile": pct_pb},
                               {"key": "ps", "label": "PS(TTM)", "percentile": pct_ps}]}},
                     "risks": risks, "fatal": fatal or [],
+                    "forecast": {"available": True, "target_price": 10.0,
+                                 "coverage": 5, "rows": []},
+                    "decision": {"label": conclusion, "reason": reason},
                 }
-            quality = {"symbol": "sh600000", "name": "测试", "q": q, "v": v,
-                       "q_grade": "", "v_grade": "", "conclusion": conclusion,
+            quality = {"symbol": "sh600000", "name": "测试", "q": q,
+                       "q_grade": "", "conclusion": conclusion,
                        "reason": reason, "risks_hit": 0, "risks_known": 14,
-                       "data": {"payload": payload}}
+                       "data": {"payload": qpayload}}
+            valuation = {"symbol": "sh600000", "name": "测试", "q": q,
+                         "q_grade": "", "v": v, "v_grade": "",
+                         "conclusion": conclusion, "reason": reason,
+                         "target_price": 10.0, "coverage": 5,
+                         "data": {"payload": vpayload}}
         top = {}
         if pos250 is not None or momentum or earnings:
             top = {"symbol": "sh600000", "pos250": pos250, "momentum_state": momentum,
@@ -821,7 +928,7 @@ class TestReviewRules(unittest.TestCase):
                 "cycle": {"symbol": "sh600000", "is_cycle": is_cycle,
                           "position_label": position, "position_pct": 10.0,
                           "elastic_label": elastic, "elasticity": elasticity},
-                "quality": quality, "top": top}
+                "quality": quality, "valuation": valuation, "top": top}
 
     # ---------------------------------------------------------- 硬门槛
 
@@ -969,10 +1076,12 @@ class TestReviewRules(unittest.TestCase):
         from web import review
         out = review.build([
             {"symbol": "sh600001", "name": "低分",
-             "quality": {"q": 70.0, "v": 70.0, "conclusion": "观察"},
+             "quality": {"q": 70.0, "conclusion": "观察"},
+             "valuation": {"v": 70.0, "conclusion": "观察"},
              "select": {"market_cap_yi": 900.0}, "cycle": {}, "top": {}},
             {"symbol": "sh600002", "name": "高分",
-             "quality": {"q": 70.0, "v": 70.0, "conclusion": "观察"},
+             "quality": {"q": 70.0, "conclusion": "观察"},
+             "valuation": {"v": 70.0, "conclusion": "观察"},
              "select": {"market_cap_yi": 30.0}, "cycle": {}, "top": {}},
         ])
         self.assertEqual([it["symbol"] for it in out["rows"]], ["sh600002", "sh600001"])
@@ -981,10 +1090,12 @@ class TestReviewRules(unittest.TestCase):
         from web import review
         out = review.build([
             {"symbol": "sz000001", "name": "差", "select": {},
-             "quality": {"q": 30.0, "v": 80.0, "conclusion": "回避", "reason": "x"},
+             "quality": {"q": 30.0, "conclusion": "质量差", "reason": "x"},
+             "valuation": {"v": 80.0, "conclusion": "回避", "reason": "x"},
              "cycle": {}, "top": {"pos250": -0.3}},
             {"symbol": "sh600002", "name": "好", "select": {"symbol": "sh600002"},
-             "quality": {"q": 70.0, "v": 80.0, "conclusion": "观察"},
+             "quality": {"q": 70.0, "conclusion": "质量中等"},
+             "valuation": {"v": 80.0, "conclusion": "观察"},
              "cycle": {"is_cycle": False, "elastic_label": "strong", "elasticity": 5.0},
              "top": {"pos250": -0.3}},
         ])
@@ -1046,7 +1157,7 @@ class TestNavAndLinks(WebCase):
     def test_nav_order_and_removed_pages(self):
         html = self.client().get("/review").get_data(as_text=True)
         self.assertEqual(self.nav_labels(html),
-                         ["首页", "选股", "周期", "质量", "顶部", "评估",
+                         ["首页", "选股", "周期", "质量", "估值", "顶部", "评估",
                           "A股大势", "冷热极点", "原书学习"])
         self.assertNotIn("运行记录", html)
 
@@ -1145,7 +1256,9 @@ class TestNavAndLinks(WebCase):
     def test_stock_page_puts_the_clicked_block_first(self):
         import re
         want = {"": "四因子独立观察", "?focus=cycle": "周期弹性三判断",
-                "?focus=quality": "质量初筛", "?focus=top": "四因子独立观察"}
+                "?focus=quality": "企业质量初筛",
+                "?focus=valuation": "估值与机构预期",
+                "?focus=top": "四因子独立观察"}
         for query, first in want.items():
             with self.subTest(query=query or "(默认)"):
                 html = self.client().get("/stock/sh600019" + query).get_data(as_text=True)
@@ -1171,23 +1284,70 @@ class TestStockDetail(WebCase):
 
     def test_quality_detail_sections(self):
         html = self.client().get("/stock/sh600019?focus=quality").get_data(as_text=True)
-        for text in ("Q 分项", "V 分项", "风险检查", "估值分位", "机构预测",
-                     "跟踪清单", "ROE 中位数", "目标价 7.47", "净现比(TTM) 3.25"):
+        for text in ("Q 分项", "风险检查", "跟踪清单", "ROE 中位数",
+                     "净现比(TTM) 3.25"):
             with self.subTest(text=text):
                 self.assertIn(text, html)
+        self.assertNotIn("V 分项", html)
+
+    def test_valuation_detail_sections(self):
+        html = self.client().get("/stock/sh600019?focus=valuation").get_data(as_text=True)
+        for text in ("V 分项", "估值分位", "机构预测", "目标价 7.47",
+                     "跟踪清单"):
+            with self.subTest(text=text):
+                self.assertIn(text, html)
+
+    def test_valuation_historical_fallback_is_used(self):
+        """新结果：没有机构预期时，历史分位兜底 V，页面标“已用于计算 V”。"""
+        client = self.client()
+        results_db.save("valuation", [{
+            "symbol": "sh600019", "name": "宝钢股份", "q": 55.0,
+            "q_grade": "合格", "v": 57.1, "v_grade": "合理",
+            "conclusion": "回避", "reason": "估值不便宜",
+            "payload": {"detail": {
+                "meta": {"industry": "钢铁"},
+                "quality_ref": {"q": 55.0, "q_grade": "合格", "available": True},
+                "v": {"score": 57.1, "grade": "合理", "coverage": 0,
+                      "method": "historical_percentile",
+                      "method_label": "PE/PB/PS 历史分位",
+                      "fallback": True,
+                      "fallback_reason": "机构预期不足；按可用分位中位数兜底",
+                      "parts": [{"label": "PE/PB/PS 历史分位中位数",
+                                 "score": 57.1, "weight": 100,
+                                 "raw": "PB P1 · PS(TTM) P84 → 中位 P43（兜底）"}],
+                      "historical": {"available": False,
+                                     "reason": "分位跨度 83pp，口径分歧过大",
+                                     "sample_weeks": 458,
+                                     "metrics": [
+                                         {"key": "pb", "label": "PB",
+                                          "percentile": 1.4},
+                                         {"key": "ps", "label": "PS(TTM)",
+                                          "percentile": 84.4}]}},
+                "valuation": {"rows": [], "sample": ""},
+                "forecast": {"available": False, "rows": [],
+                             "rating": {"buy": 0, "increase": 0, "records": 0}},
+                "cash_valuation": {"available": False},
+                "fundamental_bottom": {"available": False},
+                "tracking": [],
+                "decision": {"label": "回避", "reason": "估值不便宜"},
+            }},
+        }], "2026-11-14", argv="test", db=self.db_path)
+        html = client.get("/stock/sh600019?focus=valuation").get_data(as_text=True)
+        self.assertIn("已用于计算 V", html)
+        self.assertIn("V 总分 = 该口径得分", html)
+        self.assertIn("PE/PB/PS 历史分位", html)
+        self.assertNotIn("只展示，不进入 V", html)
 
     def test_quality_historical_fallback_is_display_only(self):
         """机构 V 为空但历史分位可用时，页面显示参考分并明确“不参与结论”。"""
         client = self.client()
-        results_db.save("quality", [{
+        results_db.save("valuation", [{
             "symbol": "sh600019", "name": "宝钢股份", "q": 55.0,
             "q_grade": "合格", "v": None, "v_grade": "数据不足",
             "conclusion": "数据不足，不下结论", "reason": "无机构覆盖",
-            "risks_hit": 0, "risks_watch": 0, "risks_known": 14,
             "payload": {"detail": {
                 "meta": {"industry": "钢铁"},
-                "q": {"score": 55.0, "grade": "合格", "coverage": 100,
-                      "groups": []},
+                "quality_ref": {"q": 55.0, "q_grade": "合格", "available": True},
                 "v": {"score": None, "grade": "数据不足", "coverage": 0,
                       "parts": [],
                       "historical": {"available": True, "score": 45.0,
@@ -1199,18 +1359,17 @@ class TestStockDetail(WebCase):
                                           "percentile": 44.0},
                                          {"key": "ps", "label": "PS(TTM)",
                                           "percentile": 66.0}]}},
-                "risks": [], "risk_counts": {}, "fatal": [],
                 "valuation": {"rows": [], "sample": ""},
-                "forecast": {"available": False, "rows": []},
+                "forecast": {"available": False, "rows": [],
+                             "rating": {"buy": 0, "increase": 0, "records": 0}},
+                "cash_valuation": {"available": False},
+                "fundamental_bottom": {"available": False},
                 "tracking": [],
-                "data_quality": {"risks_known": 14, "risks_total": 14,
-                                 "coverage": 100, "institution": 0,
-                                 "blockers": []},
                 "decision": {"label": "数据不足，不下结论",
                              "reason": "无机构覆盖"},
             }},
         }], "2026-11-14", argv="test", db=self.db_path)
-        html = client.get("/stock/sh600019?focus=quality").get_data(as_text=True)
+        html = client.get("/stock/sh600019?focus=valuation").get_data(as_text=True)
         self.assertIn("历史分位参考", html)
         self.assertIn("45.0", html)
         self.assertIn("只展示，不参与结论", html)
@@ -1307,6 +1466,35 @@ class TestStockReports(WebCase):
         self.assertIn("四因子独立观察", html)          # 工具渲染器的版式
         self.assertIn("宝钢股份", html)
         self.assertNotIn("入库快照标题", html)          # 快照没有混进来
+
+    def test_quality_live_render_has_no_valuation_section(self):
+        """质量报告即使来自旧 report_src，也不能再出现“三、企业估值与机构预期”。"""
+        client = self.client()
+        src = {
+            "meta": {"code": "sh600019", "name": "宝钢股份", "industry": "钢铁",
+                     "price": 6.18, "price_basis": "收盘价",
+                     "market_cap_yi": 1300.0, "quote_date": "2026-11-15",
+                     "latest_date": "2026-09-30"},
+            "financials": {"annual": [], "structure": {},
+                           "margin_trend": {"points": []}},
+            "quality": {"score": 72.3, "grade": "良好", "coverage": 100.0,
+                        "groups": []},
+            "decision": {"key": "watch_price", "label": "好公司，等价格",
+                         "reason": "旧版估值结论"},
+            "data_quality": {"q_coverage": 100.0},
+            "risks": {"checks": []},
+            "tracking": [],
+        }
+        self._save_with_src("quality", "sh600019", src,
+                            title="旧快照", body="<p>企业估值与机构预期</p>")
+        resp = client.get("/stock/sh600019/report/quality")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get("X-Report-Rendered"), "live")
+        html = resp.get_data(as_text=True)
+        self.assertIn("三、综合评分", html)
+        self.assertNotIn("企业估值与机构预期", html)
+        self.assertNotIn("好公司，等价格", html)
+        self.assertIn("质量良好", html)
 
     def test_report_route_tolerates_missing_code_date(self):
         """入参缺 code/date 也要能现画，不能 500，也不必退回快照。"""
@@ -2092,13 +2280,13 @@ class TestFridayBatches(WebCase):
 
             out = results_db.prune_test_batches(conn, apply=True)
             self.assertTrue(out["applied"])
-            self.assertEqual(out["runs"], 4)          # 四个工具各一次
+            self.assertEqual(out["runs"], 5)          # 五个工具各一次
             left = {r[0] for r in conn.execute(
                 "select target_date from run where kind='batch'").fetchall()}
             self.assertEqual(left, {"2026-11-13"})
             singles = conn.execute(
                 "select count(*) from run where kind='single'").fetchone()[0]
-            self.assertEqual(singles, 4)
+            self.assertEqual(singles, 5)
             # 再跑一次：没有可删的，不该报错也不该动周五那批
             self.assertEqual(results_db.prune_test_batches(conn, apply=True)["runs"], 0)
         finally:
@@ -2115,7 +2303,7 @@ class TestFridayBatches(WebCase):
             results_db.prune_test_batches(conn, apply=True)
             left = conn.execute(
                 "select count(*) from run where kind='csv'").fetchone()[0]
-            self.assertEqual(left, 4, "CSV 批次的四行结果应完整保留")
+            self.assertEqual(left, 5, "CSV 批次的五行结果应完整保留")
         finally:
             conn.close()
 

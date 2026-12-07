@@ -89,7 +89,7 @@ def check_version(conn: sqlite3.Connection, expected: int = SCHEMA_VERSION) -> N
             got=cur, want=expected)
 
 
-AUTO_UPGRADE: set[tuple[int, int]] = {(1, 2), (2, 3), (3, 4), (4, 5), (5, 6)}
+AUTO_UPGRADE: set[tuple[int, int]] = {(1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)}
 """允许**自动**迁移的单步版本对。空集以外每加一条都要能说清"为什么它是安全的"。
 
 **这里登记的是"一步"。** 从 v1 直接升到 v3 不需要额外登记 `(1,3)`——
@@ -118,6 +118,12 @@ SQLite 加列是原地操作，不重建表、不拷数据，比 `(2,3)` 那次�
 纯新增表，没有任何既有列被改动——`CREATE TABLE IF NOT EXISTS` 本身幂等，
 重放 `schema.sql` 就完成了，所以**不需要** `UPGRADE_STEPS` 动作。
 注意它跟 `(1,2)` 是同一类：只多加一张表，不碰旧数据。
+
+`(5, 6)`：删一条零查询使用的索引，`DROP INDEX IF EXISTS` 幂等，不碰行数据。
+
+`(6, 7)`：只给 `snapshot.domain` 的 CHECK 加 `shareholder`，和 `(2,3)` 一样
+必须重建表；`_rebuild_snapshot` 先确认新值不在建表 SQL 里才动手，
+旧五种 domain 原样拷贝，重跑安全。
 
 **这不是"以后版本都能自动升"的口子。** 改列类型、拆表那种变更在 SQLite 里做不到
 幂等，只能删库重建（本层的数据全部可再生）。往这张表里加一条之前，先问一句
@@ -167,7 +173,10 @@ def _sql_statements(sql: str) -> list[str]:
 
 
 def _rebuild_snapshot(conn: sqlite3.Connection) -> None:
-    """v2 → v3：重建 `snapshot`，把 `gbalance` / `gcashflow` 加进 CHECK。
+    """v2 → v3 / v6 → v7：重建 `snapshot`，把新子域加进 CHECK。
+
+    v6→v7 加的是 `shareholder`；判据放在最后加的那个值上（见下），
+    所以这一步对已经含 `gcashflow` 的 v6 库也会再跑一次。
 
     **可重入**：比对的是"现有表的 CHECK 里是否已经没有旧值遗漏"，做法是看
     `gcashflow`（两个新值里最后加的那个）在不在建表 SQL 里，在就直接返回。
@@ -175,12 +184,12 @@ def _rebuild_snapshot(conn: sqlite3.Connection) -> None:
     `sqlite_master` 里查不到表时也直接返回——新库由 `schema.sql` 一次建好，不需要迁移。
 
     **判据要用"最后加的那个值"**：如果只看 `gbalance`，那在"只加过 gbalance 的中间状态"
-    下会误认为已完成，`gcashflow` 就永远进不去 CHECK，症状是写入时 `CHECK constraint failed`。
-    加新值的时候记得把这里的判据一起换成新值。
+    下会误认为已完成，后面的值就永远进不去 CHECK，症状是写入时 `CHECK constraint failed`。
+    加新值的时候记得把这里的判据一起换成新值；当前最后一个是 `shareholder`。
     """
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='snapshot'"
                        ).fetchone()
-    if row is None or "gcashflow" in (row[0] or ""):
+    if row is None or "shareholder" in (row[0] or ""):
         return
     # 逐条 execute，不用 executescript：它会隐式提交，把 `upgrade()` 的事务边界
     # 打穿（见 `_sql_statements()` 的说明）。这五句本来就是一步，必须同进同出。
@@ -188,7 +197,7 @@ def _rebuild_snapshot(conn: sqlite3.Connection) -> None:
         CREATE TABLE snapshot_new (
           symbol  TEXT NOT NULL,
           domain  TEXT NOT NULL CHECK (domain IN ('mainop','consensus','rating',
-                                                 'gbalance','gcashflow')),
+                                                 'gbalance','gcashflow','shareholder')),
           as_of   TEXT,
           payload TEXT NOT NULL,
           src     TEXT,
@@ -252,6 +261,7 @@ UPGRADE_STEPS: dict[tuple[int, int], object] = {
     (2, 3): _rebuild_snapshot,
     (3, 4): _add_stock_columns,
     (5, 6): _drop_kline_date_index,
+    (6, 7): _rebuild_snapshot,
 }
 """需要"额外动作"的版本升级。不在这张表里的版本对只重放 `schema.sql`。"""
 

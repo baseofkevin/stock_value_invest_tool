@@ -27,3 +27,6 @@ __pycache__/
 # 编辑器
 .vscode/
 .idea/
+
+# 手工数据库备份（results.db.bak-*），不进版本库
+*.db.bak-*

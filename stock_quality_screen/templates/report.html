@@ -26,11 +26,12 @@ ul{margin:7px 0 7px 20px;padding:0}li{margin:4px 0}.flags{background:#fff8e8;bor
 .chart .grid{stroke:#e8edf2;stroke-width:1}.chart .axis{stroke:#c9d3dd;stroke-width:1}
 .chart .band{fill:#eef1f4}.chart .tick{fill:#66727f;font-size:10px}
 .chart .latest-line{stroke:#9aa7b4;stroke-width:1;stroke-dasharray:3 3}
-.chart .latest{font-size:11px;font-weight:700}
+.chart .latest{font-size:11px;font-weight:700}.chart .bar{opacity:.9}
 .chart-legend{display:flex;flex-wrap:wrap;gap:14px;margin:4px 0 6px;font-size:12px;color:var(--muted)}
 .chart-legend span{display:inline-flex;align-items:center;gap:5px}
 .chart-legend i{display:inline-block;width:18px;height:3px;border-radius:2px}
-.chart-grid{display:grid;gap:10px;margin:8px 0}.chart-panel h4{margin:6px 0 2px;font-size:13px;color:#334e63}
+.chart-grid{display:grid;gap:14px;margin:8px 0}.chart-grid.two{grid-template-columns:1fr 1fr}.chart-panel h4{margin:6px 0 2px;font-size:13px;color:#334e63}
+@media (max-width:720px){.chart-grid.two{grid-template-columns:1fr}}
 @media (max-width:640px){.wrap{padding:14px 10px 36px}.hero{padding:20px}.hero h1{font-size:23px}section{padding:17px 14px}table{font-size:12px}th,td{padding:6px 5px}.kv{grid-template-columns:105px 1fr}}
 @media print{body{background:#fff}.wrap{max-width:none;padding:0}.hero{border-radius:0}section{break-inside:avoid;box-shadow:none}.badge{border:1px solid currentColor}}
 </style>

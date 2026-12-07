@@ -193,42 +193,29 @@ class TestExitCodes(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# 三、Q/V 摘要行
+# 三、Q 摘要行
 # ---------------------------------------------------------------------------
 class TestScoreLine(unittest.TestCase):
     def line(self, data):
         return stock_report._score_line(data)
 
     def test_numeric(self):
-        text = self.line({"quality": {"score": 62.3},
-                          "valuation_score": {"score": 71.0}})
+        text = self.line({"quality": {"score": 62.3, "grade": "良好"}})
         self.assertIn("62.3 / 100", text)
-        self.assertIn("71.0 / 100", text)
+        self.assertIn("良好", text)
 
     def test_not_applicable(self):
-        """金融股 Q/V 是 None 但要写「不适用」，不能打 `—` 也不能抛 TypeError。"""
-        text = self.line({"quality": {"score": None, "not_applicable": True},
-                          "valuation_score": {"score": None, "not_applicable": True}})
-        self.assertEqual(text.count("不适用"), 2)
+        """金融股 Q 是 None 但要写「不适用」，不能打 `—` 也不能抛 TypeError。"""
+        text = self.line({"quality": {"score": None, "not_applicable": True}})
+        self.assertIn("不适用", text)
 
     def test_unknown_is_dash(self):
-        self.assertIn("—", self.line({"quality": {}, "valuation_score": {}}))
+        self.assertIn("—", self.line({"quality": {}}))
 
-    def test_historical_reference_is_extra_line(self):
-        text = self.line({"quality": {"score": 55.0},
-                          "valuation_score": {"score": None, "historical": {
-                              "available": True, "score": 45.0,
-                              "grade": "中偏高", "verdict": "略偏贵",
-                              "sample_weeks": 252}}})
-        self.assertIn("估值分 V —", text)
-        self.assertIn("历史分位参考 45.0 / 100", text)
-        self.assertIn("不参与结论", text)
-
-    def test_mixed(self):
-        text = self.line({"quality": {"score": 50.0},
-                          "valuation_score": {"not_applicable": True}})
-        self.assertIn("50.0 / 100", text)
-        self.assertIn("不适用", text)
+    def test_no_valuation_score(self):
+        """质量工具不再输出 V：摘要行里不能出现 V。"""
+        text = self.line({"quality": {"score": 55.0}})
+        self.assertNotIn("估值分 V", text)
 
 
 # ---------------------------------------------------------------------------
@@ -240,6 +227,15 @@ class TestBatchList(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="quality_cli_")
         self.names = []
+        # 这些用例会真的写结果库：必须指到临时文件，绝不能污染仓库根的 results.db。
+        self._old_db = os.environ.get("STOCK_RESULTS_DB")
+        os.environ["STOCK_RESULTS_DB"] = os.path.join(self.tmp, "results.db")
+
+    def tearDown(self):
+        if self._old_db is None:
+            os.environ.pop("STOCK_RESULTS_DB", None)
+        else:
+            os.environ["STOCK_RESULTS_DB"] = self._old_db
 
     def fake_generate(self, code, **kwargs):
         self.names.append(code)
@@ -249,7 +245,8 @@ class TestBatchList(unittest.TestCase):
                   "quality": {"score": 70.0, "grade": "良好"},
                   "valuation_score": {"score": 80.0, "grade": "低估"},
                   "data_quality": {"risk_known": 9, "risk_total": 14, "risk_na": 0},
-                  "risks": {"checks": [{"status": "hit"}]}})
+                  "risks": {"checks": [{"status": "hit"}]},
+                  "shareholder": {"available": False}})
 
     def write_csv(self, codes):
         path = os.path.join(self.tmp, "list.csv")
@@ -309,6 +306,29 @@ class TestBatchList(unittest.TestCase):
         self.assertEqual(self.names, ["sh600519"])
         self.assertNotIn("复用 1 只", out)
 
+    def test_reuse_keeps_report_src_at_one_level(self):
+        """续跑复用不能把整行再套进 payload：report_src 会越埋越深。"""
+        import json as _json
+        results_db.save("select", [{"symbol": "600519", "name": "贵州茅台"}],
+                        "2026-11-15", argv="test")
+        results_db.save("quality", [{
+            "symbol": "600519", "name": "贵州茅台", "q": 70.0,
+            "q_grade": "良好", "conclusion": "质量良好", "reason": "测试",
+            "payload": {"q_score": 70.0, "label": "质量良好",
+                        "report_src": results_db.pack_json({
+                            "meta": {"code": "sh600519"},
+                            "shareholder": {"available": False}})},
+        }], "2026-11-15", argv="test")
+        self.names.clear()
+        code, _, _ = self.run_batch(["--from-select", "2026-11-15"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.names, [])             # 走复用，不再取数
+        row = results_db.latest_for("quality", "2026-11-15")[0]
+        outer = _json.loads(row["payload"])
+        inner = outer.get("payload") or {}
+        self.assertTrue(inner.get("report_src"))
+        self.assertNotIsInstance(inner.get("payload"), dict)
+
     def test_force_refetches(self):
         results_db.save("select", [{"symbol": "600519", "name": "贵州茅台"}],
                         "2026-11-12", argv="test")
@@ -333,12 +353,12 @@ class TestBatchList(unittest.TestCase):
         self.assertEqual(row["q"], 70.0)
         self.assertEqual(row["conclusion"], "通过")
 
-    def test_rerun_keeps_q_and_v(self):
-        """不带 --force 重跑（复用库里的行）不能把 Q/V 冲成空。
+    def test_rerun_keeps_q_and_empty_v(self):
+        """不带 --force 重跑（复用库里的行）不能把 Q 冲成空；V 固定为空。
 
         复用路径拿到的是「入库时的行」（键是 q / v / conclusion），新算的
-        是 `_payload()`（键 q_score / v_score / label）。只认一种形状的后果
-        不是报错，而是这一批的 Q/V 全变「—」，人还以为上游没数据。
+        是 `_payload()`（键 q_score / label）。只认一种形状的后果不是报错，
+        而是这一批的 Q 全变「—」，人还以为上游没数据。
         """
         results_db.save("select", [{"symbol": "600519", "name": "贵州茅台"}],
                         "2026-11-08", argv="test")

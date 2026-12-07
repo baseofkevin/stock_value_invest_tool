@@ -1,0 +1,217 @@
+{# 估值：V 分、历史分位、机构预期、现金底线、基本面底与买卖结论。
+   数据来自估值工具写入的 `detail`，页面不做二次计算。 #}
+{% if val %}
+{% set vd = val|detail %}
+<section class="panel">
+  <h2>估值与机构预期
+    {% if vd %}<span class="tag">{{ vd.meta.industry or '—' }}{% if vd.meta.mcap_yi %} · 市值 {{ vd.meta.mcap_yi|num(0) }} 亿{% endif %}</span>{% endif %}
+  </h2>
+  <p class="sub">V 越低越贵；Q 越低要求 V 越高，Q &lt; 45 一律回避。Q 取自质量初筛，本工具不重算。</p>
+
+  {% if not vd %}
+  <table class="kv"><tbody>
+    <tr><th>估值分 V</th><td><b>{{ val.v|num(1) }}</b>　{{ (val.data.payload or {}).get('v_grade') or '' }}</td></tr>
+    <tr><th>质量分 Q</th><td>{{ val.q|num(1) }}　{{ (val.data.payload or {}).get('q_grade') or '' }}</td></tr>
+    <tr><th>结论</th><td><span class="chip {{ val.conclusion|tone }}">{{ val.conclusion }}</span></td></tr>
+    <tr><th>理由</th><td>{{ val.reason or '—' }}</td></tr>
+    <tr><th>机构预期</th><td>目标价 {{ val.target_price|num(2) if val.target_price is not none else '—' }} 元 · 覆盖 {{ val.coverage if val.coverage is not none else '—' }} 家</td></tr>
+  </tbody></table>
+  <p class="sub" style="margin:10px 0 0">这条结果没有明细（写入时还没存分项），重跑一次就有：
+    <code>./run.py valuation --date {{ val.target_date }} --force</code></p>
+
+  {% else %}
+  <div class="metrics">
+    <div class="metric">
+      <div class="k">估值分 V</div>
+      <div class="v">{{ vd.v.score|num(1) if vd.v.score is not none else '—' }}</div>
+      <div class="s">{% if vd.v.fallback %}{{ vd.v.grade or '—' }} · 口径 {{ vd.v.method_label }}{% else %}{{ vd.v.grade or '—' }} · 覆盖权重 {{ vd.v.coverage|num(0) }}%{% endif %}</div>
+    </div>
+    <div class="metric">
+      <div class="k">质量分 Q <span class="tag">取自质量初筛</span></div>
+      <div class="v">{{ vd.quality_ref.q|num(1) if vd.quality_ref.q is not none else '—' }}</div>
+      <div class="s">{{ vd.quality_ref.q_grade or ('金融股不适用' if vd.quality_ref.not_applicable else ('没有质量结果' if not vd.quality_ref.available else '—')) }}</div>
+    </div>
+    <div class="metric">
+      <div class="k">结论</div>
+      <div class="v" style="font-size:17px"><span class="chip {{ vd.decision.label|tone }}">{{ vd.decision.label or '—' }}</span></div>
+      <div class="s">{{ vd.decision.reason or '—' }}</div>
+    </div>
+    <div class="metric">
+      <div class="k">机构覆盖</div>
+      <div class="v">{{ vd.forecast.coverage or 0 }}<span style="font-size:13px;color:var(--muted)"> 家</span></div>
+      <div class="s">{% if vd.forecast.target_price %}目标价 {{ vd.forecast.target_price|num(2) }} 元{% else %}无目标价{% endif %}</div>
+    </div>
+  </div>
+
+  <h3 class="h3">V 分项 <span class="tag">越便宜越高</span></h3>
+  {% if vd.v.parts %}
+  <div class="scroll">
+    <table class="grid tight">
+      <thead><tr><th>子项</th><th>依据</th><th class="bar-cell">得分（百分制）</th><th class="n">权重</th></tr></thead>
+      <tbody>
+      {% for it in vd.v.parts %}
+        <tr>
+          <td>{{ it.label }}</td>
+          <td style="color:var(--muted)">{{ it.raw or '—' }}</td>
+          <td class="bar-cell">
+            {% set vpct = it.score if it.score is not none else 0 %}
+            <div class="scorecell">
+              <div class="scorebar {{ 'bad' if vpct < 40 else ('warn' if vpct < 70 else '') }}" style="flex:1"><i style="width:{{ vpct|round(0) }}%"></i></div>
+              <b>{{ it.score|num(1) if it.score is not none else '—' }}</b>
+            </div>
+          </td>
+          <td class="n">{{ it.weight|num(0) }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="sub" style="margin:6px 0 0">{% if vd.v.fallback %}V 总分 = 该口径得分；机构未来盈利预期不足，改用{{ vd.v.method_label }}。{% else %}V 总分 = Σ 得分 × 权重 ÷ 100。权重按「目标价空间 40 / 预测 PE 20 / 增速 40」分配。{% endif %}</p>
+  {% else %}
+  <div class="empty">V 分暂不可算：机构预期不足，且历史分位/现金底线也不可用。</div>
+  {% endif %}
+
+  {% set vh = vd.v.historical or {} %}
+  {% set vh_used = vd.v.method == 'historical_percentile' %}
+  {% if vh.available %}
+  <h3 class="h3">历史分位参考 <span class="tag">{{ '已用于计算 V' if vh_used else '只展示，不参与结论' }}</span></h3>
+  <p class="sub">{{ vh.metrics|map(attribute='label')|join('、') }} 中位 P{{ vh.median_percentile|num(0) }} → <b>{{ vh.score|num(1) }}</b> / 100（{{ vh.grade }}，{{ vh.verdict }}；样本 {{ vh.sample_weeks }} 周，跨度 {{ vh.spread|num(0) }}pp）。</p>
+  {% elif vh_used and vd.v.fallback %}
+  <h3 class="h3">历史分位参考 <span class="tag">已用于计算 V</span></h3>
+  <p class="sub">严格参考分未采用：{{ vh.reason or '口径不足' }}；V 按可用分位中位数 <b>{{ vd.v.score|num(1) }}</b> / 100 兜底（{{ vh.metrics|map(attribute='label')|join('、') }}；样本 {{ vh.sample_weeks }} 周）。</p>
+  {% elif vh.reason %}
+  <p class="sub">历史分位参考不可用：{{ vh.reason }}。</p>
+  {% endif %}
+
+  <div class="two" style="margin-top:16px">
+    <div>
+      <h3 class="h3">估值分位 <span class="tag">自身历史</span></h3>
+      {% if vd.valuation.rows %}
+      <table class="grid tight">
+        <thead><tr><th>指标</th><th class="n">当前</th><th class="bar-cell">历史分位</th><th class="n">区间</th></tr></thead>
+        <tbody>
+        {% for v in vd.valuation.rows %}
+          <tr>
+            <td>{{ v.label }}</td>
+            <td class="n">{{ v.current|num(2) }}</td>
+            <td class="bar-cell">
+              <div class="scorecell">
+                <div class="scorebar {{ 'bad' if (v.percentile or 0) >= 80 else ('warn' if (v.percentile or 0) >= 60 else '') }}" style="flex:1"><i style="width:{{ (v.percentile or 0)|round(0) }}%"></i></div>
+                <b>P{{ v.percentile|num(0) }}</b>
+              </div>
+            </td>
+            <td class="n" style="color:var(--muted)">{{ v.min|num(2) }}–{{ v.max|num(2) }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <p class="sub" style="margin:6px 0 0">样本 {{ vd.valuation.sample }}。分位越低越便宜。</p>
+      {% else %}
+      <div class="empty">没有估值分位（上市时间不足或行情缺失）。</div>
+      {% endif %}
+    </div>
+    <div>
+      <h3 class="h3">机构预测 {% if vd.forecast.target_price %}<span class="tag">目标价 {{ vd.forecast.target_price|num(2) }} 元</span>{% endif %}</h3>
+      {% if vd.forecast.rows %}
+      <table class="grid tight">
+        <thead><tr><th class="n">年度</th><th class="n">EPS</th><th class="n">PE</th><th class="n">PB</th><th class="n">净利(亿)</th><th class="n">同比</th></tr></thead>
+        <tbody>
+        {% for f in vd.forecast.rows %}
+          <tr>
+            <td class="n">{{ f.year or '—' }}</td>
+            <td class="n">{{ f.eps|num(2) }}</td>
+            <td class="n">{{ f.pe|num(1) }}</td>
+            <td class="n">{{ f.pb|num(2) }}</td>
+            <td class="n">{{ f.profit_yi|num(1) }}</td>
+            <td class="n" style="color:{{ '#047857' if (f.profit_yoy or 0) > 0 else '#b91c1c' }}">{{ f.profit_yoy|num(1) }}%</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <p class="sub" style="margin:6px 0 0">V 分的「目标价空间」就是拿目标价比现价（{{ vd.meta.price|num(2) }} 元）。</p>
+      {% else %}
+      <div class="empty">无机构覆盖：上游一致预期为空表（不是取数故障）；V 分改用历史分位/现金底线（若可用）。</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <h3 class="h3">评级分布 <span class="tag">只展示，不参与打分</span></h3>
+  <p class="sub">买入 {{ vd.forecast.rating.buy or 0 }} 家 · 增持 {{ vd.forecast.rating.increase or 0 }} 家 · 评级记录 {{ vd.forecast.rating.records or 0 }} 条 · 预测机构 {{ vd.forecast.rating.forecast_institutions or 0 }} 家。</p>
+
+  {% if vd.cash_valuation and vd.cash_valuation.available %}
+  <h3 class="h3">现金扣除与底线估值 <span class="tag">{{ '已用于计算 V' if vd.v.method == 'cash_anchor' else '只展示，不进入 V' }}</span></h3>
+  <table class="grid tight">
+    <thead><tr><th>项目</th><th class="n">数值</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>总市值</td><td class="n">{{ vd.cash_valuation.market_cap_yi|num(1) }} 亿</td><td>—</td></tr>
+      <tr><td>货币资金</td><td class="n">{{ vd.cash_valuation.cash_yi|num(1) }} 亿</td><td>{{ vd.cash_valuation.cash_period or '—' }}</td></tr>
+      <tr><td>货币资金/市值</td><td class="n">{{ vd.cash_valuation.cash_ratio_pct|num(1) }}%</td><td>现金底仓比例</td></tr>
+      <tr><td>有息负债</td><td class="n">{{ vd.cash_valuation.debt_yi|num(1) }} 亿</td><td>仅展示，不参与计算</td></tr>
+      <tr><td>扣现金市值</td><td class="n">{{ vd.cash_valuation.ex_cash_cap_yi|num(1) }} 亿</td><td>总市值 − 货币资金</td></tr>
+      <tr><td>最近年报净利润总额</td><td class="n">{{ vd.cash_valuation.net_profit_yi|num(1) }} 亿</td><td>{{ vd.cash_valuation.profit_period or '—' }}</td></tr>
+      <tr><td>盈利收益率</td><td class="n">{{ vd.cash_valuation.earnings_yield_pct|num(2) }}%</td><td>净利润总额 ÷ 总市值</td></tr>
+    </tbody>
+  </table>
+  <div class="scroll" style="margin-top:8px">
+    <table class="grid tight">
+      <thead><tr><th>底线年数</th><th class="n">底线价值(亿)</th><th class="n">每股底线(元)</th><th class="n">安全边际</th><th class="n">市值/底线</th></tr></thead>
+      <tbody>
+      {% for a in vd.cash_valuation.anchors %}
+        <tr><td>{{ a.years }} 年</td><td class="n">{{ a.value_yi|num(1) }}</td><td class="n">{{ a.per_share|num(2) }}</td><td class="n">{{ a.margin_pct|num(1) }}%</td><td class="n">{{ a.cap_times|num(2) }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if vd.fundamental_bottom and vd.fundamental_bottom.available %}
+  <h3 class="h3">企业的基本面底 <span class="tag">截至 {{ vd.fundamental_bottom.as_of or '—' }}</span></h3>
+  {% if vd.fundamental_bottom.rows %}
+  <div class="scroll">
+    <table class="grid tight">
+      <thead><tr><th>报告期</th><th class="n">单季扣非</th><th class="n">同比</th><th class="n">OCF(TTM)</th><th class="n">同比</th><th class="n">ROE(TTM)</th><th class="n">单季毛利率</th><th class="n">单季净利率</th></tr></thead>
+      <tbody>
+      {% for r in vd.fundamental_bottom.rows %}
+        <tr><td>{{ r.label }}</td><td class="n">{{ r.deducted_q }}</td><td class="n">{{ r.deducted_yoy }}</td><td class="n">{{ r.ocf_ttm }}</td><td class="n">{{ r.ocf_ttm_yoy }}</td><td class="n">{{ r.roe_ttm }}</td><td class="n">{{ r.gross_q }}</td><td class="n">{{ r.net_q }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="sub" style="margin:6px 0 0">单季 _Q / TTM 口径，与上年同季比较；累计 ROE 不跨季直比。只展示，不进入 V 与结论。</p>
+  <div class="scroll">
+    <table class="grid tight">
+      <thead><tr><th>观察项</th><th style="width:1%">判定</th><th class="n">当前值</th><th>阈值</th><th>证据</th></tr></thead>
+      <tbody>
+      {% for g in vd.fundamental_bottom.groups %}
+        <tr class="grouprow"><td colspan="5">{{ g.label }} · {{ g.threshold }} · {{ g.headline }} <span class="st-{{ g.tone }}">{{ g.status_label }}</span></td></tr>
+        {% for c in g.checks %}
+        <tr><td style="padding-left:22px;color:#475569">{{ c.label }}</td><td class="st-{{ c.tone }}" style="white-space:nowrap">{{ c.status_label }}</td><td class="n">{{ c.value_text }}</td><td style="color:var(--muted)">{{ c.threshold_text }}</td><td style="color:#475569">{{ c.detail }}</td></tr>
+        {% endfor %}
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="sub" style="margin:8px 0 0"><b>小结</b>：{{ vd.fundamental_bottom.verdict }}</p>
+  {% else %}
+  <div class="empty">不判定：{{ vd.fundamental_bottom.reason or '季度序列不足' }}，重跑一次即可生成季度证据。</div>
+  {% endif %}
+  {% endif %}
+
+  {% if vd.tracking %}
+  <h3 class="h3">跟踪清单 <span class="tag">复核这些就够</span></h3>
+  <div class="scroll">
+    <table class="grid tight">
+      <thead><tr><th>指标</th><th class="n">当前</th><th>阈值</th><th style="width:1%">频率</th></tr></thead>
+      <tbody>
+      {% for t in vd.tracking %}
+        <tr><td>{{ t.metric }}</td><td class="n">{{ t.current or '—' }}</td><td style="color:var(--muted)">{{ t.threshold }}</td><td style="color:var(--muted);white-space:nowrap">{{ t.frequency }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  {% endif %}
+</section>
+{% else %}
+<div class="empty">这只票没有估值结果。</div>
+{% endif %}

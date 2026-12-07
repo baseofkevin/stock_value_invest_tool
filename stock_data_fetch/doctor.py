@@ -1,7 +1,7 @@
 """`doctor` —— 只读体检。回答一个问题：**这个库现在能不能放心用？**
 
     python -m stock_data_fetch.doctor            # 人读
-    python -m stock_data_fetch.doctor --json     # 机读（给四个工具的入口脚本用）
+    python -m stock_data_fetch.doctor --json     # 机读（给各工具的入口脚本用）
     python -m stock_data_fetch.doctor --quiet    # 只打问题，不打概览
 
 三条硬约束
@@ -10,7 +10,7 @@
 1. **只读**。连接用 `mode=ro`，一条写语句都没有：体检工具顺手改了库，就没法拿它
    去验"是不是写坏了"。库不存在直接报错，**不建库**（`preflight()` 才建）。
 2. **离线**。一次上游都不打。要跨源对账请用 `probe`——启动路径上一旦依赖网络，
-   上游抖一下四个工具就都起不来（同 `hub.preflight` 的理由）。
+   上游抖一下各工具就都起不来（同 `hub.preflight` 的理由）。
 3. **不抛异常**。所有检查都包在 try 里，坏一处只掉一项，剩下的照跑——
    体检工具自己崩掉是最没用的结果。
 
@@ -123,7 +123,7 @@ def check_db(cfg: Config, rep: Report) -> sqlite3.Connection | None:
     path = Path(cfg.db_path)
     if not path.exists():
         rep.error("db.missing", f"库不存在：{path}",
-                  "先跑一次 `preflight()`（四个工具启动即建）或 `--create` 手动建库")
+                  "先跑一次 `preflight()`（各工具启动即建）或 `--create` 手动建库")
         return None
     size_mb = path.stat().st_size / 1024 / 1024
     try:
@@ -355,7 +355,7 @@ def check_depths(conn: sqlite3.Connection, rep: Report) -> None:
         bad = [f"{r[0]} n={r[1]}" for r in rows if (r[1] or 0) < threshold]
         if bad:
             rep.warn(code, f"{len(bad)} 只 {label} 不足 {threshold}",
-                     "四个工具的门槛按最严的算；这些票会在门槛处被跳过", bad)
+                     "各工具的门槛按最严的算；这些票会在门槛处被跳过", bad)
 
     short("depth.kline", "SELECT symbol, COUNT(*) FROM kline GROUP BY symbol",
           "K 线", KLINE_MIN_BARS)

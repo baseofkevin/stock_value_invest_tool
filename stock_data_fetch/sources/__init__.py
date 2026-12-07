@@ -24,13 +24,13 @@ tdx 没令牌时被 `reason` 过滤掉，router 不会白打 401。
 **声明与实际不符，比少声明一个域危险得多。**
 
 **③ `snapshot` 是复合域，靠 `supports()` 再分一层。** 它下面有三个子域：
-`mainop` 只有东财有（`RPT_F10_FN_MAINOP`），`consensus` / `rating` 只有 westock 有。
+`mainop` / `gbalance` / `gcashflow` / `shareholder` 只有东财有，`consensus` / `rating` 只有 westock 有。
 `SourceSpec` 一个源只有一个 `priority`，没法表达"这个域我只有一半"，所以加了可选钩子
 `supports(domain, need) -> bool`：适配器自己说了算，注册表只负责把它接上。
 
 **④ `kline` 补了第二条腿 `tencent`（无鉴权直连 HTTP）。** 东财 `push2his` 突发配额用完会
 **整段拒连**（`SOURCES` §5.7，实测持续 20 分钟以上），而 K 线原先只有它一条腿——
-一封就四个工具全停。`tencent` 给的是**真原材料**（`fq` 留空，与 tdx/东财逐点同值），
+一封就各工具全停。`tencent` 给的是**真原材料**（`fq` 留空，与 tdx/东财逐点同值），
 所以它当备源不作废任何旧数据；`amount` 它没有，留 NULL（见 `tencent.py` 模块头）。
 """
 

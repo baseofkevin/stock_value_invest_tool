@@ -11,7 +11,7 @@
 >
 > - 版本：2026-11-23（补 `scan` / `annotation` 两个域；`kline` 主源改 `westock`；保留深度 300 → 400）
 > - 代码：本目录（`stock_data_fetch/`）
-> - 状态：schema **v6 / 13 张表**；第 1–7 步全部完成。**990 项离线测试全绿**，14 个文件全部由
+> - 状态：schema **v7 / 13 张表**；第 1–7 步全部完成。**990 项离线测试全绿**，14 个文件全部由
 >   `python3 -m stock_data_fetch.tests` 一次跑完；另有 **10 项**联网用例要 `STOCKHUB_LIVE=1` 才跑
 >   （`test_fetch` 6 条 + `test_westock` 4 条）
 
@@ -19,7 +19,7 @@
 
 ## 0. 一句话与三条不变式
 
-**一句话**：四个工具各自需要的数据有 70% 重叠，与其各自下载、各自缓存、各自对不上，
+**一句话**：各工具需要的数据有 70% 重叠，与其各自下载、各自缓存、各自对不上，
 不如建一个**按需读写**的共享库——用到哪只取哪只，取过的记覆盖，够了就不再打上游。
 
 改任何设计之前先看这三条，它们决定了绝大多数取舍：
@@ -40,7 +40,7 @@
 |---|---|
 | 个人电脑，**不 24 小时开机** | 不能有 daemon、不能有 cron 常驻；所有事必须在"工具运行的那几分钟"里做完 |
 | **磁盘有限** | 不能全市场全历史；只留"够用"的深度，其余可删可重取 |
-| 四个工具要求**盘后**出结论（盘中价是半成品） | 数据层在盘中只拦"联网取数"，不拦"读库"——库里够用就随时能跑（§6.5 闸 1） |
+| 各工具要求**盘后**出结论（盘中价是半成品） | 数据层在盘中只拦"联网取数"，不拦"读库"——库里够用就随时能跑（§6.5 闸 1） |
 | 一个人维护 | 依赖只要标准库；迁移脚本能不写就不写；接口越少越好 |
 | 上游会限频、会掐连接、会改字段 | 节流必须是"按实测反馈"的，不能是写死的固定间隔 |
 
@@ -51,7 +51,7 @@
 - ❌ 不做通用迁移框架。只登记**可重入**的那几步（纯新增表 / 加列 / 删索引 / 表重建），
   其余版本不符直接拒绝启动、提示重建（数据全部可再生）。见 §3.5。
 - ❌ 不做并发取数。**单线程串行**（理由见 §5.6）。
-- ❌ 四个工具**一律不写库**（`last_access_at` 也不写，由数据层自己记）。
+- ❌ 各工具**一律不写库**（`last_access_at` 也不写，由数据层自己记）。
 
 ---
 
@@ -101,7 +101,7 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
   └─ verdict(cov, need)                  ← 要么返回覆盖，要么抛，没有第三种
 ```
 
-**为什么锁的粒度是 `(域, 股票)`**：全局锁会让四个工具串行；不锁会让同一只被取两遍，
+**为什么锁的粒度是 `(域, 股票)`**：全局锁会让各工具串行；不锁会让同一只被取两遍，
 把限频放大一倍。分片锁两头都避开。
 
 ### 2.4 两个入口：`Hub`（按个股）与 `market`（按市场）
@@ -112,7 +112,7 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 
 | | `Hub` / `api.ensure` | `market.py` |
 |---|---|---|
-| 谁用 | 四个工具的个股数据 | `stock_market_trend` / `stock_extreme_point` |
+| 谁用 | 各工具的个股数据 | `stock_market_trend` / `stock_extreme_point` |
 | 函数 | `ensure` / `ensure_many` / `read` / `adjusted` | `index_week` / `index_day` / `index_snapshot` / `index_perf` / `bond10y` / `below_na` / `market_snapshot` / `market_one` |
 | 有没有覆盖表 | 有（`coverage` + `watermark`，同事务） | **没有**（一天一份快照，重取即覆盖） |
 | 有没有节流 | 有（令牌桶 + 冷却） | **没有**（一天 6 个请求、一周 5 个） |
@@ -168,7 +168,7 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 
 ### 3.2 表总览
 
-**13 张表**（schema v6）。R / W / S 三种标记决定了清理策略，必须分开写：
+**13 张表**（schema v7）。R / W / S 三种标记决定了清理策略，必须分开写：
 
 | 表 | 域 | 粒度 | 每只行数 | 可再生 | 清理 |
 |---|---|---|---|---|---|
@@ -194,15 +194,15 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 
 #### 另一份库：`results.db`（8 张表，本层只管它的台账命令）
 
-本层的 `shared.db` 只放**上游原件**；四个工具算出来的结论在**另一个文件**里
+本层的 `shared.db` 只放**上游原件**；各工具算出来的结论在**另一个文件**里
 （`STOCK_RESULTS_DB`，默认仓库根 `results.db`）。分开的理由见 `ARCHITECTURE.md`
 原则二：`shared.db` 有不变量（只追加 raw、覆盖与数据同事务），`maintain --apply`
 会 VACUUM 并清 coverage，结论若也在里面，一次清理就可能把上周的名单一起带走。
 
 | 表 | 谁写 | 装什么 |
 |---|---|---|
-| `select_result` / `cycle_result` / `quality_result` / `top_result` | 四个工具 | 每批每只一行；`payload` 是完整 JSON（质量/顶部还压着整份报告的 HTML） |
-| `run` | 四个工具 | 运行台账：`tool` / `target_date` / `kind`（`batch` / `single`）/ 起止时间 / 只数与失败数 |
+| `select_result` / `cycle_result` / `quality_result` / `valuation_result` / `top_result` | 各工具 | 每批每只一行；`payload` 是完整 JSON（质量/估值/顶部还压着整份报告） |
+| `run` | 各工具 | 运行台账：`tool` / `target_date` / `kind`（`batch` / `single`）/ 起止时间 / 只数与失败数 |
 | `market_regime` | `stock_market_trend` | A股大势周记，一周一行 |
 | `price_stat` | `stock_extreme_point` | 全市场每日摘要（涨跌家数、涨跌停、PE/PB/PS 中位数） |
 | `excluded` | **看板**（唯一一处） | 人在页面上点的「排除」勾；一次 UPSERT、写完就关，不碰工具写的任何表 |
@@ -276,7 +276,7 @@ python3 -m stock_data_fetch.results --dedupe           # 同一批只留最后�
 
 **`annotation`** —— 人工标注（目前只有「垄断性」一种 `kind`）。**入库而不是 YAML 文件**：
 原来放在 `stock_quality_screen/annotations/moat_annotations.yaml`，跟着代码目录走
-（换机器就丢）、改一条要动文本、且四个工具里只有 quality 读得到。
+（换机器就丢）、改一条要动文本、且各工具里只有 quality 读得到。
 
 `moat_type` 是**枚举**（8 个值），不是自由文本——它要参与判定（`moat_type != "无标注"`
 就是"有垄断性"）。写成自由文本的话「独家资源」「独家 资源」会是两个不同的东西，
@@ -314,12 +314,12 @@ python3 -m stock_data_fetch.results --dedupe           # 同一批只留最后�
 
 **`valuation`** —— 唯一需要长历史的域：10 年周频（520 周）。
 **入库即周频**：`trade_date` 取该 ISO 周的最后一个交易日，与 quality 的 `_valuation()` 逐点等价。
-列名**必须带口径后缀**（`pe_ttm` / `pb_mrq` / `ps_ttm`），否则三种口径混用会让 V 分静默漂移。
+列名**必须带口径后缀**（`pe_ttm` / `pb_mrq` / `ps_ttm`），否则三种口径混用会让估值分静默漂移。
 ⚠️ `pb_mrq` 的分母会随新财报重算，所以本表历史值**不是永不变**：允许整段覆盖刷新，
 coverage 不承诺"旧值永久有效"。
 
 **`quote` / `snapshot`** —— 快照型，当期一份。
-`snapshot` 是"字段不稳定、只被某一家工具消费"的域（mainop / consensus / rating），
+`snapshot` 是"字段不稳定、只被某一家工具消费"的域（mainop / consensus / rating / shareholder），
 用 `payload` JSON 而不是建三张表：这些域字段随上游变，建表等于给自己挖迁移坑。
 `as_of` 的语义**按 domain 固定**：
 
@@ -394,8 +394,8 @@ fp 一旦表达不出"这是哪一份"，`hit()` 就会拿 A 的覆盖去放行 
 
 | 情况 | 动作 |
 |---|---|
-| 库不存在 | 按 `schema.sql` 建（`user_version = 6`） |
-| 版本可逐跳升（`db.AUTO_UPGRADE`，当前 v1→v6 全覆盖） | **自动迁移**，整个升级包在一个事务里，失败就停在旧版本、重跑一次即可 |
+| 库不存在 | 按 `schema.sql` 建（`user_version = 7`） |
+| 版本可逐跳升（`db.AUTO_UPGRADE`，当前 v1→v7 全覆盖） | **自动迁移**，整个升级包在一个事务里，失败就停在旧版本、重跑一次即可 |
 | 白名单里没有的一跳 | **拒绝启动**（`SchemaMismatch`），提示备份后 `rm` 重建 |
 
 自动迁移只对"纯新增表 / 加列 / 删索引 / 可重入的表重建"开放，每一条都要先回答
@@ -591,7 +591,7 @@ partial                     → PartialData          （限频截断，已取到
 
 ### 4.6 异常树
 
-异常只回答"发生了什么"，不回答"该怎么办"。该怎么办由调用方决定——四个工具的取舍本来就不一样。
+异常只回答"发生了什么"，不回答"该怎么办"。该怎么办由调用方决定——各工具的取舍本来就不一样。
 
 | 异常 | 码 | 含义 |
 |---|---|---|
@@ -860,7 +860,7 @@ westock 一次都没被选中过（实测日志：一次全量 2927 条 eastmone
 **不并行的三个理由**（按重要程度）：
 
 1. **并行的收益是"快 3 分钟"，代价是排查成本翻倍。** 限频的长尾会让并发与限频的因果关系极难分离。
-2. **四个工具本身串行跑**，单次只需要"候选池里的几十只"，不是"全市场同时拉"。
+2. **各工具本身串行跑**，单次只需要"候选池里的几十只"，不是"全市场同时拉"。
 3. **串行天然满足"节流器是唯一串行点"**。多线程后 flock 与令牌桶仍能工作，
    但"谁在等谁"从一条线变成一个图。
 
@@ -976,7 +976,7 @@ sources.available(domain, need) 的顺序（router.order 直接用它）：
 上游 `data_finance` 在限频/降级时**不返回空表，而是只回其中一张**。旧判据是
 "`_merge_statements()` 合并出一行就算取到"，于是这种残缺响应落库、`coverage` 记成
 `partial=0` 完整覆盖，**从此每次运行都命中缓存**：`sz301368` 26 期只有
-`{"balance": …}`，四个工具拿着缺表的 `raw_json` 算结论，而报错写的是
+`{"balance": …}`，各工具拿着缺表的 `raw_json` 算结论，而报错写的是
 「利润表为空（通常为限频，稍后重试）」——缓存里就缺，重试一万次也一样。
 
 判据在 `stmt.py`（**只判 `finance`**：`kline` / `valuation` 没有"表"的概念）：
@@ -1049,7 +1049,7 @@ hub = preflight()                                   # 六道闸，失败直接�
 > **财报的业务入口是 `stock_data_fetch.finance`，不是上面这两个底层方法。**
 > `finance.pull(hub, symbol, periods=…)` 把"重试空表 → `ensure` → `finance_full`
 > → 补 `EndDate` → 按调用方期数截断"一次做完，`finance.warm(hub, symbols)` 给
-> `run.py all` 的批量预热用。四个工具（选股已不用财报）都调它，不要再自己拼
+> `run.py all` 的批量预热用。各工具（选股已不用财报）都调它，不要再自己拼
 > `ensure("finance", …)`——见 §6.3。
 
 **③ 纯计算（不碰网络）**
@@ -1108,7 +1108,7 @@ batch = fin.warm(hub, symbols, periods=44)    # 批量预热（ensure_bulk），
 | `tries` / `wait` | 对「上游返回空表」的重试次数与间隔（只重试 `EmptyResult`），默认 4 次 / 1.5s |
 | `force` / `quiet` | 透传 `ensure` 的 force；`quiet` 关掉"↻ 重试"那行 |
 
-**为什么必须统一**：`finance` 是四个工具共享的缓存，而 `coverage` 的 `fp` 不含期数
+**为什么必须统一**：`finance` 是各工具共享的缓存，而 `coverage` 的 `fp` 不含期数
 （`type=all;fields=all`）——**谁先跑，库里的深度就由谁决定**。quality 只要 20 期，
 若它先跑且只向上游要 20 期，库里就只有 20 期；之后 cycle 的 `hit()` 看到
 `n=20 ≥ min_points=1` 直接放行，判断③（要 40 个周转率样本）静默降级成"只有 5 年"，
@@ -1181,7 +1181,7 @@ hub = preflight()
 
 **闸 1 在 2026-11-14 改过语义：从"启动就拦"改成"联网才拦"。**
 
-原来的写法是盘中直接抛，于是四个工具在 09:15–15:05 完全不可用——哪怕它们要的数据
+原来的写法是盘中直接抛，于是各工具在 09:15–15:05 完全不可用——哪怕它们要的数据
 昨天就在库里、这一次一个上游请求都不用打。这和"按需数据层"的定位是冲突的：
 数据层存在的意义就是"取过一次就不取"，而**"现在需不需要取"与"现在能不能取"是两件事**。
 
@@ -1200,7 +1200,7 @@ hub = preflight()
 `ensure_many()` 遇到 `MarketOpenError` **立刻整批中止**，不收进 `failed`：那不是"某一只失败"，
 收进去的话 4000 只股票就是 4000 条同样的提示，第一条之后全是噪音。
 
-**这个函数必须只做本地、离线、毫秒级的判断。** 启动路径一旦依赖网络，上游抖一下四个工具就都起不来；
+**这个函数必须只做本地、离线、毫秒级的判断。** 启动路径一旦依赖网络，上游抖一下各工具就都起不来；
 跨源日历对账因此放在 `probe` 里，不在这里。
 
 盘中闸的边界取 `09:15`（含集合竞价）与 `15:05`（给收盘集合竞价与上游落库留 5 分钟），
@@ -1258,17 +1258,17 @@ hub = preflight()
 
 ### 6.7 运维四件套：`doctor` / `probe` / `repair` / `maintain`
 
-四个工具的定位完全不同，**跑错时机会把维护动作变成日常依赖**：
+各工具的定位完全不同，**跑错时机会把维护动作变成日常依赖**：
 
 | | `doctor` | `probe` | `repair` | `maintain` |
 |---|---|---|---|---|
 | 网络 | 一次都不打 | 必须打 | 必须打 | 一次都不打 |
 | 写库 | 绝不 | 绝不 | **会写**（默认 dry-run） | **会写**（默认只审计，`--apply` 才动） |
 | 回答什么问题 | "库自己有没有坏" | "库和上游/另一家源对不对得上" | "库里的历史行能不能修" | "这些数据该不该留、删了会怎样" |
-| 什么时候跑 | 四个工具启动前随手跑 | 换源、换口径、怀疑数据时手动跑 | `probe` 报 MISMATCH 之后 | 库大了、启动变慢时手动跑 |
+| 什么时候跑 | 各工具启动前随手跑 | 换源、换口径、怀疑数据时手动跑 | `probe` 报 MISMATCH 之后 | 库大了、启动变慢时手动跑 |
 | 退出码 | `ERROR` 有 → 1（`--strict` 时 WARN 也 → 1），否则 0 | `MISMATCH` 有 → 1，否则 0 | **恒 0** | 恒 0（**库不存在 → 2**） |
 
-四个都不进 `preflight()`。启动路径一旦依赖网络，上游抖一下四个工具就都起不来；
+四个都不进 `preflight()`。启动路径一旦依赖网络，上游抖一下各工具就都起不来；
 而 `repair` / `maintain` 会改数据，更不能自动触发。
 
 **四个的完整参数**（都从 `main()` 里抄的，没有第五个隐藏开关）：
@@ -1292,7 +1292,7 @@ hub = preflight()
 
 | 步 | 键 | 做什么 | 什么时候是空操作 |
 |---|---|---|---|
-| ① | `upgrade` | 库版本 ≠ `SCHEMA_VERSION` 就 `db.upgrade()`。v5→v6 那一步会删掉 `ix_kline_date`（33 MB 的空索引） | 已是最新 → 打印"已是最新" |
+| ① | `upgrade` | 库版本 ≠ `SCHEMA_VERSION` 就 `db.upgrade()`。v6→v7 会重建 `snapshot` 把 `shareholder` 加进 CHECK；v5→v6 会删掉 `ix_kline_date`（33 MB 的空索引） | 已是最新 → 打印"已是最新" |
 | ② | `adopt_cov` | 把 `domain='kline' AND fp=''` 的孤儿覆盖改挂到 `fp='fq=raw'`（数据本来就是 raw，只是当年没记 fp）。有同名 `fq=raw` 记录的不动 | 没有孤儿 → 0 |
 | ②b | `drop_dup_cov` | 删与 `fq=raw` 重复的 `fp=''` 行，**但只在当前口径那条 `n` 不比它差时**删——免得丢掉更完整的历史覆盖。这批行是 `doctor` 误报的源头 | 没有重复 → 0 |
 | ③ | `prune_scan` | `scan` 保留 `--scan-days` 天，同时删对应 `coverage(domain='scan')`。**基准日取 `MAX(scan.date)` 而不是 `date.today()`**——补跑历史时"今天是哪天"是相对的 | `scan` 空 → 0 |
@@ -1436,7 +1436,7 @@ python3 -m stock_data_fetch.repair dividend --symbols sh601318 --apply   # 真�
 |---|---|---|---|
 | 1 | `finance` 金额是元还是万元 | **元** | 茅台 2026-09-30 累计营收 `130,970,743,649` = 1309.7 亿，只有"元"成立 |
 | 2 | `valuation.pe` 是 TTM 还是静态 | **TTM / MRQ / TTM**（`PE_TTM` / `PB_MRQ` / `PS_TTM`） | 与 quality 的 `V` 分口径逐点对齐，混用会让分位静默漂移 |
-| 3 | `industry` 用申万还是上游原值 | **上游原值，不做申万归一化** | 归一化要维护一张映射表，而四个工具只用到"是不是金融/是不是同一个行业"这种粗粒度。顺带：这推翻了"43 期是零余量"的旧论证——43 期真的是零余量，所以门槛写 `>= 40` |
+| 3 | `industry` 用申万还是上游原值 | **上游原值，不做申万归一化** | 归一化要维护一张映射表，而各工具只用到"是不是金融/是不是同一个行业"这种粗粒度。顺带：这推翻了"43 期是零余量"的旧论证——43 期真的是零余量，所以门槛写 `>= 40` |
 | 4 | `mainop` 的 `trade_date` 语义 | 其实是**报告期** | 主营构成按报告期披露，没有"交易日"概念 |
 | 5 | 同一除权日有两条方案怎么办 | **相加，不是二选一** | 上游把"年度分红"和"特殊分红"拆成两条，共用 `exDiviDate`（`proposalSn` 1/2）。见下 |
 | 6 | 前复权用等比还是等差 | **等比**（除权参考价连乘） | 等比下"收益率可乘"，10 年分位才可比；等差会让长周期收益率略偏高。代价是与两家上游（东财 `fqt=1`、westock `fq=qfq`，**都是等差**）的数字天然差 `派现×(1−价/前收盘)`，所以 `probe` 把两种口径都算一遍再比，见 §6.7 |
@@ -1477,7 +1477,7 @@ python3 -m stock_data_fetch.repair dividend --symbols sh601318 --apply   # 真�
 | 5 | `sources/westock`（五个域）/ eastmoney 的 valuation·mainop / `quarter` / 七个域的写库 | ✅ |
 | 5b | 真上游冒烟：10 只票 × 6 域，修 3 个只有打真实数据才现形的 bug | ✅ 见 §8.1 |
 | 6 | `doctor`（只读体检）/ `probe`（跨源对账）/ `repair`（分红漏记修复） | ✅ |
-| 7 | 四个工具接入改造：`kline` → `quality` → `cycle` → `judge` | ✅ |
+| 7 | 各工具接入改造：`kline` → `quality` → `cycle` → `judge` | ✅ |
 | 7b | **`scan` 域**（按日全市场横截面，schema v2）+ `ensure_bulk` 按缺段并批 | ✅ |
 | 7c | **`annotation` 域**（人工标注入库，schema v5）+ CLI + yaml 导入 | ✅ |
 | 7d | `snapshot` 两个东财补丁子域（`gbalance` / `gcashflow`，schema v3） | ✅ |
@@ -1493,7 +1493,7 @@ python3 -m stock_data_fetch.repair dividend --symbols sh601318 --apply   # 真�
 | `test_gates` | 65 | 六道闸与边界 / 长日历（含深交所源）/ `Config` 确定性 / 闸 1 新语义 |
 | `test_tencent` | 64 | 无鉴权通道 / 元组顺序坑 / `amount` 缺失 / 逐点对账 |
 | `test_probe` | 59 | 五个探针 / 挑票 / 双口径 / 降级 / 退出码 |
-| `test_annotation` | 53 | 枚举（8 值）/ yaml 往返 / 删除 / v4→v6 迁移 |
+| `test_annotation` | 53 | 枚举（8 值）/ yaml 往返 / 删除 / v4→v7 迁移 |
 | `test_repair` | 37 | 判据 / 留痕 / dry-run / 幂等 |
 | `test_factor` | 32 | 因子 / qfq / 幂等 / 缓存 |
 | `test_doctor` | 38 | 四条不变式 / 深度 / 短日历 WARN / 输出 |
@@ -1525,7 +1525,7 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 - 人为删掉中间一天 → `InsufficientDepth`，**不返回 299 根**；
 - 两进程同时 `ensure` 同一只 → 上游调用计数 **== 1**；
 - `PRAGMA user_version = SCHEMA_VERSION + 1`（**未来的版本**）→ `SchemaMismatch`，且**库内容零改动**；
-  反过来 `user_version = 1` 的老库（没有 `scan` 表）→ **自动补表升到 v6**，既有 `meta` 键与 `kline` 行一条不动，
+  反过来 `user_version = 1` 的老库（没有 `scan` 表）→ **自动补表升到 v7**，既有 `meta` 键与 `kline` 行一条不动，
   并在 `meta` 里留 `schema_upgraded_at`；
 - 上游这次没给资产负债表 → 已有的 `TotalFixedAsset` / `CIP` **不被抹成 NULL**；
 - 上游连续 3 次失败后第 4 只**不再白打上游**（`strikes` 必须跨股票累积）；
@@ -1563,7 +1563,7 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 
 **K 线的瓶颈是节流不是延迟**：单只 HTTP 只要 0.4s，但 300 行配额按 15000 行/分钟
 折算等于 1.2s/只。这也是"不预热全市场"的实证依据——首建全市场 6 个域要 5 小时以上，
-而四个工具实际只需要候选池（几百到一千只）的量。
+而各工具实际只需要候选池（几百到一千只）的量。
 
 > **`kline` 那一行 11-15 就作废了**：这轮冒烟走的是东财**单只逐条**，所以是"4300 × 单价"。
 > 换成 westock 多码批量后，日增量是 4300 / 60 ≈ **73 批**，按 1000ms 最小间隔算约 **73 秒**
@@ -1605,7 +1605,7 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 | 16 | 估值门槛多少周？ | **430 周**（8.3 年）。上游 `RPT_VALUEANALYSIS_DET` 上限 454 周，写 520 不可达 |
 | 17 | 交易日历多长？ | **12 年，自己生成**（`state/trading_calendar.json`，`build_calendar.py`）。4 年那份随 kline-screen 仓库一起消失，不再兜底——缺就报错，不悄悄降深度 |
 | 18 | 同日多条分红方案？ | **相加**（年度 + 特殊分红共用除权日），不是二选一 |
-| 19 | 诊断工具进启动路径吗？ | **不进**。`doctor` 只读离线随手跑，`probe` 手动联网跑，`repair` / `maintain` 要显式 `--apply`。启动依赖网络 = 上游抖一下四个工具全起不来 |
+| 19 | 诊断工具进启动路径吗？ | **不进**。`doctor` 只读离线随手跑，`probe` 手动联网跑，`repair` / `maintain` 要显式 `--apply`。启动依赖网络 = 上游抖一下各工具全起不来 |
 | 20 | `probe` 的 `SKIP` 算失败吗？ | **不算**。上游被封、库里没这只票都是前置条件不满足，退出码只看 `MISMATCH` |
 | 21 | append-only 的存量错误怎么修？ | **窄口径 `repair`**：只在"库里的值恰好等于上游其中一条方案、上游合计更大"时改成合计，留痕到 `meta`。认不出签名不碰 |
 | 22 | 前复权口径？ | **等比**（除权参考价连乘）。两家上游都是等差，差异只在除权日之前，`probe` 用"双口径比对"消化这个差 |
@@ -1636,10 +1636,11 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 
 ### 10.1 全市场价格/估值快照**不在本层**（2026-11-17 拆出）
 
-曾经在 `stock_data_fetch` 里加过第 8 个域 `price`（schema v7），当天就拆走了：
+曾经在 `stock_data_fetch` 里加过第 8 个域 `price`（当时短暂用过一版 v7），当天就拆走了：
 抓全市场一天只有 6 个上游请求、不需要 hub / router / coverage / throttle 那一整套，
 更不该让"取一天价格"被这里的 schema 版本闸卡住。现在它在独立的
-**`stock_extreme_point`** 包里，本层回到 `SCHEMA_VERSION = 6`。
+**`stock_extreme_point`** 包里。本层当前也是 v7，但那是 2026-12-07 给
+`snapshot.shareholder` 加的，和 price 域无关。
 
 | 项 | 现在在哪 |
 |---|---|
@@ -1649,7 +1650,7 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 | CLI | `python3 -m stock_extreme_point`（日常用 `./run.py extreme`） |
 
 所以本层的 `need` / `router` / `coverage` / `sources` 里**没有** `price` 域，
-`shared.db` 也**不需要**为它升到 v7。
+`shared.db` 的 v7 也不包含 price 域。
 
 **但取数已经收进来了**（2026-12-04）：`market.py` 是本层里唯一不按"个股"取数的模块，
 提供 `market_snapshot` / `market_one` / `index_week` / `index_day` / `index_snapshot` /
@@ -1772,7 +1773,7 @@ stock_value_invest_tool/archive/设计文档-20261114.tar.gz     （388KB → 15
 
 | 原文件 | 里面有什么（README 没有的） |
 |---|---|
-| `DESIGN.md`（1785 行） | 最初的完整设计推演，含四个工具各自的取数清单与字段映射细节 |
+| `DESIGN.md`（1785 行） | 最初的完整设计推演，含各工具的取数清单与字段映射细节 |
 | `建议-共享取数层.md` | 最早的三个方案对比（各自下载 / 全量 hub / 按需中心库） |
 | `SCHEMA-共享库.md` | 逐表 DDL 与索引、`schema.sql` 的逐行注释依据 |
 | `SOURCES-数据源路由.md` | 六个源的完整清单、探针频率表、开源库逐个定位 |

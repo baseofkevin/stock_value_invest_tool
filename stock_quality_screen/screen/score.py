@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""质量分 Q、估值分 V、14 条风险检查、决策矩阵与跟踪清单。"""
+"""质量分 Q、14 条风险检查、纯质量结论与跟踪清单。"""
 from __future__ import annotations
 
 import datetime as _dt
@@ -8,7 +8,6 @@ from typing import Any
 
 import config
 from screen.fmt import num as _n, pct as _p, signed_pct as _delta_pct, yi_suffix as _yi
-from screen.fundamental_bottom import build as build_fundamental_bottom
 from screen.util import cagr, clamp, div, inverse, linear, mean, median, num, stdev
 
 STATUS_LABEL = {"hit": "命中", "watch": "提示", "clear": "通过", "unknown": "数据不足", "na": "不适用"}
@@ -910,7 +909,8 @@ def _solvency(data: dict[str, Any]) -> dict[str, Any]:
     """存续安全（2.13.0 新增）：把「会不会倒闭」从 _fatal 的隐藏逻辑升级为正面标签。
 
     四档：坚固 > 稳健 > 承压 > 危险，判据逐档放宽；命中任一致命项直接「危险」。
-    只展示，不进 Q/V；「危险」档时 _decision() 已由 _fatal() 打成回避，行为不变。
+    只展示，不进 Q；「危险」档会进 `_fatal()`，`_quality_conclusion()` 据此标
+    「质量存疑：存在致命风险」，不给买卖建议。
     金融股不适用（FCF/有息负债口径不可比，沿用 FINANCIAL_INAPPLICABLE_CHECKS 机制）。
     """
     if _is_financial(data):
@@ -1025,231 +1025,19 @@ def load_resource_moat(code: str) -> dict[str, Any]:
         return {**empty, "load_error": f"标注读取失败：{exc}"}
 
 
-def _forecast_metrics(data: dict[str, Any]) -> dict[str, Any]:
-    """从机构预测中提取 V 分所需的三个原始值。
+def _gate_level(risks: dict[str, Any]) -> str | None:
+    """风险检查会把买入类结论压到哪一档：'avoid' / 'watch' / None（不触发）。
 
-    - 目标价空间 = 目标价 / 现价 - 1；
-    - 预测 PE 变化 = 当前 PE / 预测 PE - 1，正数表示预测 PE 更低；
-    - 未来净利增速 = 未来 1~3 年 net_profit_yoy 均值，缺失时用复合增速兜底。
+    质量工具自己不再出买卖结论，但要把这一档留给估值工具与看板解释。
     """
-    fc = data.get("forecast") or {}
-    forecasts = [f for f in (fc.get("forecasts") or []) if isinstance(f, dict)]
-    meta = data.get("meta") or {}
-
-    price = num(meta.get("price"))
-    target = num(fc.get("target_price"))
-    target_upside = ((target / price - 1.0) * 100.0
-                     if (target is not None and target > 0 and price and price > 0) else None)
-
-    current_pe = num(meta.get("pe"))
-    forecast_pe = None
-    forecast_pe_year = None
-    for f in forecasts:
-        pe = num(f.get("pe"))
-        if pe is not None and pe > 0:
-            forecast_pe = pe
-            forecast_pe_year = f.get("year")
-            break
-    pe_change = ((current_pe / forecast_pe - 1.0) * 100.0
-                 if (current_pe is not None and current_pe > 0
-                     and forecast_pe is not None and forecast_pe > 0) else None)
-
-    annual = (data.get("financials") or {}).get("annual") or []
-    # financials.annual 是「最新在前」的降序列表，基数必须取 annual[0]；
-    # 取 annual[-1] 会退到最早一年：年数被拉长、且用更小的旧基数，成长股增速会被高估。
-    base = annual[0] if annual else {}
-    base_np = num(base.get("net_profit"))
-    growth = None
-    growth_count = 0
-    growth_reason = ""
-    if base_np is None:
-        growth_reason = "缺少最近年报净利润"
-    elif base_np <= 0:
-        growth_reason = "最近年报亏损，增速不参与"
-    else:
-        values = [num(f.get("net_profit_yoy")) for f in forecasts[:3]]
-        values = [v for v in values if v is not None]
-        if values:
-            growth = mean(values)
-            growth_count = len(values)
-        else:
-            last = None
-            last_year = None
-            for f in reversed(forecasts):
-                np_yi = num(f.get("net_profit_yi"))
-                if np_yi is not None and np_yi > 0:
-                    last = np_yi * 1e8
-                    last_year = f.get("year")
-                    break
-            base_year = base.get("year")
-            years = (last_year - base_year) if (last_year is not None and base_year is not None) else None
-            if last is not None and years is not None and years > 0:
-                growth = ((last / base_np) ** (1.0 / years) - 1.0) * 100.0
-                growth_count = years
-            else:
-                growth_reason = "机构预测不足"
-    if growth is None and not growth_reason:
-        growth_reason = "机构预测不足"
-
-    return {
-        "target_price": target,
-        "target_upside": target_upside,
-        "current_pe": current_pe,
-        "forecast_pe": forecast_pe,
-        "forecast_pe_year": forecast_pe_year,
-        "pe_change": pe_change,
-        "growth": growth,
-        "growth_count": growth_count,
-        "growth_reason": growth_reason,
-    }
-
-
-def _historical_valuation(data: dict[str, Any]) -> dict[str, Any]:
-    """历史分位参考分：只回答“当前估值在自身历史里贵不贵”。
-
-    它与机构口径的 V **不是一回事**：V 含目标价、预测 PE 与未来增速，衡量预期回报；
-    这里只有 PE/PB/PS 的历史分位，衡量当前位置。因此只展示，不写回 `v["score"]`，
-    也不参与 `_decision()`。口径与报告第三节的“估值位置”完全一致：取可用分位的
-    中位数，>=2 个口径、>=52 周才给分；PE 为负时该口径的 percentile 本来就是 None。
-    """
-    val = data.get("valuation") or {}
-    metrics = val.get("metrics") or {}
-    sample = val.get("sample") or {}
-    try:
-        points = int(sample.get("points") or 0)
-    except (TypeError, ValueError):
-        points = 0
-    items: list[dict[str, Any]] = []
-    for key in ("pe", "pb", "ps"):
-        m = metrics.get(key) or {}
-        p = num(m.get("percentile"))
-        if p is None:
-            continue
-        items.append({
-            "key": key,
-            "label": m.get("label") or key.upper(),
-            "percentile": round(p, 1),
-            "current": num(m.get("current")),
-            "points": int(m.get("points") or 0),
-        })
-
-    base: dict[str, Any] = {
-        "available": False,
-        "method": "historical_percentile",
-        "score": None,
-        "grade": "",
-        "verdict": "",
-        "median_percentile": None,
-        "sample_weeks": points,
-        "spread": round(max(x["percentile"] for x in items)
-                        - min(x["percentile"] for x in items), 1) if items else None,
-        "metrics": items,
-        "reason": "",
-    }
-    if not items:
-        base["reason"] = "没有可用的 PE/PB/PS 历史分位"
-        return base
-    if points < config.VAL_MIN_SAMPLE_WEEKS:
-        base["reason"] = (f"历史分位样本仅 {points} 周（不足 "
-                          f"{config.VAL_MIN_SAMPLE_WEEKS} 周），不给分")
-        return base
-    if len(items) < config.HIST_VAL_MIN_METRICS:
-        base["reason"] = (f"可用历史分位只有 {len(items)} 个口径"
-                          f"（少于 {config.HIST_VAL_MIN_METRICS} 个），不给分")
-        return base
-
-    spread = max(x["percentile"] for x in items) - min(x["percentile"] for x in items)
-    if spread > config.VAL_SPREAD_STRONG:
-        # 三个口径自己打架时，中位数会把“一个极低值 + 一个极高值”压成一个看似明确的位置。
-        # 例如 PE 13%、PB 5%、PS 69%，中位 13.5% 会被读成“偏便宜”，但 PS 已经在高位。
-        # 与第三节那句话同一原则：位置本身给不出统一结论时，不给分。
-        base["reason"] = (f"分位跨度 {spread:.0f}pp（超过 "
-                          f"{config.VAL_SPREAD_STRONG:.0f}pp），口径分歧过大，不给分")
-        return base
-    mid = median([x["percentile"] for x in items])
-    if mid is None:
-        base["reason"] = "历史分位中位数无法计算"
-        return base
-    band, verdict = "—", ""
-    for low, high, name, word in config.VAL_BANDS:
-        if low <= mid < high:
-            band, verdict = name, word
-            break
-    base.update({
-        "available": True,
-        "score": round(max(0.0, min(100.0, 100.0 - mid)), 1),
-        "grade": band,
-        "verdict": verdict,
-        "median_percentile": round(mid, 1),
-    })
-    return base
-
-
-def _valuation_score(data: dict[str, Any]) -> dict[str, Any]:
-    """机构口径 V 分：机构估值 60% + 未来净利增速 40%。
-
-    机构估值内部：目标价空间 40 + 预测 PE 相对当前 PE 20。
-    没有机构覆盖（或缺少估值/增速任一类）时 V 为空，但 Q 分仍正常计算。
-    """
-    m = _forecast_metrics(data)
-
-    def _score(value: float | None, key: str) -> float | None:
-        if value is None:
-            return None
-        low, high = config.VALUATION_RANGES[key]
-        return linear(value, low, high, 100)
-
-    target_score = _score(m["target_upside"], "target_upside")
-    pe_score = _score(m["pe_change"], "forecast_pe")
-    growth_score = _score(m["growth"], "profit_growth")
-
-    if m["target_price"] is not None and m["target_upside"] is not None:
-        target_raw = f"目标价 {_n(m['target_price'])} 元（{m['target_upside']:+.1f}%）"
-    elif m["target_price"] is not None:
-        target_raw = f"目标价 {_n(m['target_price'])} 元（现价缺失）"
-    else:
-        target_raw = "无目标价"
-    if m["current_pe"] is not None and m["forecast_pe"] is not None:
-        year = f"{m['forecast_pe_year']}E" if m["forecast_pe_year"] else "预测"
-        pe_raw = f"当前 {_n(m['current_pe'])}x → {year} {_n(m['forecast_pe'])}x"
-    else:
-        pe_raw = "缺少当前 PE 或预测 PE"
-        # 口径日 PE 为负时 current_pe 是 None，但不能说「缺少」——数据是有的，只是不可用
-        chart = ((data.get("valuation") or {}).get("chart") or {})
-        if m["current_pe"] is None and chart.get("pe_negative_latest"):
-            pe_raw = "口径日 PE 为负，不参与"
-    growth_raw = (f"未来 {m['growth_count']} 年均值 {m['growth']:+.1f}%"
-                  if m["growth"] is not None else m["growth_reason"])
-
-    parts = [
-        {"key": "target_upside", "label": config.VALUATION_WEIGHT_TEXT["target_upside"], "score": target_score,
-         "max": config.VALUATION_WEIGHTS["target_upside"], "raw": target_raw},
-        {"key": "forecast_pe", "label": config.VALUATION_WEIGHT_TEXT["forecast_pe"], "score": pe_score,
-         "max": config.VALUATION_WEIGHTS["forecast_pe"], "raw": pe_raw},
-        {"key": "profit_growth", "label": config.VALUATION_WEIGHT_TEXT["profit_growth"], "score": growth_score,
-         "max": config.VALUATION_WEIGHTS["profit_growth"], "raw": growth_raw},
-    ]
-    available = [p for p in parts if p["score"] is not None]
-    max_available = sum(p["max"] for p in available)
-    has_valuation = target_score is not None or pe_score is not None
-    has_growth = growth_score is not None
-    total = (sum(p["score"] * p["max"] / 100.0 for p in available) / max_available * 100.0
-             if (max_available and has_valuation and has_growth) else None)
-    if total is None:
-        grade = "数据不足"
-    elif total >= 80:
-        grade = "明显低估"
-    elif total >= 65:
-        grade = "低估"
-    elif total >= 50:
-        grade = "合理"
-    elif total >= 35:
-        grade = "偏高"
-    else:
-        grade = "明显高估"
-    return {"score": round(total, 1) if total is not None else None, "grade": grade,
-            "parts": parts, "coverage": round(max_available, 1),
-            "historical": _historical_valuation(data)}
+    checks = risks.get("checks") or []
+    hits = [c for c in checks if c.get("status") == "hit"]
+    watches = [c for c in checks if c.get("status") == "watch"]
+    if any(c.get("key") in config.RISK_HEADLINE_KEYS for c in hits) or len(hits) >= 2:
+        return "avoid"
+    if len(watches) >= 2 or len(hits) == 1:
+        return "watch"
+    return None
 
 
 def _data_quality(data: dict[str, Any], q: dict[str, Any], checks: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1263,13 +1051,9 @@ def _data_quality(data: dict[str, Any], q: dict[str, Any], checks: list[dict[str
         for c in unknown_items
         if c.get("key") in config.BUY_CRITICAL_CHECKS
     ]
-    fc = data.get("forecast") or {}
-    coverage = int(fc.get("coverage") or 0)
     q_coverage = float(q.get("coverage") or 0.0)
 
     blockers: list[str] = []
-    if coverage < config.BUY_MIN_INSTITUTION_COVERAGE:
-        blockers.append(f"机构覆盖 {coverage} 家（少于 {config.BUY_MIN_INSTITUTION_COVERAGE} 家）")
     if q_coverage < config.BUY_MIN_QUALITY_COVERAGE:
         blockers.append(f"Q 数据覆盖 {q_coverage:.0f}%（低于 {config.BUY_MIN_QUALITY_COVERAGE:.0f}%）")
     if critical_unknown:
@@ -1281,156 +1065,9 @@ def _data_quality(data: dict[str, Any], q: dict[str, Any], checks: list[dict[str
         "risk_unknown": len(unknown_items),
         "risk_na": len(na_items),
         "critical_unknown": critical_unknown,
-        "institution_coverage": coverage,
         "q_coverage": round(q_coverage, 1),
         "buy_blockers": blockers,
     }
-
-
-def _gate_level(risks: dict[str, Any]) -> str | None:
-    """闸门会把买入类结论压到哪一档：'avoid' / 'watch' / None（不触发）。
-
-    单独抽出来是因为报告要写一句“有没有触发降级”：结论本身已经是回避时，
-    命中数可能已经过了线，这时要说明“已达降级线但结论不是买入类”，
-    而不是含糊地写“未触发”。
-    """
-    checks = risks.get("checks") or []
-    hits = [c for c in checks if c.get("status") == "hit"]
-    watches = [c for c in checks if c.get("status") == "watch"]
-    if any(c.get("key") in config.RISK_HEADLINE_KEYS for c in hits) or len(hits) >= 2:
-        return "avoid"
-    if len(watches) >= 2 or len(hits) == 1:
-        return "watch"
-    return None
-
-
-def _risk_gate(result: dict[str, Any], risks: dict[str, Any]) -> dict[str, Any] | None:
-    """决策矩阵的一致性闸门（0.9.0）：第二节的信号必须在结论层生效。
-
-    Q 是连续打分，第二节是阈值判定，同一科目可能在 Q 里扣分、又在第二节命中。
-    结论取两者中更谨慎的一方，因此买入类结论要能被第二节否掉：
-
-    - 命中 ≥2 项，或一票否决位（现金流质量 / 现金短债比）命中 → 降为回避；
-    - 提示 ≥2 项，或命中 1 项 → 降为「观察，第二节有信号」；
-    - 命中的项多到一定程度时理由里点名，读者能直接回第二节核对。
-
-    只在**买入方向**生效：太贵、回避这些负面结论本来就更谨慎，不需要再降一次，
-    也避免“数据缺失”被变成“更保守等于更好”（数据不足仍走 buy_blockers 的老规则）。
-    """
-    if result.get("key") not in config.BUY_KEYS:
-        return None
-    checks = risks.get("checks") or []
-    hits = [c for c in checks if c.get("status") == "hit"]
-    watches = [c for c in checks if c.get("status") == "watch"]
-    headline = [c for c in hits if c.get("key") in config.RISK_HEADLINE_KEYS]
-    level = _gate_level(risks)
-
-    def _names(items: list[dict[str, Any]], limit: int = 3) -> str:
-        names = [c.get("name") or c.get("key") for c in items]
-        more = f" 等 {len(names)} 项" if len(names) > limit else ""
-        return "、".join(names[:limit]) + more
-
-    if level == "avoid":
-        if headline:
-            reason = f"第二节一票否决位命中（{_names(headline)}）"
-            if len(hits) > len(headline):
-                reason += f"，另有 {len(hits) - len(headline)} 项命中"
-        else:
-            reason = f"第二节命中 {len(hits)} 项（{_names(hits)}）"
-        return {"key": "avoid", "label": "回避", "hits": len(hits), "watches": len(watches),
-                "note": f"第二节：命中 {len(hits)} 项、提示 {len(watches)} 项 → 买入类结论降级为回避",
-                "reason": f"{reason}，按质量与估值本可「{result['label']}」，"
-                          f"但风险信号未消化，结论降为回避"}
-    if level == "watch":
-        part = []
-        if hits:
-            part.append(f"命中 {len(hits)} 项（{_names(hits)}）")
-        if watches:
-            part.append(f"提示 {len(watches)} 项")
-        return {"key": "watch", "label": "观察，第二节有信号",
-                "hits": len(hits), "watches": len(watches),
-                "note": f"第二节：{'、'.join(part)} → 买入类结论降级为观察",
-                "reason": f"第二节{'、'.join(part)}，按质量与估值本可「{result['label']}」，"
-                          f"先看第二节原文再决定"}
-    return None
-
-
-def _decision(q: dict[str, Any], v: dict[str, Any], fatal: list[str],
-              data_quality: dict[str, Any], risks: dict[str, Any] | None = None) -> dict[str, Any]:
-    """质量调整后的估值门槛：Q 越低，要求的 V 越高；Q<45 禁止买入。
-
-    0.9.0 起多一道一致性闸门：矩阵给出买入类结论后，还要过一遍第二节的命中/提示。
-    `risks` 单独传而不是塞进 `buy_blockers`——否则读者分不清“没算出来”和“算出来不好”。
-    """
-    qs, vs = q.get("score"), v.get("score")
-    if fatal:
-        return {"key": "avoid", "label": "回避", "reason": "出现致命风险：" + "；".join(fatal)}
-
-    # **Q 的地板必须先于「缺 V」判定**（2026-11-15 修）。
-    # 原来先看 `vs is None`，于是 Q=25.7 的票（质量已经差到禁止买入）因为缺分析师
-    # 一致预期被判成「数据不足，不下结论」——缺数据反而让结论更宽松，与
-    # `_risk_gate` 里「数据缺失不能变成更保守等于更好」是同一条原则的反面。
-    # 实测本批 38 只里有 10 只是这样被判宽的。
-    if qs is not None and qs < config.QUALITY_HARD_FLOOR:
-        return {"key": "avoid", "label": "回避", "reason": f"质量分 {qs:.1f} 低于 {config.QUALITY_HARD_FLOOR:.0f}，禁止买入"}
-
-    if qs is None or vs is None:
-        return {"key": "unknown", "label": "数据不足，不下结论", "reason": "质量分或估值分无法计算"}
-
-    # 矩阵在 config.DECISION_MATRIX：先按 Q 落档，再按 V 落格
-    result: dict[str, Any] | None = None
-    for tier in config.DECISION_MATRIX:
-        if qs < tier["q_min"]:
-            continue
-        for rule in tier["rules"]:
-            if rule["v_min"] is None or vs >= rule["v_min"]:
-                result = {"key": rule["key"], "label": rule["label"], "reason": rule["reason"]}
-                break
-        break
-    if result is None:      # 矩阵没覆盖到的 Q（低于最低档）：只有改坏 config 才会到这里
-        return {"key": "avoid", "label": "回避", "reason": f"质量分 {qs:.1f} 超出决策矩阵覆盖范围"}
-
-    # 闸门先于数据完整性：命中两项的“回避”比“数据不全”的“观察”更重，不能被后者盖掉
-    gate = _risk_gate(result, risks or {})
-    if gate:
-        return gate
-
-    # 数据不完整时，所有买入类结论降为观察，但不改变 Q<45 的回避。
-    blockers = data_quality.get("buy_blockers") or []
-    if result["key"] in config.BUY_KEYS and blockers:
-        return {
-            "key": "watch",
-            "label": "观察，等待数据完整",
-            "reason": f"按质量与估值可{result['label']}，但" + "；".join(blockers) + "，暂不买入",
-        }
-    return result
-
-
-def _expectation_flags(data: dict[str, Any], v: dict[str, Any]) -> list[str]:
-    fc = data.get("forecast") or {}
-    flags: list[str] = []
-    if not fc.get("available"):
-        return flags
-    ys = _years(data)
-    hist = None
-    if len(ys) >= 4:
-        hist = cagr(ys[-4].get("net_profit"), ys[-1].get("net_profit"), 3)
-    forecasts = fc.get("forecasts") or []
-    nxt = next((f for f in forecasts if f.get("net_profit_yoy") is not None), None)
-    if nxt and hist is not None and nxt["net_profit_yoy"] > hist + 15:
-        flags.append(f"机构预期下一年净利增速 {nxt['net_profit_yoy']:.1f}%，明显高于公司近 3 年实际增速 {hist:.1f}%，预期偏乐观。")
-    target = fc.get("target_price")
-    price = (data.get("meta") or {}).get("price")
-    if target and price:
-        upside = (target / price - 1) * 100
-        if upside > 30 and (v.get("score") is not None and v["score"] < 60):
-            flags.append(f"机构目标价较现价高 {upside:.1f}%，但规则估值分仅 {v['score']:.0f}，两者分歧较大。")
-    if nxt and nxt["net_profit_yoy"] < 0:
-        pe = ((data.get("valuation") or {}).get("metrics") or {}).get("pe") or {}
-        if pe.get("percentile") is not None and pe["percentile"] < 30:
-            flags.append("机构预测净利下滑，而当前 PE 分位很低，低估值可能已反映盈利下修。")
-    return flags
-
 
 
 def _profit_structure(data: dict[str, Any]) -> dict[str, Any]:
@@ -1513,14 +1150,6 @@ def _tracking(data: dict[str, Any], q: dict[str, Any]) -> list[dict[str, str]]:
                   "threshold": f"≤ {config.GOODWILL_EQUITY_WATCH * 100:.0f}%", "frequency": "每半年"})
     items.append({"metric": "营收增速", "current": _p(div((latest.get("revenue") or 0) - (_prev(data).get("revenue") or 0), _prev(data).get("revenue")) * 100 if _prev(data).get("revenue") else None),
                   "threshold": "> 0，且应收/存货不异常加速", "frequency": "每季"})
-    pe = ((data.get("valuation") or {}).get("metrics") or {}).get("pe") or {}
-    # percentile 可能是 None（口径日 PE 为负/缺失 → 该指标本次不可用）：
-    # 直接用 pe.get('percentile', '—') 会打成「None%」，这里必须显式判 None。
-    pe_pct = pe.get("percentile")
-    items.append({"metric": "PE 分位", "current": f"{pe_pct}%" if pe_pct is not None else "—",
-                  "threshold": "< 80%", "frequency": "每月"})
-    items.append({"metric": "机构一致预期", "current": f"{len((data.get('forecast') or {}).get('forecasts') or [])} 个年度",
-                  "threshold": "不下修、不空覆盖", "frequency": "每季"})
     return items
 
 
@@ -1529,20 +1158,50 @@ def _is_financial(data: dict[str, Any]) -> bool:
     return any(k in industry for k in config.FINANCIAL_INDUSTRY_KEYWORDS)
 
 
+def _quality_conclusion(q: dict[str, Any], fatal: list[str],
+                        risks: dict[str, Any]) -> dict[str, Any]:
+    """纯质量结论：只看 Q 档与风险检查，不给买卖建议。
+
+    2026-12-07 拆出估值模块后，质量工具不再回答「能不能买」——那是
+    估值工具结合 Q×V 的职责。这里只回答「质量本身处在哪一档」。
+    """
+    qs = q.get("score")
+    if q.get("not_applicable"):
+        return {"key": "unknown", "label": "金融股不适用",
+                "reason": "银行/保险/证券的 FCF、速动比率与有息负债口径与工商企业不可比，"
+                          "本工具不输出 Q 分；请看第二节的风险检查原文"}
+    if fatal:
+        return {"key": "avoid", "label": "质量存疑：存在致命风险",
+                "reason": "出现致命风险：" + "；".join(fatal)}
+    if qs is None:
+        return {"key": "unknown", "label": "数据不足，不下结论",
+                "reason": "质量分无法计算"}
+    hits = sum(1 for c in (risks.get("checks") or []) if c.get("status") == "hit")
+    watches = sum(1 for c in (risks.get("checks") or []) if c.get("status") == "watch")
+    if qs < config.QUALITY_HARD_FLOOR:
+        return {"key": "avoid",
+                "label": f"质量差（{q.get('grade') or '—'}）",
+                "reason": f"质量分 {qs:.1f} 低于 {config.QUALITY_HARD_FLOOR:.0f}；"
+                          f"风险检查命中 {hits} 项、提示 {watches} 项"}
+    label = f"质量{q.get('grade')}" if q.get("grade") else "质量数据不足"
+    reason = f"质量分 {qs:.1f}（{q.get('grade') or '—'}）；风险检查命中 {hits} 项、提示 {watches} 项"
+    if q.get("coverage") is not None:
+        reason += f"；Q 数据覆盖 {q['coverage']:.0f}%"
+    return {"key": "quality", "label": label, "reason": reason}
+
+
 def compute_scores(data: dict[str, Any]) -> dict[str, Any]:
+    """只算质量分 Q、14 条风险检查与纯质量结论。
+
+    估值分 V、历史分位、机构预期、现金底线与决策矩阵在 2026-12-07 拆到
+    `stock_valuation_screen`；这里不再产出它们。
+    """
     financial = _is_financial(data)
     q = _quality(data)
-    v = _valuation_score(data)
     if financial:
         # 银行/保险/证券：FCF、速动比率、有息负债口径都不可比，打分只会得出“低质量”的假象。
         q = {"score": None, "grade": "金融股不适用", "groups": [], "coverage": 0.0,
              "not_applicable": True}
-        v = {"score": None, "grade": "金融股不适用", "parts": [], "coverage": 0.0,
-             "not_applicable": True,
-             "historical": {"available": False, "method": "historical_percentile",
-                            "score": None, "grade": "", "verdict": "",
-                            "median_percentile": None, "sample_weeks": 0,
-                            "metrics": [], "reason": "金融股不适用"}}
     checks = _risk_checks(data)
     fatal = _fatal(data, checks)
     hits = [c for c in checks if c["status"] == "hit"]
@@ -1558,31 +1217,17 @@ def compute_scores(data: dict[str, Any]) -> dict[str, Any]:
                      if c["key"] in config.RISK_HEADLINE_KEYS and c["status"] in ("hit", "watch")],
         "summary": _pattern_summary(checks),
     }
-    # 报告第四节要写“有没有触发降级”，这里先算好，避免 render 再抄一遍阈值
     risks["gate_level"] = _gate_level(risks)
     data_quality = _data_quality(data, q, checks)
     if financial:
         data_quality["buy_blockers"] = ["金融股不适用：FCF / 速动比率 / 有息负债口径不可比"]
-    decision = _decision(q, v, fatal, data_quality, risks)
-    if financial:
-        decision = {
-            "key": "unknown",
-            "label": "金融股不适用，不做初筛",
-            "reason": "银行/保险/证券的 FCF、速动比率与有息负债口径与工商企业不可比，"
-                      "本工具不输出 Q/V 结论；请看第二节的风险检查原文",
-        }
     data["quality"] = q
     data["profit_structure"] = _profit_structure(data)
     data["moat"] = data["profit_structure"]   # 兼容键：2.13.0 前叫「护城河」，历史 JSON 可读
     data["resource_moat"] = load_resource_moat(data.get("meta", {}).get("code") or "")
     data["solvency"] = _solvency(data)
-    data["valuation_score"] = v
     data["risks"] = risks
     data["data_quality"] = data_quality
-    data["decision"] = decision
-    data["flags"] = _expectation_flags(data, v)
+    data["decision"] = _quality_conclusion(q, fatal, risks)
     data["tracking"] = _tracking(data, q)
-    # 第三节「企业的基本面底」：纯展示，放在最后算（要读 risks / quality），
-    # 不进 Q/V、不进 decision，历史结论的可比性不受影响。
-    data["fundamental_bottom"] = build_fundamental_bottom(data)
     return data

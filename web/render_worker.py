@@ -3,7 +3,7 @@
 由 `web/report.py` 调用，**不给人直接用**。存在的唯一理由是隔离同名 `config`：
 
     top      stock_judge_top.render.html.html_report(r)
-    quality  screen.render.render_html(data)
+    quality / valuation  screen.render.render_html(data)
     cycle    cycle.render.render(stock, decision, metrics, charts, rise=...)
 
 输入结构（`web/report.py` 写入）：`{"tool":…, "src":…, "payload":…}`；
@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOL_DIR = {
     "top": "stock_judge_top",
     "quality": "stock_quality_screen",
+    "valuation": "stock_valuation_screen",
     "cycle": "stock_cycle_elastic",
 }
 
@@ -51,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     if tool == "top":
         from stock_judge_top.render.html import html_report
         html = html_report(src)
-    elif tool == "quality":
+    elif tool in ("quality", "valuation"):
         from screen.render import render_html
         html = render_html(src)
     else:

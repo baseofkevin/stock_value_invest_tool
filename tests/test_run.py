@@ -158,12 +158,13 @@ class AllFlowTest(unittest.TestCase):
 
         patch = {name: fake(name) for name in
                  ("step_select", "step_warm_finance", "step_cycle", "step_quality",
-                  "step_top", "step_trend", "step_web")}
+                  "step_valuation", "step_top", "step_trend", "step_web")}
         originals = {k: getattr(run, k) for k in patch}
         namespace = dict(
             date="2026-11-13", no_calendar=True, select_args=[], cycle_args=[],
-            quality_args=[], top_args=[], top_workers=2, skip_cycle=False,
-            skip_quality=False, skip_top=False, skip_trend=False,
+            quality_args=[], valuation_args=[], top_args=[], top_workers=2,
+            skip_cycle=False, skip_quality=False, skip_valuation=False,
+            skip_top=False, skip_trend=False,
             trend_args=[], keep_going=False, strict=False,
             web=False, host="127.0.0.1", port=5000)
         namespace.update(over)
@@ -186,7 +187,8 @@ class AllFlowTest(unittest.TestCase):
         rc, names, _ = self._run()
         self.assertEqual(rc, 0)
         self.assertEqual(names, ["step_select", "step_warm_finance", "step_cycle",
-                                 "step_quality", "step_top", "step_trend"])
+                                 "step_quality", "step_valuation", "step_top",
+                                 "step_trend"])
         self.assertNotIn("step_web", names, "all 默认不再起看板")
 
     def test_finance_is_warmed_before_cycle(self):
@@ -510,10 +512,10 @@ class ParserTest(unittest.TestCase):
         self.assertIn("./run.py menu", text)
         self.assertNotIn("① 选股", text)
 
-    def test_menu_option_7_runs_trend(self) -> None:
-        """菜单 7) 要真的调 `step_trend`——选项加了、分支没接是最容易漏的错。
+    def test_menu_option_8_runs_trend(self) -> None:
+        """菜单 8) 要真的调 `step_trend`——选项加了、分支没接是最容易漏的错。
 
-        补这一条是因为 7 是 2026-11-20 新加的：菜单文案、`input()` 的 [0-7]、
+        2026-12-07 插入估值后，大势从 7 变成 8：菜单文案、`input()` 的 [0-8]、
         校验集合、分支四处必须同时改，少一处就静默走到「顶部判断」。
         """
         from unittest import mock
@@ -530,7 +532,7 @@ class ParserTest(unittest.TestCase):
             def alert(self, *_a, **_k): pass
             def close(self): pass
 
-        answers = iter(["7", "2026-11-20", "", "0"])
+        answers = iter(["8", "2026-11-20", "", "0"])
         with mock.patch("builtins.input", lambda *a: next(answers)), \
                 mock.patch.object(run, "ensure_calendar",
                                   lambda *a, **k: ("2026-11-20", 0)), \

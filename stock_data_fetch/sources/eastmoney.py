@@ -110,14 +110,15 @@ def secucode(symbol: str) -> str:
 
 
 def supports(domain: str, need: Need) -> bool:
-    """`snapshot` 下我有 `mainop` / `gbalance` / `gcashflow` 三个子域
+    """`snapshot` 下我有 `mainop` / `gbalance` / `gcashflow` / `shareholder` 四个子域
     （`consensus`/`rating` 在 westock）。
 
     没有这个钩子，`ensure(snapshot, consensus)` 会先选中东财、抛一次
     `SourceUnavailable`、记一次 strike，再换到 westock——每只股票都白打一次。
     """
     if domain == "snapshot":
-        return _snapshot_domain(need) in ("mainop", "gbalance", "gcashflow")
+        return _snapshot_domain(need) in ("mainop", "gbalance", "gcashflow",
+                                           "shareholder")
     return domain in ("kline", "valuation")
 
 
@@ -133,6 +134,8 @@ def fetch(domain: str, codes, need: Need) -> Got:
             return _gbalance(list(codes), need)
         if sub == "gcashflow":
             return _gcashflow(list(codes), need)
+        if sub == "shareholder":
+            return _shareholder(list(codes), need)
         return _mainop(list(codes), need)
     raise SourceUnavailable(f"eastmoney 适配器不支持 {domain} 域", domain=domain)
 
@@ -365,6 +368,138 @@ def _gcashflow(codes: list[str], need: Need) -> Got:
     return got
 
 
+# ---------------------------------------------------------------- snapshot.shareholder
+
+HOLDER_COLS = "SECURITY_CODE,END_DATE,HOLDER_NUM,HOLDER_NUM_RATIO,TOTAL_A_SHARES"
+INST_COLS = "SECURITY_CODE,REPORT_DATE,TOTAL_ORG_NUM,TOTAL_SHARES_RATIO"
+QFII_COLS = "SECURITY_CODE,REPORT_DATE,HOLDER_NAME,TOTALSHARES_RATIO"
+NORTH_COLS = "SECURITY_CODE,TRADE_DATE,TOTAL_SHARES_RATIO,HOLD_SHARES_RATIO"
+
+
+def _quarter_of(day: str) -> str:
+    """`2026-09-30` → `2026Q3`；日期不合法时返回空串。"""
+    if len(day) < 7:
+        return ""
+    try:
+        month = int(day[5:7])
+    except ValueError:
+        return ""
+    return f"{day[:4]}Q{(month - 1) // 3 + 1}"
+
+
+def _shareholder(codes: list[str], need: Need) -> Got:
+    """股本股东四组历史，**一份 payload**。
+
+    四个来源的报告期并不对齐：
+    - 股东户数 `RPT_HOLDERNUM_DET`：按披露期，历史可到 20 年以上；
+    - 机构持仓 `RPT_F10_MAIN_ORGHOLD`：按报告期，`TOTAL_SHARES_RATIO` 是机构合计；
+    - QFII 明细 `RPT_MAIN_ORGHOLDDETAIL`：只取 `ORG_TYPE=02` 的境外机构；
+    - 北向 `RPT_MUTUAL_HOLDSTOCKNDATE_STA`：**2024-08-16 后停止逐日披露**，
+      再补一条 `RPT_MUTUAL_HOLDSTOCKNORTH_STA` 的最新季度快照。
+
+    所以这里**不强行拼成一张表**，只保留各自日期，由 quality 侧按季度对齐。
+    北向的断档也原样保留，不把 2024Q2 的值填进后面几个季度。
+    """
+    got = Got()
+    for sym in codes:
+        code = _split(sym)[1]
+        filt = f'(SECURITY_CODE="{code}")'
+        try:
+            holder = _datacenter("RPT_HOLDERNUM_DET", HOLDER_COLS, filt,
+                                 sort="END_DATE", page_size=200)
+            inst = _datacenter("RPT_F10_MAIN_ORGHOLD", INST_COLS, filt,
+                               sort="REPORT_DATE", page_size=200)
+        except SourceUnavailable:
+            raise
+        if not holder and not inst:
+            got.empty_reason = got.empty_reason or "no_data"
+            continue
+
+        holder_rows = []
+        for r in holder:
+            day = _date(r.get("END_DATE"))
+            if not day:
+                continue
+            holder_rows.append({"date": day,
+                                "holder_num": _num(r.get("HOLDER_NUM")),
+                                "change_pct": _num(r.get("HOLDER_NUM_RATIO"))})
+        holder_rows.sort(key=lambda x: x["date"], reverse=True)
+
+        inst_rows = []
+        for r in inst:
+            day = _date(r.get("REPORT_DATE"))
+            if not day:
+                continue
+            inst_rows.append({"date": day,
+                              "ratio": _num(r.get("TOTAL_SHARES_RATIO")),
+                              "org_num": _num(r.get("TOTAL_ORG_NUM"))})
+        inst_rows.sort(key=lambda x: x["date"], reverse=True)
+
+        # QFII 是可选项：没有境外机构时上游返回 9201，_datacenter 给空表。
+        try:
+            qfii_raw = _datacenter("RPT_MAIN_ORGHOLDDETAIL", QFII_COLS,
+                                   filt + '(ORG_TYPE="02")',
+                                   sort="REPORT_DATE", page_size=500)
+        except SourceUnavailable:
+            qfii_raw = []
+        qfii_rows = []
+        for r in qfii_raw:
+            day = _date(r.get("REPORT_DATE"))
+            ratio = _num(r.get("TOTALSHARES_RATIO"))
+            if not day or ratio is None:
+                continue
+            qfii_rows.append({"date": day, "name": r.get("HOLDER_NAME") or "",
+                              "ratio": ratio})
+        qfii_rows.sort(key=lambda x: x["date"], reverse=True)
+
+        # 北向逐日历史：INTERVAL_TYPE=3 是一天一行，一次取全；按季度留最后一条。
+        try:
+            north_daily = _datacenter("RPT_MUTUAL_HOLDSTOCKNDATE_STA", NORTH_COLS,
+                                      filt + '(INTERVAL_TYPE="3")',
+                                      sort="TRADE_DATE", page_size=3000)
+        except SourceUnavailable:
+            north_daily = []
+        by_q: dict[str, dict] = {}
+        for r in north_daily:                       # 已按日期降序
+            day = _date(r.get("TRADE_DATE"))
+            ratio = _num(r.get("TOTAL_SHARES_RATIO"))
+            if not day or ratio is None:
+                continue
+            q = _quarter_of(day)
+            if q and q not in by_q:
+                by_q[q] = {"date": day, "ratio": ratio, "kind": "daily"}
+        # 2024-08-16 后没有逐日数据，补最新季度快照；同季度有逐日值时保留逐日。
+        try:
+            north_latest = _datacenter("RPT_MUTUAL_HOLDSTOCKNORTH_STA", NORTH_COLS,
+                                       filt, sort="TRADE_DATE", page_size=10)
+        except SourceUnavailable:
+            north_latest = []
+        for r in north_latest:
+            day = _date(r.get("TRADE_DATE"))
+            ratio = _num(r.get("TOTAL_SHARES_RATIO"))
+            q = _quarter_of(day or "")
+            if day and ratio is not None and q and q not in by_q:
+                by_q[q] = {"date": day, "ratio": ratio, "kind": "quarterly"}
+        north_rows = sorted(by_q.values(), key=lambda x: x["date"], reverse=True)
+
+        # as_of 用最近报告期（机构持仓）；股东户数常夹带季度内临时披露
+        # （如 2026-11-05），拿它当 as_of 会让报告写“数据截至 11-05”。
+        dates = [r["date"] for r in inst_rows] or [r["date"] for r in holder_rows]
+        as_of = max(dates) if dates else ""
+        payload = {
+            "as_of": as_of,
+            "holder_num": holder_rows,
+            "institution": inst_rows,
+            "qfii": qfii_rows,
+            "north": north_rows,
+            "north_note": ("北向逐日披露止于 2024-08-16，之后只补最新季度快照；"
+                           "中间季度不插值"),
+        }
+        got.rows[sym] = [{"symbol": sym, "domain": "shareholder", "as_of": as_of,
+                          "payload": json.dumps(payload, ensure_ascii=False)}]
+    return got
+
+
 # ---------------------------------------------------------------- datacenter 通用
 
 def _datacenter(report: str, columns: str, filter_text: str, *,
@@ -450,7 +585,7 @@ def _get(url: str, *, referer: str = REFERER) -> str:
 
     **必须接住 `RemoteDisconnected`**：实测连续取 20 只之后，东财会直接掐连接
     （不是返回 4xx，而是 `http.client.RemoteDisconnected`，它是 `OSError` 的子类，
-    `URLError` 接不住）。漏接就会以一个"看不懂的异常"穿过 router 直达四个工具。
+    `URLError` 接不住）。漏接就会以一个"看不懂的异常"穿过 router 直达各工具。
     这类错误带 `transient=True`，router 会当作限频去冷却，而不是当成"源坏了"。
     """
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": referer})

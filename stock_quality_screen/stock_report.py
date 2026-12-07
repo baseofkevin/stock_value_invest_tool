@@ -15,7 +15,7 @@
 同一批结论在库里能和选股 / 周期 / 顶部对起来。
 
 这个改动顺带解掉了旧设计的一个死结：原来"续跑"靠扫输出目录里已有的 HTML、
-再用正则从 HTML 里把 Q/V 抠回来（`extract_score_summary`）。结论本来就是算出来
+再用正则从 HTML 里把 Q 抠回来（`extract_score_summary`）。结论本来就是算出来
 的 dict，却先渲染成 HTML、再解析回文本、还要处理解析失败——现在续跑只问结果库
 有没有这只票的记录，读到的是数据结构本身。
 """
@@ -85,7 +85,7 @@ def _generate(stock_code: str, *, bundle: str = "", timeout: float = 90.0,
             # 批量模式下每个 worker 各开一个。不关要到进程退出才释放，
             # 几十只 × 4 线程会攒下几十个句柄（WAL 文件跟着涨）。
             close_hub()
-    data = build_report_data(raw["calls"], raw["code"])
+    data = build_report_data(raw["calls"], raw["code"], raw.get("extra"))
     data["data_gaps"] = raw.get("errors") or []
     data = compute_scores(data)
     validate(data)
@@ -104,25 +104,22 @@ def _payload(data: dict | None) -> dict:
     dq = data.get("data_quality") or {}
     checks = ((data.get("risks") or {}).get("checks") or [])
     q = data.get("quality") or {}
-    v = data.get("valuation_score") or {}
     return {
         "reason": dec.get("reason") or "",
         "label": dec.get("label") or "",
         "q_grade": q.get("grade") or "",
-        "v_grade": v.get("grade") or "",
         "q_score": q.get("score"),
-        "v_score": v.get("score"),
         "risks_known": dq.get("risk_known"),
         "risks_applicable": ((dq.get("risk_total") or 0)
                              - (dq.get("risk_na") or 0)) or None,
         "risks_hit": sum(1 for c in checks if c.get("status") == "hit"),
         "risks_watch": sum(1 for c in checks if c.get("status") == "watch"),
         "fatal": list(data.get("fatal") or []),
-        # 看板个股页要的明细（Q/V 分项、14 条风险、估值分位、机构预测）。
+        # 看板个股页要的明细（Q 分项、14 条风险、跟踪清单）。
         # 只放展示用的那一小块；原始序列不进库。
         "detail": build_detail(data),
         # 原版五节报告（HTML）压成一段存库，看板 /stock/<code>/report/quality 原样吐。
-        # 渲染在这里做、不在 web 里做：四个工具各有同名 config.py，同一进程里
+        # 渲染在这里做、不在 web 里做：各工具各有同名 config.py，同一进程里
         # 没法同时 import；而且复用（不 --force）时这段 HTML 跟着行一起读回来。
         "report_html": _pack_report(data),
         # 实时渲染用的入参（2026-12-05）：看板每次请求拿它调 render_html() 重画，
@@ -154,26 +151,12 @@ def _pack_report(data: dict) -> str:
 
 
 def _score_line(data: dict) -> str:
-    """CLI 摘要里的 Q/V 那一行。
-
-    金融股的 Q/V 是 None（not_applicable），直接 f-string 会抛 TypeError，
-    所以显式区分「不适用」和「算不出来（—）」。两栏写法必须一致。
-    """
-    def cell(block):
-        score = block.get("score")
-        if isinstance(score, (int, float)):
-            return f"{score:.1f} / 100"
-        return "不适用" if block.get("not_applicable") else "—"
-
-    line = (f"  质量分 Q {cell(data.get('quality') or {})}"
-            f"   估值分 V {cell(data.get('valuation_score') or {})}")
-    v = data.get("valuation_score") or {}
-    hist = v.get("historical") or {}
-    if v.get("score") is None and hist.get("available") and hist.get("score") is not None:
-        line += (f"\n  历史分位参考 {hist['score']:.1f} / 100"
-                 f"（{hist.get('grade') or '—'}，{hist.get('verdict') or ''}；"
-                 f"样本 {hist.get('sample_weeks') or 0} 周）· 只展示，不参与结论")
-    return line
+    """CLI 摘要里的质量分 Q 那一行。"""
+    q = data.get("quality") or {}
+    score = q.get("score")
+    if isinstance(score, (int, float)):
+        return (f"  质量分 Q {score:.1f} / 100（{q.get('grade') or '—'}）")
+    return f"  质量分 Q {'不适用' if q.get('not_applicable') else '—'}"
 
 
 # ---------------------------------------------------------------------------
@@ -232,7 +215,7 @@ def _reusable(hit: dict) -> bool:
     """这一行能不能直接复用（跳过重算）。
 
     **只有结论不够。** 看板要拿 `payload.report_src`（`_payload()` 里压进去的
-    渲染入参）在每次请求时**实时重画**五节报告；复用是把库里的 payload 原样
+    渲染入参）在每次请求时**实时重画**四节报告；复用是把库里的 payload 原样
     搬进新批次，搬过来的行仍然缺入参，看板只能退回 `report_html` 快照。
     那就会变成"改了模板 / 加了章节，页面却一动不动"。
 
@@ -249,26 +232,39 @@ def _reusable(hit: dict) -> bool:
         return False
     # 质量的行把展示字段平铺在外层、真正的 payload 再嵌一层，两处都看
     inner = payload.get("payload") if isinstance(payload.get("payload"), dict) else payload
-    return bool(payload.get("report_src") or inner.get("report_src"))
+    src = payload.get("report_src") or inner.get("report_src")
+    if not src:
+        return False
+    # report_src 有入参还不够：第四节「股本股东」是 2026-12-07 新加的，
+    # 之前生成的行即使有 report_src 也没有 shareholder 键。不重算的话，
+    # 看板会一直显示“暂无股东数据”。解包确认一次，缺键就按没算过处理。
+    try:
+        from stock_data_fetch import results as results_db
+        data = (results_db.unpack_json(src) if isinstance(src, str) else src)
+    except Exception:                            # noqa: BLE001
+        return False
+    return isinstance(data, dict) and "shareholder" in data
 
 
 def _row_fields(payload: dict) -> dict:
     """从两种 payload 形状里取同一批字段。
 
-    新算出来的走 `_payload()`（键是 `q_score` / `v_score` / `label`）；
+    新算出来的走 `_payload()`（键是 `q_score` / `label`）；
     **不带 `--force` 重跑**时，复用的结论是从库里读回来的，那份 payload 是
     "入库时的行"（键是 `q` / `v` / `conclusion`）。
 
-    只认一种形状的后果不是报错、而是**静默认错**：复用一次就把 q/v 覆盖成
-    空值，看板上这一批的 Q/V 全变「—」，人还以为上游没数据。两种都认。
+    只认一种形状的后果不是报错、而是**静默认错**：复用一次就把 Q 覆盖成
+    空值，看板上这一批的 Q 全变「—」，人还以为上游没数据。两种都认。
     """
     if not payload:
         return {}
     return {
         "q": payload.get("q_score", payload.get("q")),
         "q_grade": payload.get("q_grade"),
-        "v": payload.get("v_score", payload.get("v")),
-        "v_grade": payload.get("v_grade"),
+        # 2026-12-07 起质量工具不再产出 V；旧行即使有也写成 NULL，
+        # 避免新旧批次混在一起时看板误以为是这次算的。
+        "v": None,
+        "v_grade": "",
         "conclusion": payload.get("label") or payload.get("conclusion") or "",
         "reason": payload.get("reason") or "",
         "risks_hit": payload.get("risks_hit"),
@@ -338,7 +334,7 @@ def _run_single(args: argparse.Namespace) -> int:
         print(f"已写入结果库  {result.code} {result.name}")
         print(_score_line(data))
         print(f"  数据    风险检查 {dq.get('risk_known', '—')}/{applicable or '—'}；"
-              f"机构覆盖 {dq.get('institution_coverage', '—')} 家")
+              f"Q 覆盖 {dq.get('q_coverage', '—')}%")
         print(f"  结论    {d['label']}（{d['reason']}）")
         print("  查看    ./run.py web")
         if result.gaps:
@@ -424,6 +420,12 @@ def _run_batch(args: argparse.Namespace) -> int:
             payload = _json.loads(hit.get("payload") or "{}")
         except (TypeError, ValueError):
             payload = {}
+        # 库里 payload 外层是行字段、内层才是渲染/明细。复用必须取内层，
+        # 否则每续跑一次就多嵌一层，`report_src` 会越埋越深，看板读不到。
+        seen = 0
+        while isinstance(payload.get("payload"), dict) and seen < 3:
+            payload = payload["payload"]
+            seen += 1
         results[code] = ReportResult(code=code, payload=payload,
                                      name=hit.get("name") or names.get(code, ""))
 
@@ -473,13 +475,6 @@ def _run_batch(args: argparse.Namespace) -> int:
     if not args.quiet:
         print(f"\n批量完成：成功 {ok} 只（复用 {len(reused)} 只），跳过 {skipped} 只，"
               f"失败 {failed + invalid} 只，共 {row_count} 行")
-        # V 是**机构口径**（目标价 + 预测 PE + 预测增速）：没有机构覆盖的票
-        # 天然没有 V，这不是失败，但要在汇总里说清楚，免得看到「V —」以为出错。
-        no_v = sum(1 for r in results.values()
-                   if _row_fields(_payload(r.data) or r.payload or {}).get("v")
-                   is None)
-        if no_v:
-            print(f"  V 分留空 {no_v} 只（没有机构覆盖或缺少预测；Q 分照常算）")
         print(f"  名单    {source}")
         print("  结果    results.db（./run.py web 查看）")
     return 0 if failed == 0 else 1
@@ -492,7 +487,7 @@ def _run_batch(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="企业质量初筛：质量 + 估值 + 机构预期，结果写入 results.db"
+        description="企业质量初筛：质量分 Q + 风险检查，结果写入 results.db；估值分 V 在估值工具"
     )
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--stock-code", help="股票代码，如 600519 / sh600519 / 600519.SH")

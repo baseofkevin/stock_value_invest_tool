@@ -4,7 +4,7 @@
 ------------------
 `shared.db` 存的是**上游数据**：K 线、财务、估值、覆盖表。它的不变量是
 "只追加、raw、覆盖与数据同事务写入"，清理脚本（`maintain`）会动它。
-四个工具每次跑出来的**结论**（选股名单、弹性档位、Q/V、四因子状态）是另一类
+各工具每次跑出来的**结论**（选股名单、弹性档位、Q、V、四因子状态）是另一类
 东西：由 shared.db 算出来的、可以整库丢弃重算的派生数据。
 
 混在一起的风险很具体：`maintain.py --apply` 会 VACUUM 并清理 coverage，
@@ -14,15 +14,16 @@
 为什么**一个库**而不是每个工具一个
 ----------------------------------
 真正要回答的问题是跨工具的："这只票选股进去了吗？Q 多少？顶部四因子怎么说？"
-一个库里 JOIN 就完了；四个库要用 ATTACH 拼，还得记住四个路径。
-体量也不构成理由：一次全流程 = 4 张表各 38 行左右，一年 52 周也就几万行。
+一个库里 JOIN 就完了；多个库要用 ATTACH 拼，还得记住每个路径。
+体量也不构成理由：一次全流程 = 5 张表各 38 行左右，一年 52 周也就几万行。
 
 表结构（每工具一张表 + 一张 run 台账）
 --------------------------------------
     run            每次运行一行：工具、基准日、起止时间、命令行、批量/单只、成功/失败数
     select_result  选股：启动日、量能倍数、距 MA%、换手分位、星级、收盘、市值
     cycle_result   周期弹性：是否周期股、毛利率 σ/CV/中位、弹性比值与档位、产能分位
-    quality_result 质量初筛：Q/V 与档位、结论、风险命中/提示/已知
+    quality_result 质量初筛：Q 与档位、纯质量结论、风险命中/提示/已知
+    valuation_result 估值：V 与档位、Q×V 结论、Q、目标价、机构覆盖
     top_result     顶部判断：收盘、距 250 日高点、四因子状态、周期状态、PE 分位
 
 每张表都带 `payload`（该工具的完整结果 JSON）：加字段不必改表，
@@ -60,7 +61,7 @@ from .clock import market_now
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PATH = ROOT / "results.db"
 
-TOOLS = ("select", "cycle", "quality", "top")
+TOOLS = ("select", "cycle", "quality", "valuation", "top")
 
 SCHEMA = """
 create table if not exists run(
@@ -135,6 +136,23 @@ create table if not exists quality_result(
 );
 create index if not exists quality_lookup on quality_result(symbol);
 
+create table if not exists valuation_result(
+    run_id integer not null references run(id) on delete cascade,
+    symbol text not null,
+    name text,
+    q real,                          -- 决策引用的 Q（来自 quality_result，不重算）
+    q_grade text,
+    v real,
+    v_grade text,
+    conclusion text,
+    reason text,
+    target_price real,
+    coverage integer,
+    payload text,
+    primary key(run_id, symbol)
+);
+create index if not exists valuation_lookup on valuation_result(symbol);
+
 create table if not exists top_result(
     run_id integer not null references run(id) on delete cascade,
     symbol text not null,
@@ -156,7 +174,8 @@ create index if not exists top_lookup on top_result(symbol);
 """
 
 TABLE = {"select": "select_result", "cycle": "cycle_result",
-         "quality": "quality_result", "top": "top_result"}
+         "quality": "quality_result", "valuation": "valuation_result",
+         "top": "top_result"}
 
 
 def path(db: str | Path | None = None) -> Path:
@@ -203,7 +222,7 @@ def _migrate(conn) -> None:
 def norm_symbol(code) -> str:
     """统一成 `sh600519` / `sz000001` / `bj920002` 这种带市场前缀的形式。
 
-    四个工具内部各有各的写法：kline_screen 用 `sh600519`，cycle 的 `codes.parse`
+    各工具内部各有各的写法：kline_screen 用 `sh600519`，cycle 的 `codes.parse`
     给的是 `600519`，judge_top 是 `sh600519`。结果库要能跨工具 JOIN，
     **必须**在入库时归一，否则同一只票在两张表里是两个 symbol——
     这个坑不报错，只是查询静默查不到。
@@ -320,6 +339,16 @@ _VIEW_KEYS = {"动量": "momentum", "换手": "turnover", "业绩": "earnings",
               "量价": "volume", "周期位置": "cycle"}
 
 
+def _valuation_row(r: dict) -> tuple:
+    return (
+        r.get("symbol") or r.get("code"), r.get("name"),
+        _num(r.get("q")), r.get("q_grade"), _num(r.get("v")), r.get("v_grade"),
+        r.get("conclusion"), r.get("reason"),
+        _num(r.get("target_price")), r.get("coverage"),
+        json.dumps(r, ensure_ascii=False, default=str),
+    )
+
+
 def _top_row(r: dict) -> tuple:
     ex = r.get("extras") or {}
     val = (ex.get("valuation") or {}).get("metrics") or {}
@@ -354,13 +383,16 @@ _COLUMNS = {
               "elasticity,elastic_label,position_pct,position_label,payload"),
     "quality": ("symbol,name,q,q_grade,v,v_grade,conclusion,reason,"
                 "risks_hit,risks_watch,risks_known,payload"),
+    "valuation": ("symbol,name,q,q_grade,v,v_grade,conclusion,reason,"
+                  "target_price,coverage,payload"),
     "top": ("symbol,name,close,pos250,days_since_high,momentum_state,"
             "turnover_state,earnings_state,volume_state,cycle_state,"
             "pe_pct,target_upside,payload"),
 }
 
 _MAPPER = {"select": _select_row, "cycle": _cycle_row,
-           "quality": _quality_row, "top": _top_row}
+           "quality": _quality_row, "valuation": _valuation_row,
+           "top": _top_row}
 
 
 def save(tool: str, rows: list[dict], target_date: str, *, argv: str | None = None,
@@ -694,7 +726,7 @@ OFFICIAL_WEEKDAY = 4
 def is_official_batch(target_date, weekday: int = OFFICIAL_WEEKDAY) -> bool:
     """基准日是不是"正式批次"的那一天——**周五**。
 
-    为什么用基准日、不用"几点跑的"：周五收盘后跑的那批票，四个工具的
+    为什么用基准日、不用"几点跑的"：周五收盘后跑的那批票，各工具的
     `target_date` 都是那个周五，这是同一批的身份；周六补跑、周一补跑
     仍然属于那一批。反过来说，周三为了调参跑的那一遍，基准日也是周三，
     它不该跟周五的批次混在一张表里。
@@ -770,7 +802,7 @@ def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(
         prog="python3 -m stock_data_fetch.results",
-        description="查看结果库 results.db（四个工具的结论都落在这一张库里）")
+        description="查看结果库 results.db（各工具的结论都落在这一张库里）")
     ap.add_argument("--db", help="结果库路径（默认 results.db）")
     ap.add_argument("--tool", choices=TOOLS, help="只看某个工具")
     ap.add_argument("--symbol", help="某只票的历史（配 --tool）")

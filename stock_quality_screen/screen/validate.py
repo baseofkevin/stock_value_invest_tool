@@ -38,13 +38,10 @@ def validate(data: dict[str, Any]) -> None:
     if len(annual) < config.MIN_ANNUAL_YEARS:
         raise SkipStock(f"上市不足 {config.MIN_ANNUAL_YEARS} 年（仅 {len(annual)} 个年报），本工具不处理")
     q = data.get("quality") or {}
-    v = data.get("valuation_score") or {}
     if q.get("score") is None and not q.get("not_applicable"):
         raise ScreenError("质量分无法计算")
-    # 估值分允许为空：无机构覆盖或缺少估值/增速时，报告应显示“数据不足”，而不是直接失败。
-    for label, value in (("质量分", q.get("score")), ("估值分", v.get("score"))):
-        if not _finite(value):
-            raise ScreenError(f"{label}不是有效数字")
+    if not _finite(q.get("score")):
+        raise ScreenError("质量分不是有效数字")
     checks = data.get("risks", {}).get("checks") or []
     if len(checks) != config.RISK_CHECK_COUNT:
         raise ScreenError(f"风险检查应为 {config.RISK_CHECK_COUNT} 项，实际 {len(checks)} 项")

@@ -1,12 +1,12 @@
 -- ============================================================================
 -- schema.sql — 按需共享数据层（lazy hub）建库脚本
--- 版本：user_version = 6
+-- 版本：user_version = 7
 -- 生成依据：`讨论纪要-共享数据层.md`（v16）
 -- 用法：sqlite3 shared.db < schema.sql
 --
--- 全部 DDL 都是 `IF NOT EXISTS`，所以本脚本**幂等**：对已有的 v1 库直接执行一遍
--- 就能升到 v2（`db.upgrade()` 正是这么做的）。加表/加索引这类向后兼容的变更
--- 走这条路径；改列、改主键那种必须删库重建，不在自动迁移的范围内。
+-- 全部 DDL 都是 `IF NOT EXISTS`，所以本脚本**幂等**：对老库直接执行一遍能补新表
+-- （`db.upgrade()` 正是这么做的）。加表/加索引走这条路径；改列、改主键或改 CHECK
+-- 那种必须走 `db.UPGRADE_STEPS` 的重建/ALTER，不在单纯重放的范围内。
 --
 -- 三条不可违反的不变式（改任何 DDL 之前先读这三条）：
 --   1) 只存"不复权"的原始值。复权在消费侧用 dividend + factor 现算。
@@ -19,7 +19,7 @@
 PRAGMA page_size = 4096;
 PRAGMA auto_vacuum = INCREMENTAL;
 
-PRAGMA journal_mode = WAL;        -- 读写不互斥（四个工具可能同时跑）
+PRAGMA journal_mode = WAL;        -- 读写不互斥（各工具可能同时跑）
 PRAGMA synchronous = NORMAL;      -- WAL 下够用；掉电最多丢最后一个事务
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;       -- 等锁而不是立刻报 database is locked
@@ -170,17 +170,18 @@ CREATE TABLE IF NOT EXISTS quote (
 ) WITHOUT ROWID;
 
 -- ---------------------------------------------------------------- 快照型（通用）
--- 字段不稳定、只被某一家工具消费的域放这里：mainop / consensus / rating。
+-- 字段不稳定、只被某一家工具消费的域放这里：mainop / consensus / rating / shareholder。
 -- 用 payload JSON 而不是建三张表：这些域字段随上游变，建表等于给自己挖迁移坑。
 --
 -- as_of 的语义**按 domain 固定**（同一个 domain 永远只用一种含义）：
 --   mainop    → 报告期末（2025-12-31），因为主营构成按报告期披露
 --   gbalance / gcashflow → 报告期末（补丁表都按报告期披露）
+--   shareholder → 最新应有报告期（payload 内含多组历史）
 --   consensus / rating → 目标交易日
 -- 两个含义混在一列是刻意的：拆成两列会让每行一半是 NULL，查询要写 COALESCE。
 CREATE TABLE IF NOT EXISTS snapshot (
   symbol  TEXT NOT NULL,
-  domain  TEXT NOT NULL CHECK (domain IN ('mainop','consensus','rating','gbalance','gcashflow')),
+  domain  TEXT NOT NULL CHECK (domain IN ('mainop','consensus','rating','gbalance','gcashflow','shareholder')),
   as_of   TEXT,                  -- mainop/gbalance/gcashflow=报告期末；consensus/rating=目标交易日
   payload TEXT NOT NULL,         -- JSON
   src     TEXT,
@@ -193,7 +194,7 @@ CREATE TABLE IF NOT EXISTS snapshot (
 -- 因为唯一的访问方式是「给我 2026-11-13 那天全市场」，不是「给我这只票的历史」。
 --
 -- 为什么必须有这张表（第 7 步接 kline-screen 时才发现）：
--- 四个工具的粗筛都要「某天全市场哪些股票涨幅达标」，而 hub 原有七个域全是**按股票**的
+-- 各工具的粗筛都要「某天全市场哪些股票涨幅达标」，而 hub 原有七个域全是**按股票**的
 -- （`ensure(domain, symbol, need)`）。没有按日的横截面，每个工具就得自己去打一次
 -- `screen condition`——那正是共享层要消灭的重复请求。
 --
@@ -210,7 +211,7 @@ CREATE TABLE IF NOT EXISTS snapshot (
 -- （默认 120），GC 之后稳定在 60 万行 / 60MB 左右。这是本层唯一一张要盯容量的表：
 -- 横截面是「当期快照」，没有十年分位那种需求。
 --
--- 停牌股不在这张表里（上游按 `ClosePrice > 0` 过滤后就不返回它）：这对四个工具是
+-- 停牌股不在这张表里（上游按 `ClosePrice > 0` 过滤后就不返回它）：这对各工具是
 -- **等价**的——停牌当日涨幅为 0，任何「涨幅达标」的粗筛都不可能把它选进来。
 CREATE TABLE IF NOT EXISTS scan (
   date        TEXT NOT NULL,             -- YYYY-MM-DD
@@ -299,7 +300,7 @@ CREATE TABLE IF NOT EXISTS annotation (
 ) WITHOUT ROWID;
 
 -- ---------------------------------------------------------------- 初始化
-PRAGMA user_version = 6;
+PRAGMA user_version = 7;
 
 INSERT OR IGNORE INTO meta(key, value) VALUES
   ('schema_version', '2'),

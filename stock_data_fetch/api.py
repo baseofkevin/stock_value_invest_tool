@@ -346,7 +346,7 @@ def _router(hub, throttle: Throttle) -> R.Router:
 
 def ensure_many(hub, domain: str, symbols: list[str], need: Need, *,
                 force: bool = False, now: dt.datetime | None = None) -> Batch:
-    """批量版。**不抛单只失败**——四个工具对"某一只失败"的取舍不一样。
+    """批量版。**不抛单只失败**——各工具对"某一只失败"的取舍不一样。
 
     但必须显式消费 `Batch.failed`：非空且不调用 `raise_if_any()` 也不看它，
     `doctor` 会警告，收盘汇总里也必须打印失败只数（`CONTRACT` §3.2）。
@@ -830,7 +830,7 @@ def ensure_scan(hub, day: str, *, force: bool = False,
                 now: dt.datetime | None = None) -> list[dict]:
     """保证"某天的全市场横截面"在库里，返回那一天的行。
 
-    这是 `scan` 域的唯一入口。四个工具的粗筛都走这里，**不要**自己拼
+    这是 `scan` 域的唯一入口。各工具的粗筛都走这里，**不要**自己拼
     `ensure("scan", ...)`——`symbol` 必须恒为 `SCAN_SYMBOL`、`need` 的 `fp` 必须带日期，
     这两条漏一条就会静默返回错误的那一天（或空列表），而不是报错。
 
@@ -1167,7 +1167,7 @@ FIN_COLS = (
 RAW_JSON_KEEP = 43
 """`finance.raw_json` 保留最近多少期（43 = 上游能给的全部）。
 
-**这个数由四个工具里需求最长的那个定，取 43**：
+**这个数由各工具里需求最长的那个定，取 43**：
 
 - quality-screen 要 20 期做 5 年趋势（`config.TREND_QUARTERS`）——43 期已覆盖；
 - cycle-elastic 要 **43 期**：判断③ 产能周转率分位要 40 个样本，而周转率是
@@ -1301,7 +1301,7 @@ def _trim_raw_json(conn, symbol: str) -> None:
 
     为什么敢留 20 期：实测单期 `raw_json` 约 4.6KB，20 期 = 90KB/只。
     `SCHEMA` §3 当初算的"省 5GB+"是按 43 期 × 5000 只（全市场）估的；
-    四个工具的真实用法是"只查几十只"（先由 kline-screen 选出候选，再逐只出报告），
+    各工具的真实用法是"只查几十只"（先由 kline-screen 选出候选，再逐只出报告），
     500 只 × 90KB ≈ 45MB，不构成问题。
 
     要更长历史（比如 43 期做十年趋势）改 `RAW_JSON_KEEP` 即可——它是个常量，
@@ -1431,7 +1431,8 @@ def _write_profile(conn, symbol: str, rows: list[dict], src: str) -> None:
 
 
 def _write_snapshot(conn, symbol: str, rows: list[dict], src: str) -> None:
-    """`mainop` / `consensus` / `rating`：整份 JSON 覆盖，字段随上游变也不怕。"""
+    """`mainop` / `consensus` / `rating` / `gbalance` / `gcashflow` / `shareholder`：
+    整份 JSON 覆盖，字段随上游变也不怕。"""
     stamp = _now()
     for r in rows:
         domain = r.get("domain")

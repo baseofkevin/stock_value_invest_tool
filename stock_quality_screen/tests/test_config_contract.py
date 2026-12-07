@@ -4,8 +4,6 @@
 这个文件不测计算，只测**数量与自洽性**。理由：config 里全是阈值和权重，
 它们是「同一批数字要多处引用」的重灾区——
   * `QUALITY_ITEM_MAX` 每项满分之和必须等于该组权重，否则该组系统性偏高/偏低；
-  * `DECISION_MATRIX` 是结论的唯一来源，档位之间不能有空洞；
-  * `VAL_BANDS` 必须覆盖 0~100 且不重叠；
   * `SCORE_BAR_BAD` 必须等于 `QUALITY_HARD_FLOOR`（配色和结论要指向同一条线）。
 这些错误**都不会报错**，只会让分数悄悄偏一点、让某个分数区间永远落不到结论。
 所以必须靠机械校验钉住。
@@ -23,9 +21,6 @@ class TestWeightsSumTo100(unittest.TestCase):
 
     def test_quality_weights_sum_to_100(self):
         self.assertEqual(sum(config.QUALITY_WEIGHTS.values()), 100)
-
-    def test_valuation_weights_sum_to_100(self):
-        self.assertEqual(sum(config.VALUATION_WEIGHTS.values()), 100)
 
     def test_quality_weights_all_positive(self):
         for key, w in config.QUALITY_WEIGHTS.items():
@@ -121,77 +116,6 @@ class TestGradesAndBands(unittest.TestCase):
         self.assertGreater(config.SCORE_BAR_GOOD, config.SCORE_BAR_BAD)
 
 
-class TestValBands(unittest.TestCase):
-    """七档分位必须首尾相接、覆盖 0~100，不能有空洞也不能重叠。"""
-
-    def test_bands_start_at_zero(self):
-        self.assertEqual(config.VAL_BANDS[0][0], 0.0)
-
-    def test_bands_end_covers_100(self):
-        self.assertGreaterEqual(config.VAL_BANDS[-1][1], 100.0)
-
-    def test_bands_are_contiguous(self):
-        for i in range(len(config.VAL_BANDS) - 1):
-            with self.subTest(i=i):
-                self.assertEqual(config.VAL_BANDS[i][1], config.VAL_BANDS[i + 1][0],
-                                 f"第 {i} 档上界与第 {i+1} 档下界之间有缝隙")
-
-    def test_band_labels_and_verdicts_present(self):
-        for band in config.VAL_BANDS:
-            with self.subTest(band=band[2]):
-                self.assertEqual(len(band), 4)
-                self.assertTrue(band[2], "档名不能为空")
-                self.assertTrue(band[3], "结论词不能为空")
-
-    def test_spread_tolerance_sane(self):
-        self.assertLess(config.VAL_SPREAD_TOL, config.VAL_SPREAD_STRONG,
-                        "「同一位置」的门槛必须小于「明显分歧」的门槛")
-
-
-class TestDecisionMatrix(unittest.TestCase):
-    """决策矩阵是本工具结论的唯一来源，结构必须严格。"""
-
-    def test_matrix_descending_by_q_min(self):
-        qs = [tier["q_min"] for tier in config.DECISION_MATRIX]
-        self.assertEqual(qs, sorted(qs, reverse=True), "Q 门槛必须从高到低")
-
-    def test_matrix_lowest_tier_equals_hard_floor(self):
-        """矩阵最低档的 q_min 必须就是 QUALITY_HARD_FLOOR。
-
-        低于它由 `_decision()` 直接返回「回避」，到不了矩阵。若矩阵最低档比它低，
-        那一档永远进不去；比它高，就会有一段 Q 值落不进任何档。
-        """
-        self.assertEqual(config.DECISION_MATRIX[-1]["q_min"], config.QUALITY_HARD_FLOOR)
-
-    def test_each_tier_has_fallback_rule(self):
-        """每档必须有 v_min=None 的兜底，否则 V 低于最低阈值时无结论可给。"""
-        for tier in config.DECISION_MATRIX:
-            with self.subTest(q_min=tier["q_min"]):
-                self.assertIsNone(tier["rules"][-1]["v_min"],
-                                  "最后一档规则的 v_min 必须是 None（兜底）")
-
-    def test_rules_descending_by_v_min(self):
-        for tier in config.DECISION_MATRIX:
-            v_mins = [r["v_min"] for r in tier["rules"] if r["v_min"] is not None]
-            with self.subTest(q_min=tier["q_min"]):
-                self.assertEqual(v_mins, sorted(v_mins, reverse=True),
-                                 "同一档内 V 门槛必须从高到低")
-
-    def test_rules_have_required_fields(self):
-        for tier in config.DECISION_MATRIX:
-            for rule in tier["rules"]:
-                with self.subTest(q_min=tier["q_min"], key=rule.get("key")):
-                    for field in ("key", "label", "reason", "text"):
-                        self.assertTrue(rule.get(field), f"规则缺 {field}")
-
-    def test_buy_keys_exist_in_matrix(self):
-        """BUY_KEYS 里每个 key 都必须真能在矩阵里出现，否则那条判断永假。"""
-        keys = {r["key"] for tier in config.DECISION_MATRIX for r in tier["rules"]}
-        for key in config.BUY_KEYS:
-            with self.subTest(key=key):
-                self.assertIn(key, keys, f"BUY_KEYS 里的 {key} 在矩阵中不存在")
-
-
 class TestRiskChecks(unittest.TestCase):
     def test_risk_group_count_matches_checks(self):
         """14 项检查分 4 组 —— 组名列表不能空。"""
@@ -238,9 +162,6 @@ class TestBuyPreconditions(unittest.TestCase):
         self.assertGreater(config.BUY_MIN_QUALITY_COVERAGE, 0)
         self.assertLessEqual(config.BUY_MIN_QUALITY_COVERAGE, 100)
 
-    def test_min_institution_coverage_positive(self):
-        self.assertGreater(config.BUY_MIN_INSTITUTION_COVERAGE, 0)
-
 
 class TestWindows(unittest.TestCase):
     def test_trend_quarters_is_years_times_four(self):
@@ -248,13 +169,6 @@ class TestWindows(unittest.TestCase):
 
     def test_min_annual_years_positive(self):
         self.assertGreater(config.MIN_ANNUAL_YEARS, 1)
-
-    def test_cash_anchor_years_ascending(self):
-        self.assertEqual(list(config.CASH_ANCHOR_YEARS),
-                         sorted(config.CASH_ANCHOR_YEARS))
-
-    def test_val_min_sample_is_one_year(self):
-        self.assertEqual(config.VAL_MIN_SAMPLE_WEEKS, 52)
 
     def test_wacc_above_risk_free(self):
         self.assertGreater(config.WACC, config.RISK_FREE)

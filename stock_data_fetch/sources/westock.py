@@ -186,7 +186,7 @@ def _refresh(stale: str | None) -> str | None:
     except (urllib.error.URLError, ValueError, OSError) as e:
         # `ValueError` 也接：URL 写坏时 `urlopen` 抛的是 `unknown url type`。
         # 这类问题必须降级成"续期失败"（返回 None），而不是一个穿过 router
-        # 直达四个工具的未捕获异常。
+        # 直达各工具的未捕获异常。
         log.warning("westock 令牌续期失败：%s", e)
         return None
     if not payload.get("access_token"):

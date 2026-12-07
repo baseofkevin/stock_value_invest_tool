@@ -4,12 +4,12 @@
 ## 为什么改成这样
 
 原版 `fetch_all()` 每只股票打 **8 次网络**：weStock 5 次（finance / quote /
-profile / consensus / rating）+ 东财 3 次（估值 / 主营构成 / capex）。跑 39 只
-候选股就是 300 多次请求，中途任何一次限频都要重试，而且同一只股票明天再跑
-还要再打一遍。
+profile / consensus / rating）+ 东财 3 次（估值 / 主营构成 / capex）。2026-12-07
+拆出估值工具后，质量工具只需要 finance / quote / profile / 主营构成 / capex，
+不再为 V 分取 consensus / rating / 估值序列。
 
 现在改成向 `stock_data_fetch` 要数据：库里有的直接用，没有的才联网，联网拿到的
-**写回库**，下次（乃至其它三个工具）直接复用。财报一季度才变一次，这个差别很大。
+**写回库**，下次（乃至其它工具）直接复用。财报一季度才变一次，这个差别很大。
 
 ## 契约**一个字都没改**
 
@@ -31,8 +31,6 @@ profile / consensus / rating）+ 东财 3 次（估值 / 主营构成 / capex）
 | `data_finance` | weStock | `finance` 域（`finance.pull`，20 期三表） |
 | `data_quote` | weStock | `quote` 域 |
 | `data_profile` | weStock | `profile` 域 |
-| `data_consensus` / `data_rating` | weStock | `snapshot` 域的两个子域 |
-| `RPT_VALUEANALYSIS_DET` | 东财 | `valuation` 域（周频序列） |
 | `RPT_F10_FN_MAINOP` | 东财 | `snapshot/mainop` 子域 |
 | `RPT_F10_FINANCE_GCASHFLOW` | 东财 | `snapshot/gcashflow` 子域 |
 | `GOODWILL` / `SHORT_LOAN`（新增） | 无（上游不给） | `snapshot/gbalance` 子域 |
@@ -45,6 +43,7 @@ key `gbalance` 单独挂在 bundle 的 `extra` 里，` compute.py` 不认也不�
 """
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
@@ -136,9 +135,9 @@ def _ensure_retrying(h: Hub, domain: str, c: str, need, *, tries: int = 4,
                      wait: float = 1.5) -> None:
     """`h.ensure()` + **对"上游返回空表"重试**。**只给点域/估值用，不用于财报。**
 
-    财报的重试已收进 `stock_data_fetch.finance.pull()`（2026-12-04）：那是四个工具
+    财报的重试已收进 `stock_data_fetch.finance.pull()`（2026-12-04）：那是各工具
     共用的唯一入口，重试次数与期数口径只该有一处。这里剩下的是 quote / profile /
-    snapshot / valuation ——它们的空表含义各不相同（没有机构跟踪 / 没有主营构成），
+    snapshot ——它的空表含义各不相同（没有主营构成 / 没有现金流明细），
     重试次数也各不相同，所以留在本层按调用点传。
 
     ## 为什么必须在这里重试，而不是指望共享层
@@ -252,8 +251,8 @@ def _simple_call(h: Hub, domain: str, tool: str, c: str, need,
     （`SCHEMA` §2），不该为了某个上层工具反向破例。
 
     漏映射的后果**不报错**：下游 `quote.get("total_market_cap")` 拿到 None，
-    市值算不出来，估值分整块变成"数据不足"——报告照出，只是结论没了。
-    实测第一版就是这样（茅台估值分 V 为空）。加字段时两边都要看一眼。
+    市值算不出来，报告里的市值与分位会变成"—"——报告照出，只是少了一块。
+    加字段时两边都要看一眼。
     """
     try:
         _ensure_retrying(h, domain, c, need)
@@ -276,7 +275,7 @@ def _simple_call(h: Hub, domain: str, tool: str, c: str, need,
     # 第一版我返回的是 `{c: row}`（缺 `data` 外壳），于是 `_data()` 拿到 None、
     # `_code_data()` 兜底也救不回来，两者都静默返回 `{}`：
     # 报告照出，但公司名变成代码（`sz002157`）、市值算不出来。
-    # 症状是"能跑、能出、结论不对"，最难查的一类——和 `_snapshot_plain()`
+    # 症状是"能跑、能出、结论不对"，最难查的一类——和其它形状适配函数
     # 那个 `{"data": {...}}` 的坑是同一个根因：**少包一层**。
     #
     # `flat`：quote 多套一层 code（上游按 code 索引）；profile 的 data 就是那只票本身。
@@ -354,50 +353,6 @@ def _snapshot_call(h: Hub, sub: str, tool: str, c: str, need,
             "response": {"result": {"data": rows, "pages": 1}}}
 
 
-def _valuation_call(h: Hub, c: str) -> dict[str, Any]:
-    """`RPT_VALUEANALYSIS_DET`：估值周频序列，转回东财原始列名。
-
-    共享库的 `valuation` 表存的是**归一后**的列（`trade_date` / `pe_ttm` /
-    `pb_mrq` / `ps_ttm` / `total_mv`），而 `compute._valuation()` 读的是东财原始
-    列名（`TRADE_DATE` / `PE_TTM` / `PB_MRQ` / `PS_TTM`）。这里换回去——
-    让下游适配库的列名，比改下游 100 多行渲染代码安全得多。
-    """
-    cal = h.cal
-    # 上市日决定"这家公司到底能有多少周估值"：430 周是老股的理想深度，对 2021 年
-    # 上市的公司是永远达不成的门槛，结果是报告里长期挂一条「取数缺口」、估值分位
-    # 整节空白，而且每次运行都重取一遍。分位本身按全部可用历史算、渲染层按实际
-    # 起始年份写"2019 年以来周频"，所以短历史不算错误（见 `want.valuation`）。
-    listed = None
-    try:
-        row = h.conn.execute("select list_date from stock where symbol=?", (c,)).fetchone()
-        listed = row[0] if row else None
-    except Exception:                            # noqa: BLE001 - 取不到就按原门槛
-        listed = None
-    need = N.want.valuation(cal, h.target, listed=listed)
-    try:
-        _ensure_retrying(h, "valuation", c, need)
-    except Exception as exc:                # noqa: BLE001
-        raise DataError(f"RPT_VALUEANALYSIS_DET 获取失败：{exc}") from exc
-    rng = h.read("valuation", c, need)
-    rename = {"trade_date": "TRADE_DATE", "pe_ttm": "PE_TTM", "pb_mrq": "PB_MRQ",
-              "ps_ttm": "PS_TTM", "total_mv": "TOTAL_MARKET_CAP",
-              "circ_mv": "CIRCULATION_MARKET_CAP"}
-    rows = [{rename.get(k, k): v for k, v in dict(r).items()} for r in rng.rows]
-    return {"tool": "RPT_VALUEANALYSIS_DET", "params": {"code": c},
-            "response": {"result": {"data": rows, "pages": 1}}}
-
-
-def _optional(h: Hub, c: str, build, errors: list[dict[str, str]]) -> dict | None:
-    """可选数据：失败只记 errors，不拖垮整只股票。"""
-    try:
-        return build()
-    except Exception as exc:                # noqa: BLE001
-        errors.append({"tool": getattr(build, "__name__", "?"), "error": str(exc)})
-        return None
-
-
-# ---------------------------------------------------------------- 主入口
-
 def fetch_all(code: str, timeout: float = 90.0, retries: int = 0,
               retry_wait: float = 60.0, periods: int = 20,
               extra: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -408,7 +363,8 @@ def fetch_all(code: str, timeout: float = 90.0, retries: int = 0,
     留着的唯一原因是调用方（`batch.py` / `stock_report.py` / CLI）还在传，
     删掉会连锁改一堆签名，而多三个无用参数无害。真要调超时改 `STOCKHUB_*` 环境变量。
 
-    `extra` 里放**不冒充原 tool** 的补充数据（目前是 `gbalance`：商誉 + 短期借款）。
+    `extra` 里放**不冒充原 tool** 的补充数据（`gbalance`：商誉 + 短期借款；
+    `shareholder`：股东户数 / 机构 / QFII / 北向四组历史）。
     单独一个 key 而不是塞进 `calls`，是为了让"下游不认也不受影响"这件事成立。
     """
     c = normalize_code(code)
@@ -431,6 +387,21 @@ def fetch_all(code: str, timeout: float = 90.0, retries: int = 0,
         errors.append({"tool": "gbalance", "error": str(exc)})
     out_extra["gbalance"] = gbal
 
+    # ---- 可选：股本股东（股东户数 / 机构 / QFII / 北向） ----
+    # 它不参与 Q 打分，只用于报告第四节；取不到就记缺口，报告照出。
+    try:
+        need_s = N.want.shareholder(h.target)
+        _ensure_retrying(h, "snapshot", c, need_s, tries=2)
+        rng_s = h.read("snapshot", c, need_s)
+        if rng_s.rows:
+            payload_s = rng_s.rows[0].get("payload")
+            if isinstance(payload_s, str):
+                payload_s = json.loads(payload_s)
+            if isinstance(payload_s, dict):
+                out_extra["shareholder"] = payload_s
+    except Exception as exc:                # noqa: BLE001
+        errors.append({"tool": "shareholder", "error": str(exc)})
+
     # ---- 必需：财务三表。取不到就是没有报告，直接抛 ----
     calls.append(_finance_call(h, c, periods, gbal))
 
@@ -438,27 +409,15 @@ def fetch_all(code: str, timeout: float = 90.0, retries: int = 0,
     calls.append(_simple_call(h, "quote", "data_quote", c,
                               N.want.quote(h.target), "flat"))
 
-    # ---- 可选：资料 / 一致预期 / 评级，任一失败只记缺口 ----
-    for domain, tool, shape in (("profile", "data_profile", "flat"),
-                                ("snapshot", "data_consensus", "plain"),
-                                ("snapshot", "data_rating", "plain")):
-        try:
-            if domain == "snapshot":
-                sub = tool.replace("data_", "")
-                # 只重试 2 次：这两个域只喂 V 分（机构口径）。
-                # 对没有机构覆盖的小票，上游每次都合法地返回空表——重试 4 次
-                # 等于为"这只票没人跟踪"白打 12 次请求（一只票两个子域各 4 次），
-                # 38 只里 14 只没有覆盖，就多出上百次请求，还更容易把上游打出限频。
-                calls.append(_snapshot_plain(h, sub, tool, c, tries=2))
-            else:
-                calls.append(_simple_call(h, domain, tool, c,
-                                          N.want.profile(), shape))
-        except Exception as exc:            # noqa: BLE001
-            errors.append({"tool": tool, "error": str(exc)})
+    # ---- 可选：公司资料，失败只记缺口 ----
+    try:
+        calls.append(_simple_call(h, "profile", "data_profile", c,
+                                  N.want.profile(), "flat"))
+    except Exception as exc:                # noqa: BLE001
+        errors.append({"tool": "data_profile", "error": str(exc)})
 
-    # ---- 可选：东财三件套（估值 / 主营构成 / capex）----
-    for builder, tool in ((lambda: _valuation_call(h, c), "RPT_VALUEANALYSIS_DET"),
-                          (lambda: _snapshot_call(h, "mainop", "RPT_F10_FN_MAINOP",
+    # ---- 可选：主营构成 / capex。估值序列与机构预期归估值工具，这里不再取 ----
+    for builder, tool in ((lambda: _snapshot_call(h, "mainop", "RPT_F10_FN_MAINOP",
                                                   c, N.want.snapshot("mainop",
                                                                      h.target),
                                                   "periods"),
@@ -474,47 +433,6 @@ def fetch_all(code: str, timeout: float = 90.0, retries: int = 0,
             errors.append({"tool": tool, "error": str(exc)})
 
     return {"code": c, "calls": calls, "errors": errors, "extra": out_extra}
-
-
-def _snapshot_plain(h: Hub, sub: str, tool: str, c: str,
-                    tries: int = 4) -> dict[str, Any]:
-    """`consensus` / `rating`：一个子域一份 payload，包成**上游原样**返回。
-
-    ## `{"data": {code: payload}}` 这一层不能省
-
-    下游 `compute._forecast()` 走的是 `_code_data(_data(call), code)`：
-    `_data()` 取 `.data`，`_code_data()` 再按 `code` 取一层。
-
-    真实上游返回（`mini_bundle.json` 实测）是 **单层**：
-
-        {"ok": true, "data": {"code": "sh600519", "name": ..., "targetPrice": ...,
-                              "forecastInstitutions": 4, ...}}
-
-    原版单元测试的 `payload_call()` 构造的是 `{"data": {CODE: payload}}`（多套一层
-    code），`_code_data()` 先试 `payload[code]`、失败再 `return payload` 兜底——
-    所以两种形状都能工作，但**单层才是上游真样子**，这里照真的来。
-
-    踩过两次的坑都记在这里：
-    1. 第一版直接返回 payload 本体（`response` 就是业务字段，连 `data` 都没包）→
-       `_data()` 拿到 None，报"机构覆盖 0 家"、估值分整块为 None；
-    2. `{"data": {c: body}}` 能跑，但和上游不一致，属于"靠兜底活着"。
-    """
-    need = N.want.snapshot(sub, h.target)
-    _ensure_retrying(h, "snapshot", c, need, tries=tries)
-    rng = h.read("snapshot", c, need)
-    body: dict = {}
-    if rng.rows:
-        payload = rng.rows[0].get("payload")
-        if isinstance(payload, str):
-            import json
-            try:
-                payload = json.loads(payload)
-            except ValueError:
-                payload = {}
-        if isinstance(payload, dict):
-            body = payload
-    return {"tool": tool, "params": {"code": c},
-            "response": {"ok": True, "data": body}}
 
 
 def load_bundle(path: str | Path) -> dict[str, Any]:

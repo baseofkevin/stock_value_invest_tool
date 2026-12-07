@@ -609,7 +609,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         # 现在查"某一次运行"从首页点进那只票，或直接用 `?run=<id>` 定位。
         return {"nav": [
             ("/batches", "首页"), ("/select", "选股"),
-            ("/cycle", "周期"), ("/quality", "质量"), ("/top", "顶部"),
+            ("/cycle", "周期"), ("/quality", "质量"), ("/valuation", "估值"), ("/top", "顶部"),
             ("/review", "评估"), ("/trend", "A股大势"),
             ("/extreme", "冷热极点"), ("/book", "原书学习"),
         ], "excluded": getattr(g, "excluded", {}) or {}}
@@ -1009,6 +1009,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     def quality():
         return _page("quality.html", "quality")
 
+    @app.route("/valuation")
+    def valuation():
+        return _page("valuation.html", "valuation")
+
     @app.route("/top")
     def top():
         with conn() as c:
@@ -1032,10 +1036,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     #: 从周期/质量页点进来的人看到的也先是顶部判断——2026-11-15 提的那个"都
     #: 跳到同一个页面"其实就是这个错觉。
     # 个股页一次只摆一份报告，用标签切换。标签顺序固定（跟导航一致），
-    # `?focus=` 只决定"打开时停在哪一页"——从质量页点进来就停在质量。
-    TAB_TOOLS = ["top", "quality", "cycle"]
+    # `?focus=` 只决定"打开时停在哪一页"——从估值页点进来就停在估值。
+    TAB_TOOLS = ["top", "quality", "valuation", "cycle"]
     TAB_LABEL = {"top": "顶部 · 四因子", "quality": "企业质量初筛",
-                 "cycle": "周期弹性初筛"}
+                 "valuation": "估值与机构预期", "cycle": "周期弹性初筛"}
 
     @app.route("/stock/<symbol>")
     def stock(symbol):

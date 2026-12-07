@@ -18,8 +18,8 @@
 （"只标识"是 2026-11-20 改的：第一版把门槛做成否决，311 只里 287 只被排除、
 「优先研究」直接清零。显示被改掉比不显示更糟，所以退回来只加标识。）
 
-与 `stock_kline_screen` / `stock_quality_screen` / `stock_cycle_elastic` /
-`stock_judge_top` 平级：都是顶层包，都**不 import `web`**，都**不自己连库**。
+与 `stock_kline_screen` / `stock_quality_screen` / `stock_valuation_screen` /
+`stock_cycle_elastic` / `stock_judge_top` 平级：都是顶层包，都**不 import `web`**，都**不自己连库**。
 数据由 `web/db.py` 读好，以字典传进来，所以这一层可以单测。
 
 ## 代码结构
@@ -189,7 +189,7 @@ web/db.py                       ← 负责取数：merged() / moats() / financia
 
 | 函数 | 读什么 | 粒度 |
 |---|---|---|
-| `merged(conn, date)` | `results.db` 四个工具的结果 | 一只票一行 |
+| `merged(conn, date)` | `results.db` 五个工具的结果 | 一只票一行 |
 | `moats()` | `shared.db` 的 `annotation`（垄断性） | 全市场 |
 | `financials(symbols)` | `shared.db` 的 `finance`（最近 5 个报告期） | 按批取，0.3s |
 
@@ -269,6 +269,10 @@ cl_prev     去年同季的合同负债（同比，不是环比）
 | 目标价空间 | 1 | `upside ≥ 20%` |
 | 趋势走弱 | **−2** | `TREND_PENALTY`，最重的单项扣分 |
 | 估值分偏低 | **−1** | `V < V_WEAK(55)` |
+
+> **数据来源（2026-12-07 起）**：`Q`、风险与致命项读 `quality_result`；
+> `V`、工具结论与历史 PE/PB/PS 分位读 `valuation_result`。质量行不再带 V，
+> 两行都有才算完整；缺估值行时结论按「无估值结论」处理，不会拿质量行里的旧 V 凑数。
 
 3+3+2+2+2+2+1 = 15，正好等于 `SCORE_MAX`。
 

@@ -192,52 +192,32 @@ def _reason_tone(conclusion) -> str:
 
 
 def quality(row: dict) -> dict:
-    """质量行 → `{q, v, reason}` 三段提示文本 + 三枚胶囊的色调。"""
+    """质量行 → `{q, reason}` 两段提示文本 + 两枚胶囊的色调。
+
+    2026-12-07 拆出估值工具后，质量行不再有 V；这里只拼 Q 分项与风险检查。
+    """
     payload = inner(row) or {}
     detail = payload.get("detail") or {}
     qd = detail.get("q") or {}
-    vd = detail.get("v") or {}
     groups = [g for g in (qd.get("groups") or []) if isinstance(g, dict)]
 
     q = [f"质量分 Q {_num(row.get('q'))} · 档位「{_txt(row.get('q_grade'))}」"]
     try:
         if row.get("q") is not None and float(row["q"]) < 45:
-            q.append("低于 45 硬地板：一律回避，估值再便宜也不看")
+            q.append("低于 45 硬地板：质量差（是否买入由估值工具结合 V 判断）")
     except (TypeError, ValueError):
         pass
     if qd.get("coverage") is not None:
         q.append(f"数据覆盖 {_num(qd['coverage'], 0)}%")
     for g in groups:
         q.append(f"{_txt(g.get('label'))} {_num(g.get('score'))}/{_num(g.get('max'), 0)}")
-        for s in g.get("subs") or []:
-            if not isinstance(s, dict):
+        for sub in g.get("subs") or []:
+            if not isinstance(sub, dict):
                 continue
-            q.append(f"  · {_txt(s.get('label'))} {_num(s.get('score'))}"
-                     f"/{_num(s.get('max'), 0)}（{_txt(s.get('raw'))}）")
+            q.append(f"  · {_txt(sub.get('label'))} {_num(sub.get('score'))}"
+                     f"/{_num(sub.get('max'), 0)}（{_txt(sub.get('raw'))}）")
     if not groups:
         q += ["", _MISSING.format("payload 里没有 detail.q.groups", "quality")]
-
-    v = [f"估值分 V {_num(row.get('v'))} · 档位「{_txt(row.get('v_grade'))}」"]
-    parts = [p for p in (vd.get("parts") or []) if isinstance(p, dict)]
-    for p in parts:
-        weight = p.get("weight") if p.get("weight") is not None else p.get("max")
-        score = "—" if p.get("score") is None else _num(p.get("score"))
-        v.append(f"{_txt(p.get('label'))} {score}/{_num(weight, 0)}"
-                 f"（{_txt(p.get('raw'))}）")
-    hist = vd.get("historical") or {}
-    if hist:
-        mets = [m for m in (hist.get("metrics") or []) if isinstance(m, dict)]
-        if mets:
-            v.append("历史分位：" + " · ".join(
-                f"{_txt(m.get('label'))} P{_num(m.get('percentile'), 0)}" for m in mets))
-        if hist.get("median_percentile") is not None:
-            tail = ""
-            if hist.get("sample_weeks"):
-                tail = f"（{hist['sample_weeks']} 周样本）"
-            v.append(f"三项分位均值 {_num(hist['median_percentile'])}% → "
-                     f"{_txt(hist.get('verdict') or hist.get('grade'))}{tail}")
-    if not parts and not hist:
-        v += ["", _MISSING.format("payload 里没有 detail.v", "quality")]
 
     reason = [f"结论：{_txt(row.get('conclusion'))}",
               f"理由：{_txt(row.get('reason'))}"]
@@ -267,9 +247,104 @@ def quality(row: dict) -> dict:
     if not risks:
         reason.append("（这一行没有风险明细，重跑一次 quality 就有）")
 
-    return {"q": _join(q), "v": _join(v), "reason": _join(reason),
+    return {"q": _join(q), "reason": _join(reason),
             "q_tone": _Q_TONE.get(str(row.get("q_grade") or ""), "muted"),
+            "reason_tone": _reason_tone(row.get("conclusion"))}
+
+
+def valuation_reason(row: dict) -> str:
+    """估值页「理由」列：只说估值本身，不夹质量结论。
+
+    旧行的 `reason` 是 Q×V 决策理由（“质量偏弱且估值不便宜”）。列表已不展示
+    Q / 质量档，理由再写质量就是重复；这里优先取原句里的估值半句，没有就退回
+    一个估值分项（目标价 / 预测 PE）做简短说明。
+    """
+    if row.get("v") is None:
+        return "估值分无法计算：机构预期不足，且历史分位/现金底线也不可用"
+
+    reason = str(row.get("reason") or "").strip()
+    if "质量与估值" not in reason and "估值" in reason:
+        text = reason[reason.index("估值"):].strip("；;，,。 ")
+        if text and "质量" not in text and not text.startswith("可"):
+            return text
+
+    data = inner(row) or {}
+    vd = ((data.get("detail") or {}).get("v") or {})
+    parts = [p for p in (vd.get("parts") or []) if isinstance(p, dict)]
+    for part in parts:
+        raw = str(part.get("raw") or "").strip()
+        if "目标价" in raw and "0.00" not in raw and "缺失" not in raw:
+            return raw
+    for part in parts:
+        raw = str(part.get("raw") or "").strip()
+        if "PE" in raw and "不参与" not in raw:
+            return raw
+    return f"估值分 {_num(row.get('v'))}（{_txt(row.get('v_grade'))}）"
+
+
+def valuation(row: dict) -> dict:
+    """估值行 → `{v, q, reason}` 三段提示文本 + 三枚胶囊的色调。"""
+    payload = inner(row) or {}
+    detail = payload.get("detail") or {}
+    vd = detail.get("v") or {}
+    qref = detail.get("quality_ref") or {}
+    fc = detail.get("forecast") or {}
+
+    v = [f"估值分 V {_num(row.get('v'))} · 档位「{_txt(row.get('v_grade'))}」"]
+    method = vd.get("method") or "institution"
+    if vd.get("fallback"):
+        v.append(f"口径：{_txt(vd.get('method_label'))}（机构预期不足）")
+    parts = [p for p in (vd.get("parts") or []) if isinstance(p, dict)]
+    for p in parts:
+        weight = p.get("weight") if p.get("weight") is not None else p.get("max")
+        score = "—" if p.get("score") is None else _num(p.get("score"))
+        v.append(f"{_txt(p.get('label'))} {score}/{_num(weight, 0)}"
+                 f"（{_txt(p.get('raw'))}）")
+    hist = vd.get("historical") or {}
+    if hist.get("available"):
+        mets = [m for m in (hist.get("metrics") or []) if isinstance(m, dict)]
+        if mets:
+            v.append("历史分位：" + " · ".join(
+                f"{_txt(m.get('label'))} P{_num(m.get('percentile'), 0)}" for m in mets))
+        used = "已用于计算 V" if method == "historical_percentile" else "只展示"
+        v.append(f"历史分位参考 {_num(hist.get('score'))}/100（{_txt(hist.get('grade'))}，"
+                 f"{_txt(hist.get('verdict'))}；样本 {_num(hist.get('sample_weeks'), 0)} 周）· {used}")
+    elif method == "historical_percentile" and vd.get("fallback"):
+        mets = [m for m in (hist.get("metrics") or []) if isinstance(m, dict)]
+        if mets:
+            v.append("历史分位（兜底）：" + " · ".join(
+                f"{_txt(m.get('label'))} P{_num(m.get('percentile'), 0)}" for m in mets))
+        v.append(f"V 用可用分位中位数 {_num(vd.get('score'))}/100 兜底"
+                 + (f"；严格参考分未采用：{_txt(hist.get('reason'))}"
+                    if hist.get("reason") else ""))
+    elif hist.get("reason"):
+        v.append(f"历史分位参考不可用：{_txt(hist.get('reason'))}")
+    if not parts and not hist.get("available"):
+        v += ["", _MISSING.format("payload 里没有 detail.v", "valuation")]
+
+    q = [f"质量分 Q {_num(qref.get('q'))} · 档位「{_txt(qref.get('q_grade'))}」"]
+    if qref.get("not_applicable"):
+        q.append("金融股不适用：FCF / 速动比率 / 有息负债口径不可比")
+    elif not qref.get("available"):
+        q.append("这一批没有这只票的质量结果：结论只能是「数据不足」")
+    elif qref.get("q") is not None and float(qref["q"]) < 45:
+        q.append("低于 45 硬地板：一律回避，估值再便宜也不看")
+
+    reason_text = valuation_reason(row)
+    reason = [f"估值理由：{reason_text}"]
+    if fc.get("coverage") is not None:
+        reason.append(f"机构覆盖 {_num(fc.get('coverage'), 0)} 家"
+                      + (f" · 目标价 {_num(fc.get('target_price'), 2)} 元"
+                         if fc.get("target_price") is not None else ""))
+    rating = fc.get("rating") or {}
+    if rating:
+        reason.append(f"评级：买入 {_num(rating.get('buy'), 0)} · 增持 "
+                      f"{_num(rating.get('increase'), 0)} · 记录 {_num(rating.get('records'), 0)} 条")
+
+    return {"v": _join(v), "q": _join(q), "reason": _join(reason),
+            "reason_text": reason_text,
             "v_tone": _V_TONE.get(str(row.get("v_grade") or ""), "muted"),
+            "q_tone": _Q_TONE.get(str(row.get("q_grade") or ""), "muted"),
             "reason_tone": _reason_tone(row.get("conclusion"))}
 
 

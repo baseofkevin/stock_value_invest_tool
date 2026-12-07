@@ -49,7 +49,7 @@ SHARED_DB = Path(os.environ.get("STOCK_SHARED_DB") or ROOT / "shared.db")
 **这个库看板一个字都不写**：它的覆盖表 / 水位 / 同事务不变量一被旁人写，整套覆盖判定就失效。"""
 
 RESULTS_DB = Path(os.environ.get("STOCK_RESULTS_DB") or DEFAULT_DB)
-"""结果库（派生结论层）：四张结果表 + `run` + `market_regime` + `price_stat` + `excluded`。
+"""结果库（派生结论层）：五张结果表 + `run` + `market_regime` + `price_stat` + `excluded`。
 
 `create_app()` 传进来的路径优先。看板在这里唯一会写的是 `excluded`（见上面第 1 条）。"""
 
@@ -82,10 +82,11 @@ def _is_trading_day(day: str, days: set[str]) -> bool:
 TOOLS = {
     "select": ("select_result", "选股", "全市场有价并集 → 上穿 MA20 + 750 日底部位置 → 池内换手分位", "/select"),
     "cycle": ("cycle_result", "周期弹性", "是不是周期股 / 弹性强弱 / 在周期哪个位置", "/cycle"),
-    "quality": ("quality_result", "质量初筛", "质量分 Q + 估值分 V + 风险检查", "/quality"),
+    "quality": ("quality_result", "质量初筛", "质量分 Q + 14 条风险检查", "/quality"),
+    "valuation": ("valuation_result", "估值", "估值分 V + 历史分位 + 机构预期", "/valuation"),
     "top": ("top_result", "顶部判断", "动量 / 换手 / 业绩 / 量价 四因子独立观察", "/top"),
 }
-ORDER = ("select", "cycle", "quality", "top")
+ORDER = ("select", "cycle", "quality", "valuation", "top")
 
 #: `run.kind` 的取值。老库（schema v1）没有这一列，读的时候按 batch 算。
 #: `csv` 是用户自备名单的批量，只在个股页出现，不混进周五正式批次。
@@ -108,7 +109,7 @@ def connect(db: str | Path | None = None) -> sqlite3.Connection:
 EXCLUDED_TABLE = "excluded"
 """个人排除名单：`symbol` 主键，只影响看板**显示**。
 
-为什么要有这张表：四个工具的结果是机器算的，但"这只票我不看了"是人的判断，
+为什么要有这张表：各工具的结果是机器算的，但"这只票我不看了"是人的判断，
 跨页面、跨批次都得成立。它不属于任何一次运行，所以不能塞进 `run` / `*_result`
 的 payload（下一次跑就被覆盖），也不该只存在 cookie 里（换个浏览器就没了）。
 
@@ -919,7 +920,7 @@ def batches(conn, limit: int = 52) -> list[dict]:
     """批次列表（每个基准日一条），新的在前。**只列周五的正式批次。**
 
     "批次"取的是**基准日**而不是"某天几点跑的"：周五盘后那一批票，
-    四个工具的 `target_date` 都是那个周五，这就是同一批。同一批次里
+    各工具的 `target_date` 都是那个周五，这就是同一批。同一批次里
     重复跑（改了参数重算）会追加新的 run，这里只取每个工具的最新一次，
     但"跑过几次"单独记下来——重跑本身是值得知道的信息。
 
@@ -1100,10 +1101,61 @@ def row_of_run(conn, tool: str, run_id: int, symbol: str) -> dict | None:
     return out
 
 
+def _pure_quality_row(row: dict) -> dict:
+    """旧质量行的 Q×V 结论就地翻成纯质量结论（只影响展示）。
+
+    2026-12-04 之前质量工具还输出「回避 / 观察 / 好公司，等价格」这类买卖
+    结论。新工具已经只回答质量档，但旧批次还在库里；看板的图表和明细直接
+    读 `conclusion`，不翻就会把估值结论当成质量档画进环形图。
+    """
+    label = str(row.get("conclusion") or "")
+    reason = str(row.get("reason") or "")
+    if label.startswith("质量") or label == "金融股不适用":
+        return row
+    if label == "数据不足，不下结论" and "估值" not in reason:
+        return row
+
+    out = dict(row)
+    q = row.get("q")
+    grade = str(row.get("q_grade") or "")
+    data = inner(row) or {}
+    fatal = ((data.get("risks") or {}).get("fatal")
+             or (data.get("payload") or {}).get("risks", {}).get("fatal")
+             or [])
+    try:
+        qf = None if q is None else float(q)
+    except (TypeError, ValueError):
+        qf = None
+    hits = row.get("risks_hit")
+    watches = row.get("risks_watch")
+    risk_note = (f"风险检查命中 {hits if hits is not None else '—'} 项、"
+                 f"提示 {watches if watches is not None else '—'} 项")
+
+    if "金融" in grade:
+        out["conclusion"] = "金融股不适用"
+        out["reason"] = "金融股不进入质量打分；请看风险检查原文"
+    elif fatal:
+        out["conclusion"] = "质量存疑：存在致命风险"
+        out["reason"] = "出现致命风险：" + "；".join(str(x) for x in fatal)
+    elif qf is None:
+        out["conclusion"] = "数据不足，不下结论"
+        out["reason"] = "质量分无法计算"
+    elif qf < 45:
+        out["conclusion"] = f"质量差（{grade or '—'}）"
+        out["reason"] = f"质量分 {qf:.1f} 低于 45；{risk_note}"
+    else:
+        out["conclusion"] = f"质量{grade}" if grade else "质量数据不足"
+        out["reason"] = f"质量分 {qf:.1f}（{grade or '—'}）；{risk_note}"
+    return out
+
+
 def rows_of(conn, tool: str, run_id: int) -> list[dict]:
     table = TOOLS[tool][0]
     rows = conn.execute(f"select * from {table} where run_id=?", (run_id,)).fetchall()
-    return [_load(r) for r in rows]
+    rows = [_load(r) for r in rows]
+    if tool == "quality":
+        rows = [_pure_quality_row(r) for r in rows]
+    return rows
 
 
 def scope(conn, tool: str, date: str | None = None,
@@ -1135,7 +1187,7 @@ def scope(conn, tool: str, date: str | None = None,
 
 
 def merged(conn, date: str | None = None) -> list[dict]:
-    """合并表：一只票一行，四个工具的结论并排（默认最新批次）。"""
+    """合并表：一只票一行，五个工具的结论并排（默认最新批次）。"""
     date = date or batch_date(conn)
     runs = batch_runs(conn, date) if date else {}
     by_tool = {t: {r["symbol"]: r for r in rows_of(conn, t, runs[t]["id"])}
@@ -1147,12 +1199,14 @@ def merged(conn, date: str | None = None) -> list[dict]:
         sel = by_tool["select"].get(sym) or {}
         cyc = by_tool["cycle"].get(sym) or {}
         qua = by_tool["quality"].get(sym) or {}
+        val = by_tool["valuation"].get(sym) or {}
         top = by_tool["top"].get(sym) or {}
         out.append({
             "symbol": sym,
             "name": top.get("name") or qua.get("name") or cyc.get("name")
                     or sel.get("name") or "",
-            "select": sel, "cycle": cyc, "quality": qua, "top": top,
+            "select": sel, "cycle": cyc, "quality": qua, "valuation": val,
+            "top": top,
             "in_select": bool(sel),
         })
     return out

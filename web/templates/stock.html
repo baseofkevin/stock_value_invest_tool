@@ -4,7 +4,7 @@
    看板的深蓝渐变 hero 和四张摘要卡在报告页里全部让位，否则一份报告被三层壳包着。 #}
 {% block bodyclass %}{% if active_row and active_row|hasreport %}stock-report{% endif %}{% endblock %}
 {% block body %}
-{% set r_sel = rows.select %}{% set r_cyc = rows.cycle %}{% set r_qua = rows.quality %}{% set r_top = rows.top %}
+{% set r_sel = rows.select %}{% set r_cyc = rows.cycle %}{% set r_qua = rows.quality %}{% set r_val = rows.valuation %}{% set r_top = rows.top %}
 {% set has_report = active_row and active_row|hasreport %}
 
 {% if not has_report %}
@@ -12,7 +12,7 @@
   <div class="eyebrow">STOCK</div>
   <h1>{{ name }}<span class="code">{{ symbol }}</span></h1>
   <p>
-    四个工具的结论并排。
+    五个工具的结论并排。
     {% if r_top %}
       最近一次 {{ r_top.started_at|clock }}（{{ r_top.kind_label }}，基准日 {{ r_top.target_date }}）　
       收盘 {{ r_top.close|num(2) }}　距 250 日高点 {{ r_top.pos250|pct }}。
@@ -34,9 +34,14 @@
     <div class="s">{% if r_cyc %}σ {{ r_cyc.gm_std_pp|num(2) }}pp · 弹性 {{ {'strong':'强','weak':'弱','unstable':'不稳定'}.get(r_cyc.elastic_label, r_cyc.elastic_label or '—') }} · {{ r_cyc.position_label|poslabel }}<br>{{ r_cyc.kind_label }} {{ r_cyc.started_at|clock }}{% else %}—{% endif %}</div>
   </a>
   <a class="card" href="/quality{% if r_qua %}?run={{ r_qua.run_id }}{% endif %}">
-    <div class="k">质量 / 估值</div>
-    <div class="v">{{ r_qua.q|num(1) if r_qua else '—' }} / {{ r_qua.v|num(1) if r_qua else '—' }}</div>
+    <div class="k">企业质量初筛</div>
+    <div class="v">{{ r_qua.q|num(1) if r_qua else '—' }}</div>
     <div class="s">{% if r_qua %}<span class="chip {{ r_qua.conclusion|tone }}">{{ r_qua.conclusion }}</span><br>{{ r_qua.kind_label }} {{ r_qua.started_at|clock }}{% else %}—{% endif %}</div>
+  </a>
+  <a class="card" href="/valuation{% if r_val %}?run={{ r_val.run_id }}{% endif %}">
+    <div class="k">估值与机构预期</div>
+    <div class="v">{{ r_val.v|num(1) if r_val else '—' }}</div>
+    <div class="s">{% if r_val %}<span class="chip {{ r_val.conclusion|tone }}">{{ r_val.conclusion }}</span><br>Q {{ r_val.q|num(1) }} · 覆盖 {{ r_val.coverage if r_val.coverage is not none else '—' }} 家 · {{ r_val.kind_label }} {{ r_val.started_at|clock }}{% else %}—{% endif %}</div>
   </a>
   <a class="card" href="/top{% if r_top %}?run={{ r_top.run_id }}{% endif %}">
     <div class="k">顶部·动量</div>
@@ -46,7 +51,7 @@
 </div>
 {% endif %}
 
-{# 三份报告不堆在一页：上面一条标签栏，下面只摆当前那一份（?focus= 决定打开时停在哪）。
+{# 四份报告不堆在一页：上面一条标签栏，下面只摆当前那一份（?focus= 决定打开时停在哪）。
    报告**每次打开都由 iframe 现画**（`/stock/<code>/report/<tool>` → `web/report.py`）：
    入参是工具入库时存的 payload.report_src，渲染器是工具自己那份，所以改模板、
    加章节立刻生效。只有 2026-12-05 之前的旧行没有入参，退回入库时那份 HTML 快照，
@@ -83,6 +88,7 @@
 {# 明细模板要的是"那一行"（列 + payload），不是 payload 本身 #}
 {% elif active == 'top' %}{% include "_stock_top.html" %}
 {% elif active == 'quality' %}{% with qua = r_qua %}{% include "_stock_quality.html" %}{% endwith %}
+{% elif active == 'valuation' %}{% with val = r_val %}{% include "_stock_valuation.html" %}{% endwith %}
 {% elif active == 'cycle' %}{% with cyc = r_cyc %}{% include "_stock_cycle.html" %}{% endwith %}
 {% endif %}
 

@@ -3,11 +3,11 @@
 {% block title %}质量{% endblock %}
 {% block body %}
 
-
 <section class="hero">
   <div class="eyebrow">stock_quality_screen</div>
-  <h1>质量初筛 &amp; 估值</h1>
-  <p>质量分 Q（五个维度）＋ 估值分 V（机构口径）。<b style="color:#fff">Q &lt; 45 一律回避</b>；Q 越低要求 V 越高。</p>
+  <h1>企业质量初筛</h1>
+  <p>质量分 Q（五个维度）＋ 14 条风险检查。本页只回答“生意好不好”，
+    买卖结论由「估值」页结合 Q × V 给出。</p>
 </section>
 
 {% include "_bar.html" %}
@@ -15,25 +15,21 @@
 {% if rows %}
 <div class="charts">
   <div class="chart-box tall">
-    <h3>质量 × 估值</h3>
-    <p class="sub">左上角是"好公司但贵"，右下角是"便宜但质地差"。竖线 Q=45 是硬地板，横线 V=60 是常见门槛。
-      点任意圆点，下面明细只看这一只。</p>
-    <div class="canvas-wrap"><canvas id="qv"></canvas></div>
+    <h3>质量分分布</h3>
+    <p class="sub">横轴 Q 分，纵轴只数。Q &lt; 45 是硬地板；点任意柱，下面明细只看这一段。</p>
+    <div class="canvas-wrap"><canvas id="qhist"></canvas></div>
   </div>
   <div class="chart-box tall">
-    <h3>结论分布</h3>
-    <p class="sub">这一批里有多少只被直接排除、多少只要看第二节的风险信号。
-      点任意一段环，只看这个结论下的票。</p>
+    <h3>质量结论分布</h3>
+    <p class="sub">这一批里有多少只质量优秀、良好、偏弱或存在致命风险。点任意一段环只看这一档。</p>
     <div class="canvas-wrap"><canvas id="concl"></canvas></div>
   </div>
 </div>
 
 <section class="panel">
   <h2>明细（<span id="quality-count">{{ rows|length }} 只</span>）</h2>
-  <p class="sub">风险检查列是"命中 / 提示 / 已知项"，已知项越少说明数据越不完整。
-    质量档、估值档、理由都是结论胶囊，<b>悬停看依据</b>：Q 的五维逐项得分、
-    V 的三个分项与历史分位、命中风险的原话。</p>
-  {# 点图筛出来的那只（或那一档结论）：和周期页同一套提示条。 #}
+  <p class="sub">风险检查列是“命中 / 提示 / 已知项”，已知项越少说明数据越不完整。
+    质量档与理由都是结论胶囊，<b>悬停看依据</b>：Q 的五维逐项得分、命中风险的原话。</p>
   <div class="select-filter" id="quality-filter" hidden>
     <span id="quality-filter-text"></span>
     <button type="button" id="quality-filter-clear">显示全部</button>
@@ -44,15 +40,12 @@
       <thead><tr>
         <th>代码</th><th>名称</th><th>东财</th>
         <th class="n">Q</th><th>质量档</th>
-        <th class="n">V</th><th>估值档</th>
-        <th>结论</th>
+        <th>质量结论</th>
         <th class="n">风险 命中/提示/已知</th>
         <th>理由</th>
       </tr></thead>
       <tbody>
         {% for r in rows %}
-        {# 三枚结论胶囊（质量档 / 估值档 / 理由）的悬停文本与配色都由 tips.quality()
-           现算：明细读 payload.detail，档位→色调只在那一处映射。 #}
         {% set tp = tips.quality(r) %}
         <tr class="stock-row" data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
             data-concl="{{ r.conclusion or '—' }}">
@@ -61,14 +54,12 @@
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
           <td class="n"><b>{{ r.q|num(1) }}</b></td>
           <td>{% if r.q_grade %}<span class="chip {{ tp.q_tone }}" data-tip="{{ tp.q }}">{{ r.q_grade }}</span>{% else %}—{% endif %}</td>
-          <td class="n">{{ r.v|num(1) }}</td>
-          <td>{% if r.v_grade %}<span class="chip {{ tp.v_tone }}" data-tip="{{ tp.v }}">{{ r.v_grade }}</span>{% else %}—{% endif %}</td>
           <td><span class="chip {{ r.conclusion|tone }}">{{ r.conclusion or '—' }}</span></td>
           <td class="n">{{ r.risks_hit if r.risks_hit is not none else '—' }} / {{ r.risks_watch if r.risks_watch is not none else '—' }} / {{ r.risks_known if r.risks_known is not none else '—' }}</td>
-          <td style="max-width:420px">{% if r.reason %}<span class="chip reason {{ tp.reason_tone }}" data-tip="{{ tp.reason }}">{{ r.reason }}</span>{% else %}—{% endif %}</td>
+          <td style="max-width:460px">{% if r.reason %}<span class="chip reason {{ tp.reason_tone }}" data-tip="{{ tp.reason }}">{{ r.reason }}</span>{% else %}—{% endif %}</td>
         </tr>
         {% endfor %}
-        <tr id="quality-empty" hidden><td colspan="10" class="select-empty">
+        <tr id="quality-empty" hidden><td colspan="8" class="select-empty">
           没有匹配的股票，点提示条上的「显示全部」恢复。
         </td></tr>
       </tbody>
@@ -88,69 +79,60 @@
 const name = {{ rows|map(attribute='name')|list|tojson }};
 const code = {{ rows|map(attribute='symbol')|list|tojson }};
 const q    = {{ rows|map(attribute='q')|list|tojson }};
-const v    = {{ rows|map(attribute='v')|list|tojson }};
 const concl = {{ rows|map(attribute='conclusion')|list|tojson }};
 
-const byConcl = {};
-concl.forEach((c, i) => {
-  const k = c || '—';
-  (byConcl[k] = byConcl[k] || []).push({x: q[i], y: v[i], name: name[i], code: code[i]});
-});
-// 结论颜色必须**固定**，不能按出现顺序分色：同一批数据换个筛选条件就换颜色，
-// 图例就白给了。这里逐条列死，认不出的走灰。
-const COLORS = {
-  '推荐买入': 'rgba(21,128,61,.75)', '可买': 'rgba(22,163,74,.7)',
-  '小仓买入': 'rgba(15,118,110,.7)', '小仓试错': 'rgba(20,184,166,.7)',
-  '观察': 'rgba(29,78,216,.65)', '观察，第二节有信号': 'rgba(2,132,199,.7)',
-  '观察，等待数据完整': 'rgba(99,102,241,.6)',
-  '回避': 'rgba(180,83,9,.75)', '数据不足，不下结论': 'rgba(148,163,184,.8)',
-};
-const colorOf = c => COLORS[c] || 'rgba(148,163,184,.55)';
-
-/* ---------------- 点图筛明细 ----------------
- * 左边圆点 = 一只票，右边环 = 一段结论（那一档下所有票）。两种选择共用一套
- * 提示条和计数；再点同一处、或按「显示全部」还原。
- * 选中的一只票：圆点放大、其余压成灰；选中的一段结论：这段环被拉出来，其他
- * 结论的圆点压灰。图的数据和顺序都不动——排布本身就是信息。 */
 const filter = createChartFilter({
   table: 'quality-table', count: 'quality-count',
   bar: 'quality-filter', text: 'quality-filter-text',
   clear: 'quality-filter-clear', empty: 'quality-empty',
-  onReset: () => { pick = null; paintQv(); paintConcl(); },
+  onReset: () => { pick = null; paintHist(); paintConcl(); },
 });
 const DIM = 'rgba(203,213,225,.45)';
 const PICK = 'rgba(194,65,12,.95)';
 const labelOf = {};
 filter.rows.forEach(tr => { labelOf[tr.dataset.symbol] = tr.dataset.name; });
 
-let pick = null;      // {kind: 'code' | 'concl', value}
+let pick = null;
 
-const qvChart = new Chart(document.getElementById('qv'), {
-  type: 'scatter',
-  data: {datasets: Object.keys(byConcl).map(k => ({
-    label: k, data: byConcl[k].filter(p => p.x != null && p.y != null),
-    pointRadius: 5, backgroundColor: colorOf(k)}))},
-  options: {
-    maintainAspectRatio: false,
+// Q 直方图：10 分一档，0–100
+const buckets = Array.from({length: 10}, () => 0);
+const bucketItems = Array.from({length: 10}, () => []);
+q.forEach((x, i) => {
+  if (x == null) return;
+  const b = Math.max(0, Math.min(9, Math.floor(x / 10)));
+  buckets[b] += 1;
+  bucketItems[b].push({code: code[i], name: name[i], q: x});
+});
+const hist = new Chart(document.getElementById('qhist'), {
+  type: 'bar',
+  data: {labels: buckets.map((_, i) => i * 10 + '–' + (i * 10 + 9)),
+    datasets: [{data: buckets, backgroundColor: buckets.map((_, i) =>
+      i < 4 ? 'rgba(180,83,9,.75)' : (i < 7 ? 'rgba(29,78,216,.65)' : 'rgba(21,128,61,.7)'))}]},
+  options: {maintainAspectRatio: false,
     onClick: (evt, elements) => {
       if (!elements.length) return;
-      const el = elements[0];
-      toggle('code', qvChart.data.datasets[el.datasetIndex].data[el.index].code);
+      const b = elements[0].index;
+      toggleBucket(b);
     },
     onHover: (evt, elements) => {
       const t = evt.native && evt.native.target;
       if (t) t.style.cursor = elements.length ? 'pointer' : 'default';
     },
-    plugins: { tooltip: {callbacks: {label: c =>
-      `${c.raw.name} ${c.raw.code}｜Q ${c.raw.x} V ${c.raw.y}`}} },
-    scales: {
-      x: {title: {display: true, text: '质量分 Q'}, grid: {color: '#eef2f7'}, suggestedMin: 0, suggestedMax: 100},
-      y: {title: {display: true, text: '估值分 V'}, grid: {color: '#eef2f7'}, suggestedMin: 0, suggestedMax: 100}
-    }
-  }
+    plugins: {legend: {display: false},
+      tooltip: {callbacks: {label: c => `${c.raw} 只`}}},
+    scales: {x: {title: {display: true, text: '质量分 Q'}, grid: {display: false}},
+      y: {title: {display: true, text: '只数'}, beginAtZero: true, grid: {color: '#eef2f7'}}}}
 });
-// 全局 `#scatter{cursor:crosshair}` 是选股页拖框用的，这一页是点击。
-document.getElementById('qv').style.cursor = 'default';
+
+const COLORS = {
+  '质量优秀': 'rgba(21,128,61,.75)', '质量良好': 'rgba(22,163,74,.7)',
+  '质量中等偏上': 'rgba(15,118,110,.7)', '质量中等': 'rgba(29,78,216,.65)',
+  '质量偏弱': 'rgba(180,83,9,.75)', '质量差': 'rgba(153,27,27,.75)',
+  '质量存疑：存在致命风险': 'rgba(127,29,29,.85)',
+  '金融股不适用': 'rgba(99,102,241,.6)', '数据不足，不下结论': 'rgba(148,163,184,.8)',
+};
+const colorOf = c => COLORS[c]
+  || (c && c.startsWith('质量差') ? COLORS['质量差'] : 'rgba(148,163,184,.55)');
 
 const tally = {};
 concl.forEach(c => { const k = c || '—'; tally[k] = (tally[k] || 0) + 1; });
@@ -162,7 +144,7 @@ const conclChart = new Chart(document.getElementById('concl'), {
   options: {maintainAspectRatio: false, cutout: '58%',
     onClick: (evt, elements) => {
       if (!elements.length) return;
-      toggle('concl', labels[elements[0].index]);
+      toggleConcl(labels[elements[0].index]);
     },
     onHover: (evt, elements) => {
       const t = evt.native && evt.native.target;
@@ -171,46 +153,43 @@ const conclChart = new Chart(document.getElementById('concl'), {
     plugins: {legend: {position: 'bottom', labels: {boxWidth: 10, font: {size: 11}}}}}
 });
 
-function paintQv() {
-  qvChart.data.datasets.forEach(d => {
-    if (!pick) {
-      d.pointRadius = 5;
-      d.pointBackgroundColor = colorOf(d.label);
-      return;
-    }
-    if (pick.kind === 'concl') {
-      // 选的是"一段结论"：这一结论的圆点保持原色，别的结论压灰。
-      const on = d.label === pick.value;
-      d.pointRadius = 5;
-      d.pointBackgroundColor = on ? colorOf(d.label) : DIM;
-      return;
-    }
-    d.pointRadius = d.data.map(p => p.code === pick.value ? 9 : 4);
-    d.pointBackgroundColor = d.data.map(p => p.code === pick.value ? PICK : DIM);
-  });
-  qvChart.update('none');
+function paintHist() {
+  const ds = hist.data.datasets[0];
+  if (!pick) { ds.backgroundColor = ds.backgroundColor.map((c, i) =>
+    i < 4 ? 'rgba(180,83,9,.75)' : (i < 7 ? 'rgba(29,78,216,.65)' : 'rgba(21,128,61,.7)')); }
+  else if (pick.kind === 'bucket') {
+    ds.backgroundColor = ds.backgroundColor.map((c, i) =>
+      i === pick.value ? PICK : DIM);
+  } else {
+    ds.backgroundColor = ds.backgroundColor.map(() => DIM);
+  }
+  hist.update('none');
 }
 
 function paintConcl() {
-  /* 只把选中那段「抽出来」，不去改扇区颜色：环的颜色是靠图例认的，
-   * 一改色图例跟着变灰，反而看不出选的是哪档。 */
   conclChart.data.datasets[0].offset =
     labels.map(l => pick && pick.kind === 'concl' && l === pick.value ? 12 : 0);
   conclChart.update('none');
 }
 
-function toggle(kind, value) {
-  if (!value) return;
-  pick = pick && pick.kind === kind && pick.value === value ? null : {kind, value};
-  if (!pick) { filter.reset(); paintQv(); paintConcl(); return; }
-  if (kind === 'code') {
-    filter.apply(tr => tr.dataset.symbol === value,
-      '散点：' + (labelOf[value] || value) + '（' + value + '）');
-  } else {
-    filter.apply(tr => tr.dataset.concl === value, '结论：' + value);
+function toggleBucket(b) {
+  if (pick && pick.kind === 'bucket' && pick.value === b) { pick = null; filter.reset(); }
+  else {
+    pick = {kind: 'bucket', value: b};
+    const codes = new Set(bucketItems[b].map(x => x.code));
+    filter.apply(tr => codes.has(tr.dataset.symbol), 'Q ' + hist.data.labels[b] + ' 分');
   }
-  paintQv();
-  paintConcl();
+  paintHist(); paintConcl();
+}
+
+function toggleConcl(value) {
+  if (!value) return;
+  if (pick && pick.kind === 'concl' && pick.value === value) { pick = null; filter.reset(); }
+  else {
+    pick = {kind: 'concl', value};
+    filter.apply(tr => tr.dataset.concl === value, '质量结论：' + value);
+  }
+  paintHist(); paintConcl();
 }
 </script>
 {% endif %}

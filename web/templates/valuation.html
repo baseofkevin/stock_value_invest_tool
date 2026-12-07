@@ -1,0 +1,207 @@
+{% extends "base.html" %}
+{% from "_stock_jump.html" import stock_jump %}
+{% block title %}估值{% endblock %}
+{% block body %}
+
+<section class="hero">
+  <div class="eyebrow">stock_valuation_screen</div>
+  <h1>估值与机构预期</h1>
+  <p>估值分 V：优先用机构目标价 / 预测 PE / 未来增速；机构预期不足时改用 PE/PB/PS 历史分位或现金底线。</p>
+</section>
+
+{% include "_bar.html" %}
+
+{% if rows %}
+<div class="charts">
+  <div class="chart-box tall">
+    <h3>估值分 V 分布</h3>
+    <p class="sub">按 V 分档统计（0–35 / 35–50 / 50–65 / 65–80 / 80–100），
+      柱子越高这一档股票越多。V 越高越便宜；点任意柱子，下面明细只看这一档。</p>
+    <div class="canvas-wrap"><canvas id="vdist"></canvas></div>
+  </div>
+  <div class="chart-box tall">
+    <h3>估值结论分布</h3>
+    <p class="sub">这一批里有多少只可买、观察、等价格或回避。点任意一段环只看这一档。</p>
+    <div class="canvas-wrap"><canvas id="concl"></canvas></div>
+  </div>
+</div>
+
+<section class="panel">
+  <h2>明细（<span id="valuation-count">{{ rows|length }} 只</span>）</h2>
+  <p class="sub">V 越高越便宜；机构覆盖少于 3 家时，买入类会降为观察。
+    悬停结论胶囊看理由与分项。</p>
+  <div class="select-filter" id="valuation-filter" hidden>
+    <span id="valuation-filter-text"></span>
+    <button type="button" id="valuation-filter-clear">显示全部</button>
+  </div>
+  {{ stock_jump(rows, "valuation-table") }}
+  <div class="scroll stock-scroll" id="valuation-table">
+    <table class="grid">
+      <thead><tr>
+        <th>代码</th><th>名称</th><th>东财</th>
+        <th class="n">V</th><th>估值档</th>
+        <th class="n">目标价</th><th class="n">覆盖</th>
+        <th>结论</th><th>估值理由</th>
+      </tr></thead>
+      <tbody>
+        {% for r in rows %}
+        {% set tp = tips.valuation(r) %}
+        <tr class="stock-row" data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
+            data-concl="{{ r.conclusion or '—' }}"
+            data-v="{{ r.v if r.v is not none else '' }}">
+          <td class="code">{{ r.symbol }}</td>
+          <td class="name"><a href="/stock/{{ r.symbol }}?focus=valuation">{{ r.name or '—' }}</a></td>
+          <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
+          <td class="n"><b>{{ r.v|num(1) }}</b></td>
+          <td>{% if r.v_grade %}<span class="chip {{ tp.v_tone }}" data-tip="{{ tp.v }}">{{ r.v_grade }}</span>{% else %}—{% endif %}</td>
+          <td class="n">{{ r.target_price|num(2) if r.target_price is not none else '—' }}</td>
+          <td class="n">{{ r.coverage if r.coverage is not none else '—' }}</td>
+          <td><span class="chip {{ r.conclusion|tone }}">{{ r.conclusion or '—' }}</span></td>
+          <td style="max-width:440px">{% if tp.reason_text %}<span class="chip reason {{ tp.reason_tone }}" data-tip="{{ tp.reason }}">{{ tp.reason_text }}</span>{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+        <tr id="valuation-empty" hidden><td colspan="9" class="select-empty">
+          没有匹配的股票，点提示条上的「显示全部」恢复。
+        </td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{% else %}
+<div class="empty">还没有估值结果：跑 <code>./run.py valuation</code>。</div>
+{% endif %}
+
+{% endblock %}
+
+{% block scripts %}
+{% if rows %}
+<script>
+const v    = {{ rows|map(attribute='v')|list|tojson }};
+const concl = {{ rows|map(attribute='conclusion')|list|tojson }};
+
+// 结论颜色固定，不按出现顺序分色。
+const COLORS = {
+  '推荐买入': 'rgba(21,128,61,.75)', '可买': 'rgba(22,163,74,.7)',
+  '小仓买入': 'rgba(15,118,110,.7)', '小仓试错': 'rgba(20,184,166,.7)',
+  '观察': 'rgba(29,78,216,.65)', '观察，第二节有信号': 'rgba(2,132,199,.7)',
+  '观察，等待数据完整': 'rgba(99,102,241,.6)',
+  '回避': 'rgba(180,83,9,.75)', '数据不足，不下结论': 'rgba(148,163,184,.8)',
+  '金融股不适用，不做初筛': 'rgba(99,102,241,.6)',
+};
+const colorOf = c => COLORS[c] || 'rgba(148,163,184,.55)';
+
+// V 分档只用估值：门槛对齐决策矩阵的 35 / 50 / 65 / 80。
+const BANDS = [
+  {low: 0, high: 35, label: '0–35'},
+  {low: 35, high: 50, label: '35–50'},
+  {low: 50, high: 65, label: '50–65'},
+  {low: 65, high: 80, label: '65–80'},
+  {low: 80, high: 101, label: '80–100'},
+];
+const BAND_COLORS = [
+  'rgba(185,28,28,.78)', 'rgba(217,119,6,.78)', 'rgba(202,138,4,.75)',
+  'rgba(22,163,74,.75)', 'rgba(21,128,61,.82)',
+];
+function bandIndex(value) {
+  if (value == null) return -1;
+  for (let i = 0; i < BANDS.length; i += 1) {
+    if (value >= BANDS[i].low && value < BANDS[i].high) return i;
+  }
+  return BANDS.length - 1;
+}
+const bandTally = BANDS.map(() => 0);
+v.forEach(x => { const i = bandIndex(x); if (i >= 0) bandTally[i] += 1; });
+
+const filter = createChartFilter({
+  table: 'valuation-table', count: 'valuation-count',
+  bar: 'valuation-filter', text: 'valuation-filter-text',
+  clear: 'valuation-filter-clear', empty: 'valuation-empty',
+  onReset: () => { pick = null; paintV(); paintConcl(); },
+});
+const DIM = 'rgba(203,213,225,.45)';
+const PICK = 'rgba(194,65,12,.95)';
+
+let pick = null;
+
+const vChart = new Chart(document.getElementById('vdist'), {
+  type: 'bar',
+  data: {labels: BANDS.map(b => b.label), datasets: [{
+    label: '只数', data: bandTally, backgroundColor: BAND_COLORS,
+    borderWidth: 0, borderRadius: 4}]},
+  options: {
+    maintainAspectRatio: false,
+    onClick: (evt, elements) => {
+      if (!elements.length) return;
+      toggle('vband', elements[0].index);
+    },
+    onHover: (evt, elements) => {
+      const t = evt.native && evt.native.target;
+      if (t) t.style.cursor = elements.length ? 'pointer' : 'default';
+    },
+    plugins: {legend: {display: false},
+      tooltip: {callbacks: {label: c =>
+        `V ${BANDS[c.dataIndex].label}：${c.raw} 只`}}},
+    scales: {
+      x: {title: {display: true, text: '估值分 V 区间'}, grid: {display: false}},
+      y: {title: {display: true, text: '只数'}, beginAtZero: true,
+          ticks: {precision: 0}, grid: {color: '#eef2f7'}}
+    }
+  }
+});
+document.getElementById('vdist').style.cursor = 'default';
+
+const tally = {};
+concl.forEach(c => { const k = c || '—'; tally[k] = (tally[k] || 0) + 1; });
+const labels = Object.keys(tally).sort((a, b) => tally[b] - tally[a]);
+const conclChart = new Chart(document.getElementById('concl'), {
+  type: 'doughnut',
+  data: {labels, datasets: [{data: labels.map(l => tally[l]),
+    backgroundColor: labels.map(colorOf), borderColor: '#fff', borderWidth: 2}]},
+  options: {maintainAspectRatio: false, cutout: '58%',
+    onClick: (evt, elements) => {
+      if (!elements.length) return;
+      toggle('concl', labels[elements[0].index]);
+    },
+    onHover: (evt, elements) => {
+      const t = evt.native && evt.native.target;
+      if (t) t.style.cursor = elements.length ? 'pointer' : 'default';
+    },
+    plugins: {legend: {position: 'bottom', labels: {boxWidth: 10, font: {size: 11}}}}}
+});
+
+function paintV() {
+  const ds = vChart.data.datasets[0];
+  ds.backgroundColor = BANDS.map((b, i) => {
+    if (!pick) return BAND_COLORS[i];
+    if (pick.kind === 'vband') return i === pick.value ? PICK : DIM;
+    return BAND_COLORS[i];
+  });
+  vChart.update('none');
+}
+
+function paintConcl() {
+  conclChart.data.datasets[0].offset =
+    labels.map(l => pick && pick.kind === 'concl' && l === pick.value ? 12 : 0);
+  conclChart.update('none');
+}
+
+function toggle(kind, value) {
+  if (value == null) return;
+  pick = pick && pick.kind === kind && pick.value === value ? null : {kind, value};
+  if (!pick) { filter.reset(); paintV(); paintConcl(); return; }
+  if (kind === 'vband') {
+    const band = BANDS[value];
+    filter.apply(tr => {
+      const x = parseFloat(tr.dataset.v);
+      return !isNaN(x) && x >= band.low && x < band.high;
+    }, '估值分 V ' + band.label);
+  } else {
+    filter.apply(tr => tr.dataset.concl === value, '结论：' + value);
+  }
+  paintV();
+  paintConcl();
+}
+</script>
+{% endif %}
+{% endblock %}

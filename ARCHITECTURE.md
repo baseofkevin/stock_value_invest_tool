@@ -39,9 +39,9 @@
 
 **判据**：重跑一遍就有吗？有 → 结果库。没有 → 原件库。
 
-现在是 **8 张表**：四个工具各一张（`select_result` / `cycle_result` /
-`quality_result` / `top_result`）+ 台账 `run` + 大势周记 `market_regime` +
-全市场摘要 `price_stat` + 看板的个人排除名单 `excluded`。
+现在是 **9 张表**：五个工具各一张（`select_result` / `cycle_result` /
+`quality_result` / `valuation_result` / `top_result`）+ 台账 `run` +
+大势周记 `market_regime` + 全市场摘要 `price_stat` + 看板的个人排除名单 `excluded`。
 
 **绝不允许**的是"顺手复制一份原件过来"。这是最容易被说服自己的一条：
 "看板要读，原件库那边连接麻烦，复制一份省事"——省的那点事，代价是
@@ -106,13 +106,13 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 
 | 东西 | 放哪 | 谁写 | 谁读 |
 |---|---|---|---|
-| 日K / 财报 / 分红 / 估值 | `shared.db` 13 张 | `stock_data_fetch` | 四个工具、`web/db.py` 少量 |
+| 日K / 财报 / 分红 / 估值 | `shared.db` 13 张 | `stock_data_fetch` | 各工具、`web/db.py` 少量 |
 | 全市场价格横截面 | `shared.db.price` / `index_price` | `stock_extreme_point` | `/extreme` |
 | 大势四个原件 | `shared.db.market_*` | `stock_market_trend` | 大势自己的 `rules` |
 | 人工垄断标注 | `shared.db.annotation` | `stock_data_fetch.annotation`（CLI）| `stock_review_assess.load` |
-| 四个工具的结论 | `results.db` 四张结果表 | 各工具 | `web/db.py` |
+| 五个工具的结论 | `results.db` 五张结果表 | 各工具 | `web/db.py` |
 | 全市场每日摘要 | `results.db.price_stat` | `stock_extreme_point`（`--sync` / `--restat` 也能补）| `/extreme` |
-| 排除名单 | `results.db.excluded` | `web`（唯一允许的写）| 四个工具页 |
+| 排除名单 | `results.db.excluded` | `web`（唯一允许的写）| 各工具页 |
 
 ---
 
@@ -136,12 +136,13 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 # ② 路由里没有 SQL（应该零命中）
 grep -rn "SELECT \|INSERT \|UPDATE " web/app.py
 
-# ③ 七套测试全绿（看板 / run.py / 跨模块 + 六个工具包）
+# ③ 八套测试全绿（看板 / run.py / 跨模块 + 七个工具包）
 python3 -m unittest discover -s tests -t .            # 看板 / run.py / 跨模块
 python3 -m stock_extreme_point.tests && python3 -m stock_data_fetch.tests
 python3 -m stock_kline_screen.tests && python3 -m stock_judge_top.tests
 (cd stock_cycle_elastic && python3 -m unittest discover -s tests -t .)
 (cd stock_quality_screen && python3 -m unittest discover -s tests -t .)
+(cd stock_valuation_screen && python3 -m unittest discover -s tests -t .)
 ```
 
 ---

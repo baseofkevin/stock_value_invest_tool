@@ -1086,7 +1086,7 @@ python3 -m stock_kline_screen.tests          # 6 个文件 135 项（2026-12-04 
 ```
 
 单个文件也能跑：`python3 -m stock_kline_screen.tests.test_rules`（依此类推）。
-`tests/__main__.py` 存在的原因和 `stock_data_fetch.tests` 一样：重建四个工具时
+`tests/__main__.py` 存在的原因和 `stock_data_fetch.tests` 一样：重建各工具时
 「全面测试」会反复做，手敲六条命令早晚漏一条，而漏掉的正好是挂掉的那条。
 
 | 文件 | 项数 | 覆盖 |

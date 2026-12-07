@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""第三节「企业的基本面底」：口径、降级、渲染与看板明细的回归测试。
+"""报告第一节第 4 小节「企业的基本面底」：口径、降级、渲染与看板明细的回归测试。
 
 这里最该守住的不是某个数字，而是三条口径边界：
 
@@ -256,12 +256,12 @@ class TestIntegration(unittest.TestCase):
     def test_compute_scores_attaches_block(self):
         data = helpers.data_with_annual(helpers.annual_series(5))
         data["financials"]["quarter_series"] = {"points": _points()}
-        out = score.compute_scores(data)
+        out = score.compute_valuation(data, {"available": True, "q": 70.0})
         self.assertTrue(out["fundamental_bottom"]["available"])
         self.assertEqual(len(out["fundamental_bottom"]["groups"]), 3)
 
     def test_compute_scores_without_series_degrades(self):
-        out = score.compute_scores(helpers.data_with_annual(helpers.annual_series(5)))
+        out = score.compute_valuation(helpers.data_with_annual(helpers.annual_series(5)), {"available": True, "q": 70.0})
         self.assertTrue(out["fundamental_bottom"]["available"])
         self.assertEqual(out["fundamental_bottom"]["rows"], [])
 
@@ -282,10 +282,10 @@ class TestIntegration(unittest.TestCase):
             self.assertIn(f"{style}>{no}、{text}</h3>", html)
 
     def test_render_without_block_is_silent(self):
-        """旧 data 没有这个键时不摆空表，也不破坏原有的五节报告。"""
+        """旧 data 没有这个键时不摆空表，也不破坏原有的三节报告。"""
         html = render.render_html(helpers.render_data())
         self.assertNotIn("企业的基本面底", html)
-        self.assertIn("三、企业估值与机构预期", html)
+        self.assertIn("一、估值与机构预期", html)
         # 旧 data 不出现「幽灵 4、」，但原有三个子节仍是 18px 编号标题
         self.assertNotIn("4、企业的基本面底", html)
         self.assertEqual(html.count('style="font-size:18px;margin:26px 0 10px"'), 3)

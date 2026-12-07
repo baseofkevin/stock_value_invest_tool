@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """每周研究流程的统一入口。
 
-    python3 run.py all             # 全流程：日历 → 选股 → 周期 → 质量 → 顶部 → A股大势（不起看板）
+    python3 run.py all             # 全流程：日历 → 选股 → 周期 → 质量 → 估值 → 顶部 → A股大势（不起看板）
     python3 run.py menu            # 交互菜单
     python3 run.py -h              # 帮助
     python3 run.py select          # 只跑选股（stock_kline_screen）
@@ -39,7 +39,7 @@
 
 日历没有单独的子命令：它只是全流程的第 0 步，`all` 会自己按需更新
 （日历最后一天早于今天就先跑 `build_calendar`）。真需要单独更新时，直接用
-`python3 -m stock_data_fetch.build_calendar`——这条命令四个工具和 README 里都写着，
+`python3 -m stock_data_fetch.build_calendar`——这条命令各工具和 README 里都写着，
 比在入口再挂一个 `calendar` 子命令少一处迷惑。
 
 退出码：0 成功 / 1 某步失败 / 2 用法错误 / 3 选股 0 只 / 4 日期定不下来 / 130 用户中断。
@@ -67,7 +67,7 @@ ROOT = Path(__file__).resolve().parent
 #: 于是把目录本身删掉、日志直接落在仓库根的 `logs/`（文件名带时间戳，好翻）。
 LOG_DIR = ROOT / "logs"
 DB_PATH = ROOT / "results.db"
-"""派生结果库：四个工具的结论落在这里，看板也读它。"""
+"""派生结果库：各工具的结论落在这里，看板也读它。"""
 
 CLOSE_GRACE = (15, 5)
 """收盘宽限。与 `stock_data_fetch.config.CLOSE_GRACE` 保持一致：15:05 之前
@@ -91,6 +91,7 @@ MODULES = {
     "select": ("选股", "stock_kline_screen"),
     "cycle": ("周期弹性", "stock_cycle_elastic"),
     "quality": ("质量初筛", "stock_quality_screen"),
+    "valuation": ("估值与机构预期", "stock_valuation_screen"),
     "top": ("顶部判断", "stock_judge_top"),
 }
 
@@ -670,6 +671,36 @@ def note_single_date(tee: Tee, day: str, wanted: str | None) -> int:
     return 0
 
 
+def step_valuation(tee: Tee, day: str, extra: list[str], stock: str | None = None,
+                   csv_path: Path | None = None,
+                   tool_args: list[str] | None = None) -> int:
+    """估值与机构预期。Q 从质量结果库读取，本步不重算质量。"""
+    tool_args = tool_args or []
+    if stock:
+        argv = [sys.executable, "valuation_report.py", "--stock-code", stock] + tool_args + extra
+        code, _ = run_step(tee, f"④ 估值 stock_valuation_screen（{stock} 单只）",
+                           argv, ROOT / "stock_valuation_screen",
+                           short=f"④ 估值（{stock}）", echo=True)
+        return code
+    if csv_path:
+        argv = ([sys.executable, "valuation_report.py", "--csv", str(csv_path)]
+                + tool_args + extra)
+        code, _ = run_step(tee, f"④ 估值 stock_valuation_screen（CSV {csv_path.name}）",
+                           argv, ROOT / "stock_valuation_screen",
+                           short=f"④ 估值（CSV {csv_path.name}）")
+        return code
+    n = select_count(day)
+    if n <= 0:
+        tee.alert(f"❌ 结果库里没有 {day} 的选股名单；"
+                  f"先跑：python3 run.py select --date {day}")
+        return 2
+    argv = [sys.executable, "valuation_report.py", "--from-select", day] + tool_args + extra
+    code, _ = run_step(tee, f"④ 估值 stock_valuation_screen（{day}）",
+                       argv, ROOT / "stock_valuation_screen",
+                       short=f"④ 估值（{day}）", tool="valuation", day=day)
+    return code
+
+
 def step_top(tee: Tee, day: str, codes: list[str], extra: list[str],
              csv_path: Path | None = None, workers: int = 4) -> int:
     """顶部判断：**随时可跑**，单只或多只，也可以整份名单批量。
@@ -736,7 +767,7 @@ def step_extreme(tee: Tee, day: str | None, extra: list[str],
     `stock_code` 非空时是单只补数：子进程只 upsert 这一只、不整天替换；
     这步也不该报"这天入库了几只"。
 
-    **不套 `tool=`/`day=`**：那两个参数是给四个工具数"成功几只"用的，本步的产出
+    **不套 `tool=`/`day=`**：那两个参数是给各工具数"成功几只"用的，本步的产出
     不在 `*_result` 表里。子进程自己也打了 `✅ 5579 只…`，但屏幕上除 `[n/m]`
     之外的行都会被 Tee 收进日志，所以入库只数在这里补一行（`_price_count`）。
     """
@@ -779,11 +810,11 @@ def step_trend(tee: Tee, day: str, extra: list[str]) -> int:
     跑的是 `stock_market_trend` 子进程——它自己抓东财/中证/乐咕的四个接口、
     把原件写进 `shared.db`、把结论写进 `results.db`；入口这边只定日期、收日志。
 
-    **失败不拦主流程**：它是背景板，四个工具的结果才是这一批的主体。
+    **失败不拦主流程**：它是背景板，各工具的结果才是这一批的主体。
     估值或破净接口挂了，看板继续显示上一周的周记（并标"沿用上次"），
     比让整条流程停在最后一步强。
 
-    也**不套 `tool=`/`day=`**：那两个参数是给四个工具数"成功几只"用的，
+    也**不套 `tool=`/`day=`**：那两个参数是给各工具数"成功几只"用的，
     本步的产出不在 `*_result` 表里。
     """
     argv = py_module("stock_market_trend") + ["--date", day] + extra
@@ -912,13 +943,23 @@ def cmd_all(args, tee: Tee) -> int:
             summary(tee, day, steps)
             return rc
 
+    if args.skip_valuation:
+        tee.line("（按 --skip-valuation 跳过估值）")
+    else:
+        rc = step_valuation(tee, day, args.valuation_args)
+        steps.append(("④ 估值", rc, LAST_SPENT["s"]))
+        if not judge_step(tee, "④ 估值", "valuation", day, rc, args.strict) \
+                and not args.keep_going:
+            summary(tee, day, steps)
+            return rc
+
     if args.skip_top:
         tee.line("（按 --skip-top 跳过顶部判断）")
     else:
         rc = step_top(tee, day, [], args.top_args,
                       csv_path="results", workers=args.top_workers)
-        steps.append(("④ 顶部判断", rc, LAST_SPENT["s"]))
-        if not judge_step(tee, "④ 顶部判断", "top", day, rc, args.strict) \
+        steps.append(("⑤ 顶部判断", rc, LAST_SPENT["s"]))
+        if not judge_step(tee, "⑤ 顶部判断", "top", day, rc, args.strict) \
                 and not args.keep_going:
             summary(tee, day, steps)
             return rc
@@ -927,7 +968,7 @@ def cmd_all(args, tee: Tee) -> int:
         tee.line("（按 --skip-trend 跳过 A股大势）")
     else:
         rc = step_trend(tee, day, getattr(args, "trend_args", []) or [])
-        steps.append(("⑤ A股大势", rc, LAST_SPENT["s"]))
+        steps.append(("⑥ A股大势", rc, LAST_SPENT["s"]))
         if rc != 0:
             # 不 return、不进 judge_step：A股大势算不成不影响这一批票的任何结论
             tee.line("  ⚠️ A股大势没算成；看板继续显示上一周的判断")
@@ -957,7 +998,7 @@ def cmd_single(action: str):
         day, rc = ensure_calendar(tee, args.date, auto=not args.no_calendar)
         if not day:
             return rc or 1
-        if action in ("cycle", "quality") and getattr(args, "csv", None):
+        if action in ("cycle", "quality", "valuation") and getattr(args, "csv", None):
             say("ℹ️  CSV 模式：股票名单全部来自该文件；"
                 "上面的日期只作运行标记，不会改变名单。")
         if action == "select":
@@ -980,7 +1021,9 @@ def cmd_single(action: str):
             if keep > 0:
                 extra += ["--prune-keep", str(keep)]
             return step_extreme(tee, day, extra, stock_code=stock_code)
-        if action in ("cycle", "quality"):
+        if action in ("cycle", "quality", "valuation"):
+            step = {"cycle": step_cycle, "quality": step_quality,
+                    "valuation": step_valuation}[action]
             stock = getattr(args, "stock", None)
             csv_path = None
             tool_args = []
@@ -1005,10 +1048,8 @@ def cmd_single(action: str):
                 rc = note_single_date(tee, day, args.date)
                 if rc:
                     return rc
-                return (step_cycle if action == "cycle" else step_quality)(
-                    tee, day, args.extra, stock, tool_args=tool_args)
-            return (step_cycle if action == "cycle" else step_quality)(
-                tee, day, args.extra, csv_path=csv_path, tool_args=tool_args)
+                return step(tee, day, args.extra, stock, tool_args=tool_args)
+            return step(tee, day, args.extra, csv_path=csv_path, tool_args=tool_args)
         if action == "top":
             if getattr(args, "refresh", False) and "--refresh" not in args.extra:
                 args.extra.append("--refresh")
@@ -1068,7 +1109,7 @@ def _prune_test_batches(when: str) -> None:
 def cmd_web(args) -> int:
     """起本地看板。
 
-    **不套 Tee**：Tee 是给"跑完就退出"的四步用的，看板是长驻进程，
+    **不套 Tee**：Tee 是给"跑完就退出"的各步用的，看板是长驻进程，
     套上它反而让 Ctrl-C 退出后日志文件留着半截。Flask 自己的访问日志够用。
 
     进入前和退出后各清一次非周五的试跑批次（见 `_prune_test_batches`）。
@@ -1259,13 +1300,14 @@ def db_hint() -> str:
 # ---------------------------------------------------------------------------
 
 MENU = """
-  1) 全流程：日历 → 选股 → 周期弹性 → 质量初筛 → 顶部判断 → A股大势  ← 每周五盘后
+  1) 全流程：日历 → 选股 → 周期弹性 → 质量初筛 → 估值 → 顶部判断 → A股大势  ← 每周五盘后
   2) 只跑选股            stock_kline_screen
   3) 周期弹性            stock_cycle_elastic     （回车=批量，或填单只代码）
   4) 质量初筛            stock_quality_screen    （回车=批量，或填单只代码）
-  5) 顶部判断            stock_judge_top         （单只/多只；回车=当天选股批量）
-  6) 冷热极点            stock_extreme_point     （全市场 价/PE/PB/PS + 沪深300，收盘后跑）
-  7) A股大势             stock_market_trend      （趋势 / 赔率 / 情绪；写 results.db，不参与选股）
+  5) 估值与机构预期      stock_valuation_screen  （回车=批量，或填单只代码；Q 读质量结果）
+  6) 顶部判断            stock_judge_top         （单只/多只；回车=当天选股批量）
+  7) 冷热极点            stock_extreme_point     （全市场 价/PE/PB/PS + 沪深300，收盘后跑）
+  8) A股大势             stock_market_trend      （趋势 / 赔率 / 情绪；写 results.db，不参与选股）
   0) 退出
 """
 
@@ -1278,14 +1320,14 @@ def interactive() -> int:
     while True:
         say(MENU)
         try:
-            choice = input("选择 [0-7]: ").strip()
+            choice = input("选择 [0-8]: ").strip()
         except (EOFError, KeyboardInterrupt):
             say("")
             return 130
         if choice in ("0", "q", ""):
             return 0
-        if choice not in {"1", "2", "3", "4", "5", "6", "7"}:
-            say("请输入 0-7。")
+        if choice not in {"1", "2", "3", "4", "5", "6", "7", "8"}:
+            say("请输入 0-8。")
             continue
 
         day_hint = input(f"基准日（回车=自动，今天 {market_today()}）: ").strip() or None
@@ -1297,27 +1339,30 @@ def interactive() -> int:
                 args = argparse.Namespace(
                     date=day_hint, no_calendar=False,
                     select_args=[], cycle_args=["--workers", "2"],
-                    quality_args=["--workers", "2"], top_args=[],
+                    quality_args=["--workers", "2"],
+                    valuation_args=["--workers", "2"], top_args=[],
                     top_workers=4, skip_cycle=False, skip_quality=False,
-                    skip_top=False, keep_going=False, strict=False,
+                    skip_valuation=False, skip_top=False, keep_going=False,
+                    strict=False,
                     web=False, host="127.0.0.1", port=5000, verbose=False)
                 rc = cmd_all(args, tee)
             elif choice == "2":
                 args = argparse.Namespace(date=day_hint, no_calendar=False, extra=[])
                 rc = cmd_single("select")(args, tee)
-            elif choice in ("3", "4"):
-                who = "周期弹性" if choice == "3" else "质量初筛"
+            elif choice in ("3", "4", "5"):
+                who = {"3": "周期弹性", "4": "质量初筛", "5": "估值"}[choice]
                 code = input(f"{who}——股票代码（回车=批量跑当天的选股名单）: ").strip()
                 args = argparse.Namespace(date=day_hint, no_calendar=False,
                                           stock=code or None,
                                           extra=[] if code else ["--workers", "2"])
-                rc = cmd_single("cycle" if choice == "3" else "quality")(args, tee)
-            elif choice == "6":
+                action = {"3": "cycle", "4": "quality", "5": "valuation"}[choice]
+                rc = cmd_single(action)(args, tee)
+            elif choice == "7":
                 args = argparse.Namespace(date=day_hint, no_calendar=False,
                                           code=None, force=False, prune_keep=0,
                                           extra=[])
                 rc = cmd_single("extreme")(args, tee)
-            elif choice == "7":
+            elif choice == "8":
                 args = argparse.Namespace(date=day_hint, no_calendar=False,
                                           extra=[])
                 rc = cmd_single("trend")(args, tee)
@@ -1355,11 +1400,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="每周研究流程的统一入口。不带参数只打印帮助；"
                     "跑全流程用 all，想选着跑用 menu。",
         epilog="""示例：
-  ./run.py all                            # 周五盘后全流程（日历→选股→周期→质量→顶部→A股大势）
+  ./run.py all                            # 周五盘后全流程（日历→选股→周期→质量→估值→顶部→A股大势）
   ./run.py menu                           # 交互菜单
   ./run.py select --date 2026-11-20       # 只跑选股，指定基准日
   ./run.py cycle   --stock 600519         # 周期弹性，单只
   ./run.py quality --stock 600519         # 质量初筛，单只
+  ./run.py valuation --stock 600519       # 估值与机构预期，单只（Q 读质量结果）
   ./run.py top     600519                 # 顶部判断
   ./run.py extreme --date 2026-11-17    # 冷热极点快照（价 + PE + PB + PS）
   ./run.py extreme --code 002096 --date 2026-11-03  # 只补这一只
@@ -1379,7 +1425,7 @@ cycle/quality/top 默认从 results.db 取「基准日 = --date 那一天」的�
 所以 --date 必须和那天的选股一致；不给就按「今天（过了 15:05）」算。
 用 --csv 时名单来自 CSV，不再依赖 results.db 的选股记录：
 quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 二选一。
-四个工具都不再产出 CSV/HTML：结果只进 results.db，人看结果用 ./run.py web。""")
+各工具都不再产出 CSV/HTML：结果只进 results.db，人看结果用 ./run.py web。""")
     p.add_argument("-v", "--verbose", action="store_true",
                    help="不画进度条，把子进程的原始输出全部打到屏幕上"
                         "（默认只有进度条，明细都在日志里）")
@@ -1396,12 +1442,14 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
                         help="即使日历过期也不要自动更新")
 
     sp = sub.add_parser("all", aliases=["weekly"],
-                        help="全流程：日历 → 选股 → 周期 → 质量 → 顶部 → A股大势"
+                        help="全流程：日历 → 选股 → 周期 → 质量 → 估值 → 顶部 → A股大势"
                              "（不起看板）")
     add_date(sp)
     add_verbose(sp)
     sp.add_argument("--skip-cycle", action="store_true", help="跳过周期弹性")
     sp.add_argument("--skip-quality", action="store_true", help="跳过质量初筛")
+    sp.add_argument("--skip-valuation", action="store_true",
+                    help="跳过估值与机构预期")
     sp.add_argument("--skip-top", action="store_true", help="跳过顶部判断")
     sp.add_argument("--keep-going", action="store_true", help="某一步失败也继续往下跑")
     sp.add_argument("--strict", action="store_true",
@@ -1410,10 +1458,12 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
     sp.add_argument("--select-args", default="", help="透传给 stock_kline_screen 的参数")
     sp.add_argument("--cycle-args", default="--workers 2", help="透传给 cycle_report.py")
     sp.add_argument("--quality-args", default="--workers 2", help="透传给 stock_report.py")
+    sp.add_argument("--valuation-args", default="--workers 2",
+                    help="透传给 valuation_report.py")
     sp.add_argument("--top-args", default="", help="透传给 stock_judge_top 的参数")
     sp.add_argument("--top-workers", type=int, default=4, help="顶部判断并发数，默认 4")
     sp.add_argument("--skip-trend", action="store_true",
-                    help="跳过 A股大势（趋势/赔率/情绪，它的结论不参与四步判断）")
+                    help="跳过 A股大势（趋势/赔率/情绪，它的结论不参与主流程判断）")
     sp.add_argument("--trend-args", default="",
                     help="透传给 stock_market_trend 的参数（如 --recompute 用原件重算）")
     sp.add_argument("--web", action="store_true",
@@ -1448,13 +1498,21 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
 
     for name, helptext, flag in (
             ("cycle", "只跑周期弹性 stock_cycle_elastic", "--stock"),
-            ("quality", "只跑质量初筛 stock_quality_screen", "--stock-code")):
+            ("quality", "只跑质量初筛 stock_quality_screen", "--stock-code"),
+            ("valuation", "只跑估值与机构预期 stock_valuation_screen", "--stock-code")):
         if name == "quality":
             examples = """示例：
   ./run.py quality --stock 600519
   ./run.py quality --csv ~/MyData/选股_2026-11-06.csv --workers 2
   ./run.py quality --csv ~/MyData/选股_2026-11-06.csv --workers 2 --retries 0
   ./run.py quality --csv ~/MyData/选股_2026-11-06.csv --force
+"""
+        elif name == "valuation":
+            examples = """示例：
+  ./run.py valuation --stock 600519
+  ./run.py valuation --csv ~/MyData/选股_2026-11-06.csv --workers 2
+  ./run.py valuation --csv ~/MyData/选股_2026-11-06.csv --force
+说明：Q 分从结果库里的质量结果读取；没跑过质量时结论只能是「数据不足」。
 """
         else:
             examples = """示例：
@@ -1476,7 +1534,7 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
                         help="批量并发数（默认用工具自己的 4）")
         sp.add_argument("--force", action="store_true",
                         help="批量模式忽略库里已有结论，全部重算")
-        if name == "quality":
+        if name in ("quality", "valuation"):
             sp.add_argument("--retries", type=int, default=None,
                             help="取数失败重试次数（默认 2；0 = 失败即跳过）")
             sp.add_argument("--retry-wait", type=float, default=None,
@@ -1563,7 +1621,7 @@ price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）—�
     sp.add_argument("--debug", action=argparse.BooleanOptionalAction, default=True,
                     help="Flask 调试模式（默认开，改模板/代码自动重载；--no-debug 关闭）")
 
-    sub.add_parser("menu", help="交互菜单（0-7 选择）")
+    sub.add_parser("menu", help="交互菜单（0-8 选择）")
     return p
 
 

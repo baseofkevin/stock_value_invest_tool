@@ -4,7 +4,7 @@
     python3 -m unittest stock_data_fetch.tests.test_results
 
 重点测三件容易静默出错的事：
-1. **符号归一**——四个工具内部写法不同（`600519` / `sh600519`），不归一
+1. **符号归一**——各工具内部写法不同（`600519` / `sh600519`），不归一
    就会变成两张表里的两只票，查询静默查不到，且不报错。
 2. **写失败不影响主流程**——结果库是附加产物，锁冲突/磁盘满不能拖垮出报告。
 3. **payload 是原样的 JSON**——加字段不必改表结构。
@@ -235,7 +235,7 @@ class IncrementalTest(unittest.TestCase):
                                                      db=self.db)], ["sz000001"])
 
     def test_rows_are_counted_across_tables(self):
-        """四张结果表各自累加，run 表是它们的总账。"""
+        """五张结果表各自累加，run 表是它们的总账。"""
         for tool, row in (("select", {"symbol": "600019"}),
                           ("cycle", {"symbol": "600019", "is_cycle": True}),
                           ("quality", {"symbol": "600019", "q": 54.4}),

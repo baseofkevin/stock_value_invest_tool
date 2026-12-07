@@ -73,7 +73,7 @@ class Event:
 _CACHE: dict[str, tuple[tuple, tuple[Event, ...]]] = {}
 """`symbol → (签名, 事件表)`。签名由 dividend 与 kline 的"行数 + 边界"组成。
 
-**不做跨进程缓存**：同一个库被四个工具读，跨进程失效的成本远大于重算（毫秒级）。
+**不做跨进程缓存**：同一个库被各工具读，跨进程失效的成本远大于重算（毫秒级）。
 签名里必须带 kline 的边界——`P_prev` 是从 kline 查出来的，只盯 dividend 会在
 "补了一批老 K 线"之后继续用旧因子。
 """

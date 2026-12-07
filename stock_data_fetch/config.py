@@ -12,7 +12,7 @@ from pathlib import Path
 
 # ---- 不可配置的常量 ----------------------------------------------------------
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 """与 `schema.sql` 里的 `PRAGMA user_version` 必须一致。不符就拒绝启动。
 
 **v1 → v2（2026-11-14，第 7 步）只做了一件事：加 `scan` 表（按日全市场横截面）。**
@@ -36,7 +36,7 @@ SQLite 的原生轻量操作，比 v3 那次表重建安全得多。已存的 35
 **v4 → v5（2026-11-14）新增 `annotation` 表：人工标注入库。**
 垄断性标注原本是 quality-screen 目录下的 `annotations/moat_annotations.yaml`，
 问题有三个：跟着代码目录走（换机器/换工作区就丢）、改一条要动文本文件、
-四个工具只有 quality 能读到。现在入库后可被任何工具取用，还能用 CLI 维护。
+这些工具里原先只有 quality 能读到。现在入库后可被任何工具取用，还能用 CLI 维护。
 这一步只**建表**，`CREATE TABLE IF NOT EXISTS` 本身幂等，不需要额外动作；
 但历史 yaml 的 113 条要显式导入一次（`python -m stock_data_fetch.annotation import`）。
 
@@ -46,12 +46,19 @@ SQLite 的原生轻量操作，比 v3 那次表重建安全得多。已存的 35
 实测 122 万行时它占 **33.2 MB = 153 MB 库体积的 22%**，而全仓没有任何查询用到它
 （`grep "FROM kline WHERE date"` 零命中）。删除走 `UPGRADE_STEPS[(5,6)]` 的
 `DROP INDEX IF EXISTS`，幂等可重入，不动任何数据。
+
+**v6 → v7（2026-12-07）给 `snapshot.domain` 的 CHECK 加 `shareholder`。**
+质量报告第四节要存股东户数/机构持仓/QFII/北向四组历史，它们字段随上游变，
+适合放 snapshot 的 payload，而不是各建一张表。和 v3 一样，
+`CREATE TABLE IF NOT EXISTS` 不会改已有 CHECK，只能走
+`UPGRADE_STEPS[(6,7)]` 的表重建；`_rebuild_snapshot` 会把已有五种 domain
+原样拷过去，判据已改成 `shareholder`。
 """
 
 SCAN_RETENTION_DAYS = 120
 """`scan` 表只留最近这么多天的横截面（GC 用）。
 
-横截面是"当期快照"：四个工具的粗筛只关心最近 K+1 天（K ≤ 5），十年历史对它没有意义，
+横截面是"当期快照"：各工具的粗筛只关心最近 K+1 天（K ≤ 5），十年历史对它没有意义，
 而 5026 行/天 × 250 天/年 ≈ 1.2GB/年——这是本层唯一一张"不裁剪就会失控"的表。
 
 **为什么是 120（2026-11-26 统一）：** 这个值原来是"常量 30 / `meta` 种子 120"两个数，
@@ -60,7 +67,7 @@ SCAN_RETENTION_DAYS = 120
 
 选 120 而不是 30，理由不是"工具要用更长的窗口"，而是**补跑**：
 
-* 四个工具本身只用最近 K+1 天（`--n` 默认 4 → 5 个交易日），30 天已有 6 倍余量；
+* 各工具本身只用最近 K+1 天（`--n` 默认 4 → 5 个交易日），30 天已有 6 倍余量；
 * 但回头补跑四个月内的某一批时，那天的横截面是**当期快照**，删了就补不回来——
   `westock` 的 `tool_filter` 虽然支持历史日期（`sources/westock.py` 的 `_scan`），
   但那是一次联网请求，服务端有 2 秒硬超时、还占配额；库里留着就能离线重算；

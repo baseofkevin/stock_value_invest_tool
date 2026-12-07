@@ -10,7 +10,7 @@
 
 `preflight` 只做**本地自检**（闸 5）：文件存在、覆盖到当前、没有明显断档。
 与 westock `data_trade_calendar` 的**跨源对账**放在 `probe` 里，不放在启动路径上——
-启动一旦依赖网络，上游抖一下四个工具就都起不来。
+启动一旦依赖网络，上游抖一下各工具就都起不来。
 """
 
 from __future__ import annotations

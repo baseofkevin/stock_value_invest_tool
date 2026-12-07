@@ -1,6 +1,6 @@
 """共享取数层（按需、单文件、无 daemon）。包名 `stock_data_fetch`，项目名 `stock_data_fetch`。
 
-四个工具的唯一数据入口。用法只有四行：
+各工具的唯一数据入口。用法只有四行：
 
     from stock_data_fetch import preflight, want
     hub = preflight()
@@ -17,7 +17,7 @@
   第 6 步 ✅ doctor（只读体检）/ probe（跨源对账）/ repair（分红漏记修复）
   第 7 步 ✅ market（指数 / 宏观 / 全市场横截面）——两个旁路包的取数收进来，
             本层自此是**唯一**的联网入口（见 `ARCHITECTURE.md` 第一条）
-  下一步   四个工具接入，按 kline → quality → cycle → judge 逐个重建
+  下一步   各工具接入，按 kline → quality → cycle → judge 逐个重建
 """
 
 from __future__ import annotations

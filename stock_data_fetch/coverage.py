@@ -47,7 +47,7 @@ POINT_DOMAINS = frozenset({"quote", "snapshot", "profile", "scan"})
 """一股一份、没有区间概念的域。它们走 `merge_point()`，不走 `merge()`：
 
 - `quote`   当期行情，过期判据是"存的 trade_date 是否等于目标交易日"；
-- `snapshot` mainop / consensus / rating，按 `domain` 再分一层；
+- `snapshot` mainop / consensus / rating / shareholder，按 `domain` 再分一层；
 - `profile`  写的是 `stock` 表（元数据），连日期列都没有；
 - `scan`     某天的全市场横截面。「一份」是"一天"而不是"一只股票"——
   它的 `symbol` 恒为 `"*"`（`api.SCAN_SYMBOL`），`fp` 里钉死日期。

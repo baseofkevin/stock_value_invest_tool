@@ -440,115 +440,40 @@ class TestIsFinancial(unittest.TestCase):
         self.assertFalse(score._is_financial({}))
 
 
-class TestDecision(unittest.TestCase):
-    """`_decision()`：矩阵查表 + 硬下限 + 一致性闸门 + 数据前置条件。"""
+class TestQualityConclusion(unittest.TestCase):
+    """纯质量结论：只回答质量档，不给买卖建议。"""
 
-    def _decide(self, q, v, fatal=None, *, blockers=None, risks=None):
-        return score._decision(
-            {"score": q, "grade": score.grade_of(q)},
-            {"score": v},
-            fatal or [],
-            {"buy_blockers": blockers or []},
-            risks or {},
-        )
+    def _concl(self, q=70.0, *, fatal=None, not_applicable=False, risks=None):
+        return score._quality_conclusion(
+            {"score": q, "grade": score.grade_of(q) if q is not None else "",
+             "coverage": 100, "not_applicable": not_applicable},
+            fatal or [], risks or {})
 
-    # `risks` 不传时传的是 `{}`，`_gate_level(risks)` 会返回 0 命中/0 提示 → None，
-    # 即闸门不触发。买入类结论能出得来。
-    # 注意「数据齐全」不等于「pass」，闸门只认 `checks`，不认 `{}` 的其他含义。
+    def test_normal_is_quality_grade(self):
+        d = self._concl(72.0)
+        self.assertEqual(d["key"], "quality")
+        self.assertIn("质量", d["label"])
+        self.assertNotIn("买入", d["label"])
+        self.assertNotIn("回避", d["label"])
 
-    def test_below_hard_floor_always_avoid(self):
-        """Q < 45 一律「回避」，V 再高也不行。"""
-        d = self._decide(44.9, 100.0)
+    def test_below_floor_is_quality_bad_not_avoid(self):
+        d = self._concl(30.0)
         self.assertEqual(d["key"], "avoid")
+        self.assertTrue(d["label"].startswith("质量差"))
+        self.assertNotIn("回避", d["label"])
 
-    def test_top_tier_with_high_v_buys(self):
-        d = self._decide(80.0, 70.0)
-        self.assertEqual(d["key"], "buy")
-
-    def test_top_tier_with_low_v_waits(self):
-        d = self._decide(80.0, 30.0)
-        self.assertIn(d["key"], ("watch_price", "expensive"))
-
-    def test_fatal_forces_avoid(self):
-        d = self._decide(90.0, 95.0, fatal=["利息保障不足"])
-        self.assertEqual(d["key"], "avoid")
-
-    def test_fatal_beats_high_scores(self):
-        """一票否决优先于任何分数组合。"""
-        d = self._decide(100.0, 100.0, fatal=["长期失血"])
-        self.assertEqual(d["key"], "avoid")
-        self.assertIn("长期失血", d["reason"])
-
-    def test_missing_v_is_unknown(self):
-        """V 算不出来 → `unknown`，不是「买」也不是「回避」。
-
-        「不知道」和「不好」必须分开：前者该等数据，后者该放弃。
-        """
-        d = self._decide(90.0, None)
-        self.assertEqual(d["key"], "unknown")
-        self.assertNotIn(d["key"], config.BUY_KEYS)
+    def test_fatal_is_quality_doubt(self):
+        d = self._concl(90.0, fatal=["利息保障 < 1"])
+        self.assertIn("质量存疑", d["label"])
+        self.assertIn("利息保障", d["reason"])
 
     def test_missing_q_is_unknown(self):
-        d = self._decide(None, 95.0)
+        d = self._concl(None)
         self.assertEqual(d["key"], "unknown")
 
-    def test_buy_blockers_downgrade_to_watch(self):
-        """矩阵给了买入，但数据不全 → 降为「观察，等待数据完整」。"""
-        d = self._decide(90.0, 95.0, blockers=["机构覆盖不足 3 家"])
-        self.assertEqual(d["key"], "watch")
-        self.assertIn("机构覆盖", d["reason"])
-
-    def test_blockers_do_not_upgrade_avoid(self):
-        """已有数据不全不该把「回避」变成别的结论。"""
-        d = self._decide(30.0, 95.0, blockers=["机构覆盖不足"])
-        self.assertEqual(d["key"], "avoid")
-
-    def test_matrix_is_actually_used(self):
-        """对每个档位取代表 Q，验证 V 从高到低时结论按矩阵变化。"""
-        for tier in config.DECISION_MATRIX:
-            q = tier["q_min"] + 1.0
-            top_rule = tier["rules"][0]
-            if top_rule["v_min"] is None:
-                continue
-            with self.subTest(q_min=tier["q_min"]):
-                self.assertEqual(self._decide(q, 100.0)["key"], top_rule["key"])
-                self.assertEqual(self._decide(q, 0.0)["key"],
-                                 tier["rules"][-1]["key"])
-
-    def test_all_matrix_outcomes_reachable(self):
-        """矩阵里每个 key 都至少有一组 (Q,V) 能到达 —— 否则那是死代码。
-
-        买入类（`config.BUY_KEYS`）另说：它们要过数据前置条件闸门，而 `_decide`
-        默认按「数据齐全」放行（blockers 为空），所以这里不带 blockers 就够到。
-        """
-        reached = set()
-        for tier in config.DECISION_MATRIX:
-            q = tier["q_min"] + 1.0
-            for rule in tier["rules"]:
-                # 每档的范围是 [v_min, 上一档的 v_min)。取 v_min 本身（含端）才落进本档；
-                # 取 v_min-0.1 会掉到下一档，兜底档取 0.0。
-                v = rule["v_min"] if rule["v_min"] is not None else 0.0
-                reached.add(self._decide(q, v)["key"])
-        expected = {r["key"] for t in config.DECISION_MATRIX for r in t["rules"]}
-        self.assertEqual(reached, expected)
-
-    def test_buy_keys_survive_data_gate(self):
-        """买入类结论在数据齐全时要真能给出，不被闸门吞掉。
-
-        反向验证：同一组 (Q,V) 加上 blockers 就该降为「观察」，
-        说明矩阵与闸门两条路径都通着，不是矩阵里写了却永远出不来。
-        """
-        for tier in config.DECISION_MATRIX:
-            q = tier["q_min"] + 1.0
-            for rule in tier["rules"]:
-                if rule["key"] not in config.BUY_KEYS or rule["v_min"] is None:
-                    continue
-                with self.subTest(key=rule["key"], q_min=tier["q_min"]):
-                    self.assertEqual(self._decide(q, rule["v_min"] + 1.0)["key"],
-                                     rule["key"])
-                    self.assertEqual(
-                        self._decide(q, rule["v_min"] + 1.0, blockers=["机构覆盖不足"])["key"],
-                        "watch")
+    def test_financial_is_not_applicable(self):
+        d = self._concl(None, not_applicable=True)
+        self.assertIn("金融股", d["label"])
 
 
 class TestComputeScoresShape(unittest.TestCase):
@@ -557,8 +482,8 @@ class TestComputeScoresShape(unittest.TestCase):
     def test_returns_expected_keys(self):
         data = helpers.data_with_annual(helpers.annual_series(5))
         r = score.compute_scores(data)
-        for key in ("quality", "valuation_score", "risks", "decision",
-                    "data_quality", "tracking", "meta"):
+        for key in ("quality", "risks", "decision", "data_quality",
+                    "tracking", "meta"):
             with self.subTest(key=key):
                 self.assertIn(key, r)
 
@@ -597,98 +522,6 @@ class TestComputeScoresShape(unittest.TestCase):
         self.assertEqual(dq["risk_total"], config.RISK_CHECK_COUNT)
         self.assertEqual(dq["risk_known"] + dq["risk_unknown"] + dq["risk_na"],
                          dq["risk_total"])
-
-
-class TestHistoricalV(unittest.TestCase):
-    """历史分位参考分：只展示，绝不改写机构 V 或决策。"""
-
-    @staticmethod
-    def _data(metrics, points=252, **extra):
-        return helpers.data_with_annual(
-            helpers.annual_series(5),
-            valuation={"metrics": metrics, "sample": {"points": points}},
-            **extra,
-        )
-
-    @staticmethod
-    def _metric(label, pct, points=252):
-        return {"label": label, "percentile": pct, "current": 1.0,
-                "points": points}
-
-    def test_uses_median_of_two_metrics(self):
-        data = self._data({
-            "pb": self._metric("PB", 44.0),
-            "ps": self._metric("PS(TTM)", 66.0),
-        })
-        v = score._valuation_score(data)
-        self.assertIsNone(v["score"])
-        h = v["historical"]
-        self.assertTrue(h["available"])
-        self.assertEqual(h["score"], 45.0)
-        self.assertEqual(h["median_percentile"], 55.0)
-        self.assertEqual(h["grade"], "中偏高")
-        self.assertEqual(h["verdict"], "略偏贵")
-
-    def test_short_sample_does_not_score(self):
-        data = self._data({
-            "pb": self._metric("PB", 20.0, points=30),
-            "ps": self._metric("PS(TTM)", 30.0, points=30),
-        }, points=30)
-        h = score._valuation_score(data)["historical"]
-        self.assertFalse(h["available"])
-        self.assertIsNone(h["score"])
-        self.assertIn("样本仅 30 周", h["reason"])
-
-    def test_one_metric_does_not_score(self):
-        data = self._data({"pb": self._metric("PB", 20.0)})
-        h = score._valuation_score(data)["historical"]
-        self.assertFalse(h["available"])
-        self.assertIsNone(h["score"])
-        self.assertIn("只有 1 个口径", h["reason"])
-
-    def test_negative_pe_metric_is_ignored(self):
-        data = self._data({
-            "pe": {"label": "PE(TTM)", "percentile": None, "current": None,
-                   "points": 252},
-            "pb": self._metric("PB", 40.0),
-            "ps": self._metric("PS(TTM)", 60.0),
-        })
-        h = score._valuation_score(data)["historical"]
-        self.assertTrue(h["available"])
-        self.assertEqual([m["key"] for m in h["metrics"]], ["pb", "ps"])
-        self.assertEqual(h["score"], 50.0)
-
-    def test_wide_spread_does_not_score(self):
-        data = self._data({
-            "pe": self._metric("PE(TTM)", 5.0),
-            "pb": self._metric("PB", 10.0),
-            "ps": self._metric("PS(TTM)", 80.0),
-        })
-        h = score._valuation_score(data)["historical"]
-        self.assertFalse(h["available"])
-        self.assertIsNone(h["score"])
-        self.assertIn("分歧过大", h["reason"])
-
-    def test_compute_scores_keeps_v_and_decision_unknown(self):
-        data = self._data({
-            "pb": self._metric("PB", 44.0),
-            "ps": self._metric("PS(TTM)", 66.0),
-        })
-        r = score.compute_scores(data)
-        self.assertIsNone(r["valuation_score"]["score"])
-        self.assertEqual(r["valuation_score"]["historical"]["score"], 45.0)
-        # 历史分位不是机构 V：结论仍是“数据不足”，不能被它改成可买/回避。
-        self.assertEqual(r["decision"]["key"], "unknown")
-        self.assertIn("数据不足", r["decision"]["label"])
-
-    def test_financial_stock_has_no_historical_fallback(self):
-        data = self._data(
-            {"pb": self._metric("PB", 20.0), "ps": self._metric("PS(TTM)", 30.0)},
-            meta={"code": "sh600036", "industry": "银行"},
-        )
-        v = score.compute_scores(data)["valuation_score"]
-        self.assertTrue(v.get("not_applicable"))
-        self.assertFalse(v["historical"]["available"])
 
 
 if __name__ == "__main__":

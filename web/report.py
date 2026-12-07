@@ -42,6 +42,7 @@ WORKER = Path(__file__).resolve().with_name("render_worker.py")
 TOOL_DIR = {
     "top": "stock_judge_top",
     "quality": "stock_quality_screen",
+    "valuation": "stock_valuation_screen",
     "cycle": "stock_cycle_elastic",
 }
 

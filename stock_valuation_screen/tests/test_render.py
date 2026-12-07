@@ -1,0 +1,93 @@
+# -*- coding: utf-8 -*-
+"""报告渲染：第二节只摆估值分与估值结论，不重复质量分 Q。"""
+import unittest
+
+from tests import helpers  # noqa: F401  —— 把项目根塞进 sys.path
+from screen import render
+
+
+class TestValuationSection(unittest.TestCase):
+    def _section(self, **extra):
+        data = helpers.render_data(
+            quality_ref={"q": 48.5, "q_grade": "偏弱", "available": True},
+            valuation_score={"score": None, "grade": "数据不足",
+                             "parts": [], "historical": {}},
+            decision={"key": "unknown", "label": "数据不足，不下结论",
+                      "reason": "估值分无法计算：缺机构目标价/预测 PE 或未来净利增速"},
+            **extra,
+        )
+        html = render.render_html(data)
+        return html.split("二、估值分与结论", 1)[1].split("三、", 1)[0]
+
+    def test_only_v_and_conclusion_cards(self):
+        section = self._section()
+        self.assertIn("估值分 V", section)
+        self.assertIn("结论", section)
+        self.assertNotIn("质量分 Q", section)
+        self.assertNotIn("48.5", section)          # Q 不在这一节重复展示
+        self.assertNotIn("决策规则", section)       # 矩阵说明不占报告正文
+        self.assertNotIn("一致性闸门", section)
+
+    def test_missing_v_explains_itself(self):
+        self.assertIn("估值分无法计算", self._section())
+
+    def test_legacy_generic_reason_is_clarified(self):
+        data = helpers.render_data(
+            quality_ref={"q": 48.5, "q_grade": "偏弱", "available": True},
+            valuation_score={"score": None, "grade": "数据不足",
+                             "parts": [], "historical": {}},
+            decision={"key": "unknown", "label": "数据不足，不下结论",
+                      "reason": "质量分或估值分无法计算"},
+        )
+        section = render.render_html(data).split("二、估值分与结论", 1)[1]
+        self.assertNotIn("质量分或估值分无法计算", section)
+        self.assertIn("估值分无法计算", section)
+
+
+class TestFallbackSection(unittest.TestCase):
+    """没有机构预期时，第二节要说明 V 用的是历史分位还是现金底线。"""
+
+    def _html(self, **v):
+        base = {
+            "score": 45.0, "grade": "偏高", "coverage": 0.0,
+            "parts": [{"label": "PE/PB/PS 历史分位中位数",
+                       "score": 45.0, "raw": "PB P44 · PS P66 → 中位 P55"}],
+            "method": "historical_percentile",
+            "method_label": "PE/PB/PS 历史分位",
+            "fallback": True,
+            "historical": {"available": True, "score": 45.0,
+                           "grade": "中偏高", "verdict": "略偏贵",
+                           "median_percentile": 55.0, "sample_weeks": 252,
+                           "metrics": [{"label": "PB", "percentile": 44.0},
+                                       {"label": "PS(TTM)", "percentile": 66.0}]},
+        }
+        base.update(v)
+        data = helpers.render_data(
+            valuation_score=base,
+            decision={"key": "expensive", "label": "好公司，但偏贵，等价格",
+                      "reason": "质量通过，估值偏贵"},
+        )
+        html = render.render_html(data)
+        return html.split("二、估值分与结论", 1)[1].split("三、", 1)[0]
+
+    def test_historical_fallback_is_marked_as_used(self):
+        section = self._html()
+        self.assertIn("估值分 V（PE/PB/PS 历史分位）", section)
+        self.assertIn("历史分位已直接用于计算 V", section)
+        self.assertNotIn("只展示，不进入 V 与结论", section)
+        self.assertIn("100 − PE/PB/PS 历史分位中位数", section)
+
+    def test_cash_fallback_explains_the_anchor(self):
+        section = self._html(
+            method="cash_anchor", method_label="3 年现金底线",
+            parts=[{"label": "3 年现金底线安全边际", "score": 70.0,
+                    "raw": "安全边际 +20.0%；市值/底线 0.80x"}],
+            historical={"available": False, "reason": "样本不足"},
+        )
+        self.assertIn("估值分 V（3 年现金底线）", section)
+        self.assertIn("现金底线安全边际", section)
+        self.assertIn("没有可用的机构未来盈利预期", section)
+
+
+if __name__ == "__main__":
+    unittest.main()

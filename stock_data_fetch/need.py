@@ -211,8 +211,21 @@ class _Want:
                     extra={"snapshot_domain": "gcashflow", "periods": periods})
 
     @staticmethod
+    def shareholder(target: str) -> Need:
+        """股本股东：股东户数 / 机构持仓 / QFII / 北向，一次取整份历史。
+
+        和 `gbalance()` 一样是多期数据，但**只存一份 payload**：四个来源的报告期
+        并不严格对齐（北向在 2024-08-16 后停止逐日披露），各自保留原始日期，
+        由 quality 侧对齐成季度序列。`as_of` 用最新应有报告期，季报出来后才重取。
+        """
+        return Need("snapshot", "sub=shareholder",
+                    end=latest_report_period(target), start=None,
+                    points=1, min_points=1,
+                    extra={"snapshot_domain": "shareholder"})
+
+    @staticmethod
     def snapshot(domain: str, as_of: str) -> Need:
-        """`mainop` / `consensus` / `rating` 三个子域。
+        """`mainop` / `consensus` / `rating` / `shareholder` 等子域。
 
         **fp 必须带子域**（`sub=mainop` 而不是空串）：覆盖表的主键是
         `(domain, symbol, fp)`，三个子域共用 `domain="snapshot"`，fp 再不分就没法区分。

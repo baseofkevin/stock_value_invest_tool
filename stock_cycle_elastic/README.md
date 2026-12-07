@@ -485,8 +485,8 @@ python3 cycle_report.py --refresh-names
 
 ```
 stock_value_invest_tool/
-├── stock_data_fetch/        共享数据层（四个工具共用，见其 README）
-├── results.db               结论（不入库，四个工具共写）
+├── stock_data_fetch/        共享数据层（各工具共用，见其 README）
+├── results.db               结论（不入库，各工具共写）
 └── stock_cycle_elastic/
     ├── cycle_report.py      CLI 入口：参数、路由、进度、退出码
     ├── config.py            全部窗口与阈值的单一事实来源
@@ -727,7 +727,7 @@ python3 -m unittest discover -s tests -t .
 **为什么取数走共享库而不是自己调。** 四个选股工具（kline / quality / cycle /
 judge-top）看的是同一批股票、同一批财报。各自直连上游的后果是同一份财报一天被
 拉四遍，还要各自写节流和退避。共享层的 `ensure()` 命中即返回，缺才取 ——
-第二、三、四个工具基本零网络。
+第二、三、四、五个工具基本零网络。
 
 ---
 
@@ -749,7 +749,7 @@ judge-top）看的是同一批股票、同一批财报。各自直连上游的�
 | **四池归类 / 综合成本** | 归类 | 用户明确要求"给标签不排序"，池子归类是排序的前身 |
 | **`providers/westock_client.js`** | 直连 MCP 的 node 转发层 | 取数已交给共享数据层。留着它就等于留了一条绕过节流和缓存的旁路 |
 | **`--out-dir`** | 自定输出目录 | 报告取消后没有目录这回事，结论只进 `results.db` |
-| **单股 HTML / 索引页 / 模板** | 人看的报告 | 看板统一出，四个工具各自画一份等于四套口径。结论进库、展示归看板 |
+| **单股 HTML / 索引页 / 模板** | 人看的报告 | 看板统一出，各工具各自画一份等于多套口径。结论进库、展示归看板 |
 | **`--timeout` / `--retries` / `--retry-wait`** | 调 node 客户端的超时与重试 | 超时由共享层 Throttle 管、重试由 `_ensure_retrying` 管。**调了也没用**，留着只会误导 |
 
 **指标数：10 → 3。阈值数：14 → 11。分支数：四池 + 三类降级 → 1 个金融股标记。**

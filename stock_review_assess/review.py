@@ -84,29 +84,38 @@ def _num(value):
 
 
 def _quality(row) -> dict:
-    """质量行 + 内层 `detail` 里的三样东西：估值分位、致命项、趋势。
+    """合并质量行与估值行：Q/风险来自质量，V/结论/历史分位来自估值。
 
-    `fatal` 只在内层 payload 里（页面上那一列是 `risks_hit`，含义是"命中几条"，
+    `fatal` 只在质量内层 payload 里（页面上那一列是 `risks_hit`，含义是"命中几条"，
     分不清哪条是致命的）。买入判断必须看到"哪条"，所以这里往下剥一层。
 
-    `detail` 结构（`stock_quality_screen/screen/detail.py`）：
+    质量 `detail`（`stock_quality_screen/screen/detail.py`）：
+        risks[]  —— [{group, name, status: hit/watch/unknown/clear}]
+        fatal[]  —— 致命项原文
+
+    估值 `detail`（`stock_valuation_screen/screen/detail.py`）：
         v.historical.metrics[] —— [{key: pe/pb/ps, label, percentile}]
         v.parts[]              —— [{label: 机构目标价空间, raw}]
-        risks[]                —— [{group, name, status: hit/watch/unknown/clear}]
+        decision               —— {label, reason}
     """
     q = row.get("quality") or {}
+    vrow = row.get("valuation") or {}
     if not q:
         return {"q": None, "v": None, "q_grade": "", "v_grade": "",
                 "conclusion": "", "reason": "", "risks_hit": None,
                 "risks_known": None, "fatal": [], "pct_pe": None,
                 "pct_pb": None, "pct_ps": None, "pct_avg": None,
-                "trend_bad": [], "has_quality": False}
+                "trend_bad": [], "has_quality": False,
+                "has_valuation": bool(vrow)}
     payload = _inner(q)
     fatal = payload.get("fatal") or []
     if isinstance(fatal, str):
         fatal = [fatal]
     detail = payload.get("detail") or {}
-    hist = (detail.get("v") or {}).get("historical") or {}
+    # 2026-12-07 起 V 与历史分位在估值工具的 payload 里；质量行只留 Q/风险。
+    vpayload = _inner(vrow) if vrow else {}
+    vdetail = vpayload.get("detail") or {}
+    hist = (vdetail.get("v") or {}).get("historical") or {}
     pct = {m.get("key"): _num(m.get("percentile"))
            for m in hist.get("metrics") or []}
     have = [x for x in (pct.get("pe"), pct.get("pb"), pct.get("ps")) if x is not None]
@@ -118,11 +127,11 @@ def _quality(row) -> dict:
                       or "合同负债" in str(x.get("name") or ""))]
     return {
         "q": _num(q.get("q")),
-        "v": _num(q.get("v")),
+        "v": _num(vrow.get("v")),
         "q_grade": q.get("q_grade") or "",
-        "v_grade": q.get("v_grade") or "",
-        "conclusion": q.get("conclusion") or "",
-        "reason": q.get("reason") or "",
+        "v_grade": vrow.get("v_grade") or "",
+        "conclusion": vrow.get("conclusion") or "",
+        "reason": vrow.get("reason") or "",
         "risks_hit": q.get("risks_hit"),
         "risks_known": q.get("risks_known"),
         "fatal": [str(x) for x in fatal if x],
@@ -130,6 +139,7 @@ def _quality(row) -> dict:
         "pct_avg": (sum(have) / len(have)) if have else None,
         "trend_bad": trend_bad,
         "has_quality": True,
+        "has_valuation": bool(vrow),
     }
 
 
@@ -422,6 +432,11 @@ def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None,
         tier = "nodata"
         item["notes"] = [{"key": "q", "label": "缺质量结论", "tone": "muted",
                           "text": "这一批没有质量结果（工具没跑或这只票失败）"}]
+    elif not qua["has_valuation"]:
+        tier = "watch"
+        item["notes"] = [{"key": "v", "label": "缺估值结论", "tone": "muted",
+                          "text": "这一批没有估值结果（工具没跑或这只票失败）；"
+                                  "先跑 ./run.py valuation 再评估"}]
     elif qua["fatal"]:
         tier = "out"
         names = "；".join(qua["fatal"][:3])
