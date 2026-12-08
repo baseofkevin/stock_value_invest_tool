@@ -1107,6 +1107,24 @@ class TestReviewRules(unittest.TestCase):
         self.assertEqual(low["score"], ok["score"])
         self.assertIn("V 偏低", [g["label"] for g in low["notes"]])
 
+    def test_mcap_over_300_cannot_enter_buy_list(self):
+        """优先研究只收 ≤300 亿：边界 300 可进，300 亿以上降观察。"""
+        from web import review
+        edge = review.evaluate(self._row(mcap=300.0, is_cycle=True,
+                                         position="low"))
+        over = review.evaluate(self._row(mcap=300.1, is_cycle=True,
+                                         position="low"))
+        self.assertEqual(edge["score"], review.BUY_CUT)
+        self.assertEqual(edge["tier"], "buy")
+        self.assertEqual(over["score"], review.BUY_CUT)
+        self.assertEqual(over["tier"], "watch")
+        self.assertIn("市值超上限", [g["label"] for g in over["notes"]])
+
+        out = review.build([self._row(mcap=350.0, is_cycle=True,
+                                      position="low")])
+        self.assertEqual(out["buy"], [])
+        self.assertEqual(out["counts"]["watch"], 1)
+
     def test_sort_uses_score_desc(self):
         from web import review
         out = review.build([

@@ -73,7 +73,9 @@
 <section class="panel">
   <h2>优先研究 <span class="tag">{{ review.counts.buy }} 只</span></h2>
   <p class="sub">
-    赔率分 <b>≥ {{ review.cut }}</b>（满分 {{ review.score_max }}）的票：五项每项 2 分。
+    赔率分 <b>≥ {{ review.cut }}</b>（满分 {{ review.score_max }}）、
+    且市值 <b>≤ {{ review.buy_mcap_max|default(300, true)|num(0) }} 亿</b>的票：
+    五项每项 2 分。市值超上限的票即使分够，也只留在下面的「观察」档。
     分数构成悬停在「赔率分」那一格上——哪几项加分、原始值是多少都列出来了；
     Q / 目标价 / 趋势 / V 在「提示」里，不参与这个分数。
     「提示」列写的是研究时留意的点，<b>不是不合格项</b>：这一页只排优先级，

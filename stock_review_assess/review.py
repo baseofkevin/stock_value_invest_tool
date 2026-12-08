@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from . import config
 from .config import (
-    BUY_CUT, ELASTIC_CN, ELASTIC_POINTS, ELASTIC_RANK, ELASTIC_TONE,
+    BUY_CUT, BUY_MCAP_MAX, ELASTIC_CN, ELASTIC_POINTS, ELASTIC_RANK, ELASTIC_TONE,
     MCAP_STEPS, MOAT_NONE, MOAT_UNVERIFIED, NEAR_HIGH, PCT_STEPS,
     PE_PCT_HIGH, Q_HARD, SCORE_MAX, TIERS, V_WEAK,
 )
@@ -433,7 +433,18 @@ def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None,
         item["notes"] = _notes(qua, cyc, top, sel, no_v_count)
         # 未核实**不挡**买入：工具查不到的事不该替人否决（否则第 3 条
         # 永远是 unknown，整页一只都进不来）。核实过、并明确不过的才挡。
-        tier = "buy" if item["score"] >= BUY_CUT else "watch"
+        if (item["score"] >= BUY_CUT
+                and sel["mcap"] is not None and sel["mcap"] > BUY_MCAP_MAX):
+            # 赔率分够，但市值超过优先研究上限：降为观察，票仍留在全表。
+            tier = "watch"
+            item["notes"].append({
+                "key": "mcap_cap", "label": "市值超上限", "tone": "muted",
+                "detail": f"{sel['mcap']:.0f} 亿 > {BUY_MCAP_MAX:.0f} 亿",
+                "text": f"市值 {sel['mcap']:.0f} 亿，超过优先研究上限 "
+                        f"{BUY_MCAP_MAX:.0f} 亿；赔率分够也不进优先研究，只留在观察档",
+            })
+        else:
+            tier = "buy" if item["score"] >= BUY_CUT else "watch"
 
     item["tier"] = tier
     item["tier_label"] = TIERS[tier]["label"]
@@ -489,6 +500,7 @@ def build(rows: list[dict], moats: dict[str, str] | None = None,
         "tiers": [{"key": k, **v, "count": counts[k]} for k, v in
                   sorted(TIERS.items(), key=lambda kv: kv[1]["order"])],
         "buy": [it for it in items if it["tier"] == "buy"],
+        "buy_mcap_max": BUY_MCAP_MAX,
         "gate_stats": _gate_stats(items) if fins is not None else [],
         "has_gates": fins is not None,
         "gate_all_pass": sum(1 for it in items if it["gate_state"] == "pass"),
