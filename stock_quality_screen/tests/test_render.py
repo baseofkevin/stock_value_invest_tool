@@ -38,7 +38,7 @@ class TestQualityRender(unittest.TestCase):
             ]},
         })
         html = render_html(data)
-        self.assertIn("近 5 年季度毛利率/净利率趋势", html)
+        self.assertIn("近 5 年季度毛利率/净利率/营业收入/经营现金流净额趋势", html)
         self.assertIn("单季口径", html)
         self.assertIn("<svg", html)
         self.assertIn("营业收入（右轴，亿元）", html)

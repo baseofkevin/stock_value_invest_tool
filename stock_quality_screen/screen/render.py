@@ -300,7 +300,8 @@ def _bar_chart(points: list[dict[str, Any]], *, color: str, unit: str,
 
 def _margin_chart(trend: dict[str, Any], improve: dict[str, Any] | None = None,
                   quarter_series: dict[str, Any] | None = None) -> str:
-    title = f"近 {config.TREND_YEARS} 年季度毛利率/净利率趋势"
+    title = (f"近 {config.TREND_YEARS} 年季度毛利率/净利率/"
+             f"营业收入/经营现金流净额趋势")
     badge = ""
     if improve:
         status = improve.get("status") or "unknown"
