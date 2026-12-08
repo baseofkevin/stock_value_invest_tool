@@ -28,7 +28,7 @@
 | `stock_kline_screen` | 选股：上穿 MA20 + 不缩量 + 均线结构 + 750 日底部 | `select` |
 | `stock_cycle_elastic` | 周期弹性：是否周期股 / 弹性强弱 / 位置 | `cycle` |
 | `stock_quality_screen` | 质量初筛：Q + 14 项风险 + 股本股东 + 纯质量结论 | `quality` |
-| `stock_valuation_screen` | 估值与机构预期：V（机构预期不足时用历史分位/现金底线）+ 目标价 / 预测 / 评级 + Q×V 结论 | `valuation` |
+| `stock_valuation_screen` | 估值与机构预期：V（历史分位 + 机构预期 + 现金底线综合）+ 目标价 / 预测 / 评级 + Q×V 结论 | `valuation` |
 | `stock_judge_top` | 顶部判断：动量 / 换手 / 业绩 / 量价四因子 | `top` |
 | `stock_review_assess` | 综合评估：赔率分排序（页面现算，不落库） | `review` |
 | `stock_extreme_point` | 冷热极点：某日全市场价 / PE / PB / PS | `extreme` |

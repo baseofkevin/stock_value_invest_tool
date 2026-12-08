@@ -78,8 +78,11 @@ class TestValuationScore(unittest.TestCase):
         v = score._valuation_score(_data())
         self.assertIsNotNone(v["score"])
         self.assertIn(v["grade"], ("明显低估", "低估", "合理", "偏高", "明显高估"))
-        self.assertEqual(v["coverage"], 100.0)
-        self.assertEqual(len(v["parts"]), 3)
+        # 这份 fixture 只有机构三项目；历史/现金缺失，按可用权重归一。
+        self.assertEqual(v["coverage"], 50.0)
+        self.assertEqual(len(v["parts"]), 6)
+        self.assertEqual(v["method_label"], "机构预期")
+        self.assertFalse(v["fallback"])
 
     def test_no_target_and_no_pe_means_no_v(self):
         d = _data(target=None, forecast_pe=None)
@@ -163,7 +166,7 @@ class TestFallbackValuation(unittest.TestCase):
         self.assertEqual(v["grade"], "低估")
         self.assertIn("3 年现金底线", v["parts"][0]["label"])
 
-    def test_history_preferred_over_cash(self):
+    def test_history_and_cash_are_combined_not_preferred(self):
         d = self._no_institution()
         d["valuation"] = {"metrics": {"pb": self._m("PB", 20.0),
                                       "ps": self._m("PS(TTM)", 40.0)},
@@ -172,8 +175,11 @@ class TestFallbackValuation(unittest.TestCase):
             "applicable": True,
             "anchors": [{"years": 3, "margin_pct": 20.0, "cap_times": 0.8}],
         }
-        self.assertEqual(score._valuation_score(d)["method"],
-                         "historical_percentile")
+        v = score._valuation_score(d)
+        self.assertEqual(v["method"], "combined")
+        self.assertEqual(v["method_label"], "综合口径")
+        self.assertEqual(v["score"], 77.5)
+        self.assertEqual(v["coverage"], 40.0)
 
     def test_all_alternatives_missing_still_no_v(self):
         d = self._no_institution()
@@ -181,8 +187,79 @@ class TestFallbackValuation(unittest.TestCase):
         d["cash_valuation"] = {"applicable": False, "anchors": []}
         v = score._valuation_score(d)
         self.assertIsNone(v["score"])
-        self.assertEqual(v["method"], "institution")
+        self.assertEqual(v["method"], "combined")
         self.assertEqual(v["grade"], "数据不足")
+
+
+class TestCombinedValuation(unittest.TestCase):
+    """V 现在由报告第一节的三块证据合成，不再只认机构口径。"""
+
+    @staticmethod
+    def _m(label, pct):
+        return {"label": label, "percentile": pct, "current": 1.0, "points": 252}
+
+    def _combined(self):
+        d = _data()
+        d["valuation"] = {"metrics": {"pb": self._m("PB", 20.0),
+                                      "ps": self._m("PS(TTM)", 40.0)},
+                          "sample": {"points": 252}}
+        d["cash_valuation"] = {
+            "ex_cash_pe": 10.0,
+            "negative_ex_cash": False,
+            "anchors": [{"years": 3, "margin_pct": 20.0, "cap_times": 0.8}],
+        }
+        return d
+
+    def test_three_blocks_are_all_counted(self):
+        v = score._valuation_score(self._combined())
+        self.assertEqual(v["method"], "combined")
+        self.assertEqual(v["method_label"], "综合口径")
+        self.assertEqual(v["coverage"], 100.0)
+        self.assertEqual(v["score"], 84.8)
+        labels = [p["label"] for p in v["parts"]]
+        for label in ("PE/PB/PS 历史分位", "机构目标价空间",
+                      "预测 PE 相对当前 PE", "预期未来净利增速",
+                      "扣现金 PE", "3 年现金底线（市值/底线）"):
+            self.assertIn(label, labels)
+        self.assertEqual([p["max"] for p in v["parts"]],
+                         [30, 20, 10, 20, 10, 10])
+
+    def test_ex_cash_pe_is_lower_better(self):
+        d = self._combined()
+        cheap_part = next(p for p in score._valuation_score(d)["parts"]
+                          if p["key"] == "ex_cash_pe")
+        d["cash_valuation"]["ex_cash_pe"] = 30.0
+        expensive_part = next(p for p in score._valuation_score(d)["parts"]
+                              if p["key"] == "ex_cash_pe")
+        self.assertEqual(cheap_part["score"], 75.0)
+        self.assertEqual(expensive_part["score"], 25.0)
+
+    def test_negative_ex_cash_gets_full_marks(self):
+        d = self._combined()
+        d["cash_valuation"]["negative_ex_cash"] = True
+        d["cash_valuation"]["ex_cash_pe"] = None
+        part = next(p for p in score._valuation_score(d)["parts"]
+                    if p["key"] == "ex_cash_pe")
+        self.assertEqual(part["score"], 100.0)
+
+    def test_cash_anchor_uses_cap_times(self):
+        d = self._combined()
+        d["cash_valuation"]["anchors"][0] = {"years": 3, "cap_times": 10.0}
+        part = next(p for p in score._valuation_score(d)["parts"]
+                    if p["key"] == "cash_anchor")
+        self.assertEqual(part["score"], 0.0)
+        d["cash_valuation"]["anchors"][0] = {"years": 3, "cap_times": 1.0}
+        part = next(p for p in score._valuation_score(d)["parts"]
+                    if p["key"] == "cash_anchor")
+        self.assertEqual(part["score"], 100.0)
+
+    def test_missing_parts_are_renormalised_not_zero(self):
+        d = self._combined()
+        d["cash_valuation"] = {"ex_cash_pe": None, "anchors": []}
+        v = score._valuation_score(d)
+        self.assertFalse(v["fallback"])
+        self.assertEqual(v["coverage"], 80.0)     # 30 + 机构 50
+        self.assertGreater(v["score"], 50)
 
 
 class TestHistoricalV(unittest.TestCase):

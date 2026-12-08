@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 PROJECT_DIR = Path(__file__).resolve().parent      # stock_valuation_screen/
 HUB_DIR = PROJECT_DIR.parent                       # stock_value_invest_tool/
@@ -34,7 +34,7 @@ PRICE_RANGE_LOWER_FRACTION = 1.0 / 3.0
 
 # ---- 现金扣除与底线估值 -----------------------------------------------
 CASH_ANCHOR_YEARS = (3, 5, 10, 15, 20)   # 底线价值 = 货币资金 + N × 最近年报净利润总额
-# 没有机构预期时，用最保守的 N 年现金底线兜底 V；安全边际映射到 0~100。
+# 可计分子项不足两项时，用最保守的 N 年现金底线兜底 V；安全边际映射到 0~100。
 CASH_FALLBACK_YEARS = 3
 CASH_MARGIN_RANGE = (-50.0, 50.0)        # 安全边际 -50% → 0 分，+50% → 100 分
 
@@ -44,19 +44,26 @@ FINANCIAL_INDUSTRY_KEYWORDS = ("银行", "保险", "证券")
 # 上市不足 3 年：机构覆盖与历史分位都没有足够样本，跳过而不是出半成品。
 MIN_ANNUAL_YEARS = 3
 
-# ---- 估值分权重（合计 100，机构口径） ------------------------------------
-# V = 机构对企业的估值 60 + 预期未来净利增速 40
-# 机构估值内部：目标价空间 40 + 预测 PE 相对当前 PE 20
+# ---- 估值分权重（合计 100，综合口径） ------------------------------------
+# V = 历史估值位置 30 + 机构预期 50 + 现金底线 20
+# 机构预期内部：目标价空间 20 + 预测 PE 10 + 未来净利增速 20
+# 现金底线内部：扣现金 PE 10 + 3 年现金底线（市值/底线）10
 VALUATION_WEIGHTS = {
-    "target_upside": 40,
-    "forecast_pe": 20,
-    "profit_growth": 40,
+    "historical_percentile": 30,
+    "target_upside": 20,
+    "forecast_pe": 10,
+    "profit_growth": 20,
+    "ex_cash_pe": 10,
+    "cash_anchor": 10,
 }
 
 VALUATION_WEIGHT_TEXT = {
+    "historical_percentile": "PE/PB/PS 历史分位",
     "target_upside": "机构目标价空间",
     "forecast_pe": "预测 PE 相对当前 PE",
     "profit_growth": "预期未来净利增速",
+    "ex_cash_pe": "扣现金 PE",
+    "cash_anchor": "3 年现金底线（市值/底线）",
 }
 
 # 打分区间：原始值从低到高线性映射到 0~100
@@ -65,6 +72,15 @@ VALUATION_RANGES = {
     "forecast_pe": (-20.0, 20.0),     # 当前 PE / 预测 PE - 1，0% 得 50 分
     "profit_growth": (-15.0, 25.0),   # 未来 1~3 年净利增速均值，0% 得 37.5 分
 }
+
+# 扣现金 PE =（市值 − 货币资金）÷ 净利润；越低越便宜，40x 以上 0 分。
+# 现金 > 市值（扣现金市值为负）直接 100 分：市场付的钱已经低于账上现金。
+CASH_PE_RANGE = (0.0, 40.0)
+
+# 3 年现金底线用「市值 / 底线」倍数打分：1x（市值等于底线）→100，10x→0。
+# 不用安全边际百分比，是因为多数公司 3 年底线远低于市值，百分比会挤在 0 分；
+# 倍数保留区分度，且报告第一节本来就展示这个倍数。
+CASH_CAP_TIMES_RANGE = (1.0, 10.0)
 
 # ---- 历史分位的七档（报告「估值位置」那段话用） --------------------------
 VAL_BANDS = (

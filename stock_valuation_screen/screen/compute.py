@@ -689,7 +689,7 @@ def _cash_valuation(annual: list[dict[str, Any]],
                     quote: dict[str, Any],
                     cap_yuan: float | None,
                     industry: str = "") -> dict[str, Any]:
-    """现金扣除与底线估值（仅展示，不进入 V 分）。
+    """现金扣除与底线估值（V 的扣现金 PE / 3 年现金底线两项从这里取数）。
 
     口径（2026-11 定稿）：
       · 现金底仓 = 货币资金，不扣有息负债；

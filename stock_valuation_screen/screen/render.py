@@ -250,7 +250,7 @@ def _valuation_verdict(metrics: dict[str, Any],
                        sample: dict[str, Any] | None = None) -> str:
     """把分位表读成一句结论。
 
-    规则（METHODOLOGY.md §5「历史估值位置」；机构预期缺失时它可作为 V 的替代口径）：
+    规则（METHODOLOGY.md §5「历史估值位置」；严格可用时按 30% 权重进入 V）：
     - 样本不足 `config.VAL_MIN_SAMPLE_WEEKS`（约 1 年）时只提示样本量、不上档位；
     - 档位取三个分位的**中位数**，不用平均——平均会被单个极端值拽走；
     - 跨度（最高 − 最低）≤ VAL_SPREAD_TOL 时只说一句结论；
@@ -509,9 +509,9 @@ def _price_state_html(data: dict[str, Any]) -> str:
         f'{span}对应底线价值 {n(min(vals))}~{n(max(vals))} 亿元、'
         f'每股底线 {n(lo_ps)}~{n(hi_ps)} 元{ratio}{margin}；'
         f'{relation} —— {state}。{target_txt}'
-        "现金底线是静态情景假设（N 为情景、净利润按营业收入 × 净利率近似），"
-        "与估值分 V 的机构预测口径不同；本小结只描述状态，"
-        "不进入 Q/V 与结论，也不是买卖建议。</p>"
+        "现金底线是静态情景假设（N 为情景、净利润按营业收入 × 净利率近似）；"
+        "现金底线与扣现金 PE 已按合计 20% 权重进入 V，本小结只描述状态，"
+        "不额外改分，也不是买卖建议。</p>"
     )
 
 
@@ -553,11 +553,11 @@ def _section_valuation(data: dict[str, Any]) -> str:
             f"用的是同一个收盘价。上表为 {since_note}分位；下图为近 "
             f"{config.VALUATION_YEARS} 年周频走势"
             f"（可用历史不足 {config.VALUATION_YEARS} 年时按全部可用历史），PE 为负时断线。"
-            + ("本次机构预期不足，历史分位已用于计算 V。</p>"
+            + ("本次可计分子项不足，历史分位已作为兜底口径计算 V。</p>"
                if (data.get("valuation_score") or {}).get("method") == "historical_percentile"
-               else ("本次机构预期不足，下方现金底线已用于计算 V；历史分位只作参考。</p>"
+               else ("本次可计分子项不足，下方现金底线已作为兜底口径计算 V；历史分位只作参考。</p>"
                      if (data.get("valuation_score") or {}).get("method") == "cash_anchor"
-                     else "机构预期可用时，历史分位、走势图与下方位置判断只展示，不进入 V 分。</p>"))
+                     else "历史分位严格可用时按 30% 权重进入 V；走势图与下方位置判断只展示，不额外计分。</p>"))
         )
     else:
         reason = "东财历史估值接口没有返回数据"
@@ -696,6 +696,8 @@ def _section_valuation(data: dict[str, Any]) -> str:
     return f"""
 <section>
   <h2>一、估值与机构预期</h2>
+  <p class="small">第 1~3 小节进入估值分 V；第 4 节基本面底、第 5 节股价区间
+     只展示，不进入 V / 结论。</p>
   {gaps_html}
   <h3 style="font-size:18px;margin:26px 0 10px">1、PE/PB/PS 历史分位及走势图</h3>
   {intro_html}
@@ -740,23 +742,24 @@ def _weight_text(weights: dict[str, float], labels: dict[str, str]) -> str:
 
 
 def _v_formula_text() -> str:
-    """「机构目标价空间 40% + 预测 PE 相对当前 PE 20% + 预期未来净利增速 40%」"""
+    """「PE/PB/PS 历史分位 30% + 机构目标价空间 20% + ...」"""
     return " + ".join(f"{config.VALUATION_WEIGHT_TEXT[k]} {w:g}%"
                       for k, w in config.VALUATION_WEIGHTS.items())
 
 
 def _v_method_text(v: dict[str, Any]) -> str:
-    """V 分构成说明：机构口径 / 历史分位 / 现金底线。"""
-    method = v.get("method") or "institution"
+    """V 分构成说明：综合口径 / 历史分位 / 现金底线。"""
+    method = v.get("method") or "combined"
     if method == "historical_percentile":
-        return ("V 分 = 100 − PE/PB/PS 历史分位中位数。没有可用的机构未来盈利预期，"
-                "改用公司自身历史估值位置；分位越低，V 越高。")
+        return ("V 分 = 100 − PE/PB/PS 历史分位中位数。可计分项不足两项，"
+                "退回公司自身历史估值位置；分位越低，V 越高。")
     if method == "cash_anchor":
         return ("V 分 = 现金底线安全边际的线性映射（−50% → 0 分，+50% → 100 分）。"
-                "没有可用的机构未来盈利预期，改用「货币资金 + N × 最近年报净利润」"
-                "的底线价值；市值低于底线越多，V 越高。")
+                "可计分项不足两项，退回「货币资金 + N × 最近年报净利润」的底线价值；"
+                "市值低于底线越多，V 越高。")
     return (f"V 分 = {_v_formula_text()}；缺失项按可用权重归一。"
-            "机构预期不足且历史分位/现金底线也不可用时，V 才留空。")
+            "历史分位、机构预期、现金底线三块各按上表权重合成，"
+            "可计分项不足两项时才退回单一口径。")
 
 
 def _display_decision(data: dict[str, Any]) -> dict[str, Any]:
@@ -767,7 +770,7 @@ def _display_decision(data: dict[str, Any]) -> dict[str, Any]:
     vs = (data.get("valuation_score") or {}).get("score")
     qs = (data.get("quality_ref") or {}).get("q")
     if vs is None:
-        d["reason"] = "估值分无法计算：机构预期不足，且历史分位/现金底线也不可用"
+        d["reason"] = "估值分无法计算：历史分位、机构预期、现金底线均不可用"
     elif qs is None:
         d["reason"] = "质量分无法计算；先补齐质量初筛"
     return d
@@ -801,7 +804,7 @@ def _section_score(data: dict[str, Any]) -> str:
             '只展示，不进入 V 与结论。</p>\n'
         )
     elif fallback and method == "historical_percentile":
-        hist_note = ('  <p class="small"><b>口径说明</b>：机构未来盈利预期不足，'
+        hist_note = ('  <p class="small"><b>口径说明</b>：可计分子项不足两项，'
                      '历史分位已直接用于计算 V。</p>\n')
     vrows = []
     for part in v.get("parts") or []:
@@ -809,18 +812,26 @@ def _section_score(data: dict[str, Any]) -> str:
             "<tr>"
             f"<td>{esc(part.get('label'))}</td>"
             f"<td>{n(part.get('score'), 1)}</td>"
+            f"<td>{n(part.get('max'), 0)}</td>"
             f"<td>{esc(part.get('raw'))}</td>"
             "</tr>"
         )
     if not vrows:
         vrows.append(
-            '<tr><td colspan="3">不适用：本工具不对银行/保险/证券输出 V 分</td></tr>'
+            '<tr><td colspan="4">不适用：本工具不对银行/保险/证券输出 V 分</td></tr>'
         )
     coverage = int(fc.get("coverage") or 0)
     card_title = f"估值分 V（{method_label}）" if fallback else "估值分 V"
     extra_note = (f'<div class="note">口径：{esc(method_label)}</div>'
                   if fallback else '')
     formula_note = _v_method_text(v)
+    composition_note = ("" if fallback else (
+        '  <p class="small"><b>计分构成</b>：历史估值位置 30%；机构预期 50%'
+        '（目标价空间 20 / 预测 PE 10 / 未来净利增速 20）；现金底线 20%'
+        '（扣现金 PE 10 / 3 年现金底线 10：市值/底线 1x→100、10x→0）。'
+        '历史分位要求至少 2 个口径、跨度 ≤45pp、样本 ≥52 周；'
+        '机构预期要求「增速可算 + 目标价或预测 PE 至少一个」。'
+        '任一项缺失时按剩余可计分权重归一，不把缺失项当 0 分。</p>\n'))
     return f"""
 <section>
   <h2>二、估值分与结论</h2>
@@ -831,10 +842,10 @@ def _section_score(data: dict[str, Any]) -> str:
     <div class="metric"><div class="k">结论</div><div class="v" data-metric="conclusion" style="font-size:19px">{esc(decision.get('label'))}</div>
       <div class="note">{esc(decision.get('reason'))}</div></div>
   </div>
-  <h3>估值分构成（{esc(method_label) if fallback else '机构口径'}）</h3>
+  <h3>估值分构成（{esc(method_label)}）</h3>
   <p class="small">{formula_note}</p>
   {f'<p class="small">{esc(v.get("fallback_reason"))}</p>' if fallback else ''}
-  <table><thead><tr><th>维度</th><th>得分 / 100</th><th>原始值</th></tr></thead><tbody>{''.join(vrows)}</tbody></table>
+{composition_note}  <table><thead><tr><th>维度</th><th>得分 / 100</th><th>权重</th><th>原始值</th></tr></thead><tbody>{''.join(vrows)}</tbody></table>
 {hist_note}
   <p class="small">数据完整度：机构覆盖 {coverage} 家；可买还需机构覆盖≥3 家、
      关键风险检查无缺失。</p>
@@ -888,11 +899,11 @@ def render_html(data: dict[str, Any]) -> str:
                "东方财富：RPT_VALUEANALYSIS_DET 历史估值、RPT_F10_FINANCE_GCASHFLOW 资本支出。")
     method = (f"估值分 V：{_weight_text(config.VALUATION_WEIGHTS, config.VALUATION_WEIGHT_TEXT)}；"
               "质量分 Q 由企业质量初筛工具计算并写入结果库，估值工具只读取，不重算。"
-              "机构预期可用时，历史分位与现金底线只展示；机构预期不足时，"
+              "历史分位、机构预期、现金底线三块按上表权重合成；可计分子项不足两项时，"
               "历史分位优先、现金底线兜底计算 V。权重与阈值见 config.py。")
     limits = ("机构覆盖不足 3 家、Q 数据覆盖低于 80%、关键风险检查缺失时，不给出可买；"
               "金融股与强周期股不适合直接套用 FCF。现金扣除不扣有息负债，"
-              "净利润总额为营业收入×净利率的近似值；机构预期不足时用于兜底 V。")
+              "净利润总额为营业收入×净利率的近似值；扣现金 PE 与 3 年现金底线合计占 V 的 20%。")
     if (data.get("fundamental_bottom") or {}).get("available"):
         method += "「4、企业的基本面底」为纯展示观察，不进入 V/结论。"
         limits += (" 基本面底只用单季 _Q / TTM 口径并与上年同季比较，累计 ROE 不跨季直比；"

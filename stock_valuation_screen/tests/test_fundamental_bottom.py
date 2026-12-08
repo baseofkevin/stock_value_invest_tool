@@ -312,7 +312,7 @@ class TestIntegration(unittest.TestCase):
         self.assertIn("市值为底线的 4.3~5.2 倍", html)
         self.assertIn("安全边际 -418.1%~-326.6%", html)
         self.assertIn("股价尚未进入现金底线区间", html)
-        self.assertIn("不进入 Q/V 与结论", html)
+        self.assertIn("现金底线与扣现金 PE 已按合计 20% 权重进入 V", html)
         # 位置：3、锚表之后、4、新块之前
         self.assertLess(html.index("3、用现金扣除"), html.index("股价状态小结"))
         self.assertLess(html.index("股价状态小结"), html.index("4、企业的基本面底"))

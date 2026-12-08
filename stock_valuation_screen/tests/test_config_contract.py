@@ -16,8 +16,10 @@ class TestValuationWeights(unittest.TestCase):
                 self.assertGreater(weight, 0)
 
     def test_ranges_have_both_weights(self):
-        self.assertEqual(set(config.VALUATION_WEIGHTS),
-                         set(config.VALUATION_RANGES))
+        # 历史分位、扣现金 PE、现金底线用各自的映射，不在 VALUATION_RANGES 里。
+        range_keys = set(config.VALUATION_WEIGHTS) - {
+            "historical_percentile", "ex_cash_pe", "cash_anchor"}
+        self.assertEqual(range_keys, set(config.VALUATION_RANGES))
         self.assertEqual(set(config.VALUATION_WEIGHTS),
                          set(config.VALUATION_WEIGHT_TEXT))
 

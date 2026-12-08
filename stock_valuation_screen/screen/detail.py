@@ -32,7 +32,7 @@ def _num(value, digits: int = 1):
 
 
 def _v_parts(parts: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """V 的 `score` 是 0–100 的百分制，`max` 是权重（V 总分 = Σ score×权重/100）。
+    """V 的 `score` 是 0–100 的百分制，`max` 是权重（V 总分 = Σ score×权重÷可计分权重）。
 
     拆成 score/weight 两个键，别让页面拿 score 去比 max（会画出 84.8/40 这种
     超过满分的条）。
@@ -123,7 +123,7 @@ def _forecast(fc: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def _historical(h: dict[str, Any] | None) -> dict[str, Any]:
-    """历史分位：机构预期不足时可能直接作为 V 的计算口径。"""
+    """历史分位：严格可用时按 30% 权重进入 V，不足两项时作为兜底口径。"""
     h = h or {}
     return {
         "available": bool(h.get("available")),

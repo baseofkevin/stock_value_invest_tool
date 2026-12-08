@@ -92,6 +92,45 @@ class TestPriceRangeSection(unittest.TestCase):
         self.assertNotIn("股价区间位置", render.render_html(helpers.render_data()))
 
 
+class TestCombinedSection(unittest.TestCase):
+    """综合口径要摆出六项权重与三块门槛，不能只说一句总分。"""
+
+    def test_composition_table_lists_weights_and_criteria(self):
+        parts = [
+            {"label": "PE/PB/PS 历史分位", "score": 70.0, "max": 30,
+             "raw": "PB P20 · PS P40 → 中位 P30"},
+            {"label": "机构目标价空间", "score": 100.0, "max": 20,
+             "raw": "目标价 13.00 元（+30.0%）"},
+            {"label": "预测 PE 相对当前 PE", "score": 100.0, "max": 10,
+             "raw": "当前 20.00x → 2026E 16.00x"},
+            {"label": "预期未来净利增速", "score": 81.7, "max": 20,
+             "raw": "未来 3 年均值 +17.7%"},
+            {"label": "扣现金 PE", "score": 75.0, "max": 10,
+             "raw": "扣现金 PE 10.00x（市值 − 货币资金）"},
+            {"label": "3 年现金底线（市值/底线）", "score": 70.0, "max": 10,
+             "raw": "市值/底线 0.80x（安全边际 +20.0%）"},
+        ]
+        data = helpers.render_data(
+            valuation_score={
+                "score": 81.8, "grade": "明显低估", "coverage": 100.0,
+                "parts": parts, "method": "combined",
+                "method_label": "综合口径", "fallback": False,
+                "historical": {"available": True, "score": 70.0,
+                               "median_percentile": 30.0},
+            },
+            decision={"key": "buy", "label": "推荐买入",
+                      "reason": "质量好且估值便宜"},
+        )
+        html = render.render_html(data)
+        section = html.split("二、估值分与结论", 1)[1].split("三、", 1)[0]
+        for text in ("估值分构成（综合口径）", "历史估值位置 30%",
+                     "机构预期 50%", "现金底线 20%", "扣现金 PE 10",
+                     "3 年现金底线 10：市值/底线 1x→100", "<th>权重</th>",
+                     "历史分位要求至少 2 个口径"):
+            with self.subTest(text=text):
+                self.assertIn(text, section)
+
+
 class TestFallbackSection(unittest.TestCase):
     """没有机构预期时，第二节要说明 V 用的是历史分位还是现金底线。"""
 
@@ -134,7 +173,7 @@ class TestFallbackSection(unittest.TestCase):
         )
         self.assertIn("估值分 V（3 年现金底线）", section)
         self.assertIn("现金底线安全边际", section)
-        self.assertIn("没有可用的机构未来盈利预期", section)
+        self.assertIn("可计分项不足两项", section)
 
 
 if __name__ == "__main__":

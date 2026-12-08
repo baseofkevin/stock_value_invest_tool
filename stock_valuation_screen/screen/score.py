@@ -3,8 +3,8 @@
 
 2026-12-07 从 `stock_quality_screen/screen/score.py` 拆出。本模块只负责：
 
-* 机构口径 V 分（目标价空间 40 + 预测 PE 20 + 未来净利增速 40）；
-* PE/PB/PS 历史分位（机构预期不足时作为 V 的替代口径）；
+* 综合口径 V 分（历史分位 30 + 机构预期 50 + 现金底线 20）；
+* PE/PB/PS 历史分位、机构预期、现金底线三块可计分项合成；
 * 结合质量工具传来的 Q / 致命项 / 风险检查，给出买卖结论。
 
 Q 分、14 条风险检查、跟踪清单仍在质量工具里，本模块不重算。
@@ -16,7 +16,7 @@ from typing import Any
 import config
 from screen.fmt import num as _n
 from screen.fundamental_bottom import build as build_fundamental_bottom
-from screen.util import cagr, linear, mean, median, num
+from screen.util import cagr, inverse, linear, mean, median, num
 
 
 def _years(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -107,10 +107,11 @@ def _forecast_metrics(data: dict[str, Any]) -> dict[str, Any]:
 def _historical_valuation(data: dict[str, Any]) -> dict[str, Any]:
     """历史分位参考分：只回答“当前估值在自身历史里贵不贵”。
 
-    它与机构口径的 V **不是一回事**：V 含目标价、预测 PE 与未来增速，衡量预期回报；
-    这里只有 PE/PB/PS 的历史分位，衡量当前位置。严格参考分只展示，不直接写回
-    `v["score"]`；机构预期不足时由 `_fallback_valuation()` 复用同一批 metrics 兜底
-    （样本够即可，放宽 2 个口径/45pp 的限制）。口径与报告第一节的“估值位置”一致：
+    它是综合 V 的三块之一（权重 30%），只回答“当前估值在自身历史里贵不贵”；
+    机构预期、现金底线分别回答另外两个问题。严格口径要求 ≥2 个指标、跨度 ≤45pp、
+    样本 ≥52 周；不满足时这块不计分，而不是把缺失当 0 分。可计分子项不足两项时，
+    才由 `_fallback_valuation()` 复用同一批 metrics 兜底（样本够即可，放宽口径限制）。
+    口径与报告第一节的“估值位置”一致：
     取可用分位中位数；PE 为负时该口径的 percentile 本来就是 None。
     """
     val = data.get("valuation") or {}
@@ -199,7 +200,7 @@ def _grade(total: float | None) -> str:
 
 def _fallback_valuation(data: dict[str, Any],
                         historical: dict[str, Any]) -> dict[str, Any] | None:
-    """机构预期不足时的替代估值：历史分位优先，现金底线兜底。
+    """可计分子项不足两项时的替代估值：历史分位优先，现金底线兜底。
 
     两者都衡量“当前价格贵不贵”，只换口径，不改变 V 的方向（越高越便宜）：
       · 历史分位：V = 100 − PE/PB/PS 分位中位数；
@@ -218,9 +219,9 @@ def _fallback_valuation(data: dict[str, Any],
                 f"{m.get('label')} P{num(m.get('percentile')):.0f}" for m in metrics)
             raw += f" → 中位 P{mid:.0f}"
             strict = historical.get("available")
-            note = ("机构没有可用的目标价/预测 PE/未来净利增速，改用自身历史估值位置"
+            note = ("可计分子项不足两项，机构预期也不能单独计分，改用自身历史估值位置"
                     if strict else
-                    "机构预期不足；历史分位口径不足/分歧较大，按可用分位中位数兜底")
+                    "可计分子项不足两项；历史分位口径不足/分歧较大，按可用分位中位数兜底")
             return {
                 "score": score,
                 "grade": _grade(score),
@@ -271,17 +272,89 @@ def _fallback_valuation(data: dict[str, Any],
         "method": "cash_anchor",
         "method_label": f"{years} 年现金底线",
         "fallback": True,
-        "fallback_reason": "机构没有可用的目标价/预测 PE/未来净利增速，改用现金扣除与底线估值",
+        "fallback_reason": "可计分子项不足两项，机构预期也不能单独计分，改用现金扣除与底线估值",
         "historical": historical,
     }
 
 
-def _valuation_score(data: dict[str, Any]) -> dict[str, Any]:
-    """估值分 V：优先机构口径；机构预期不足时用历史分位/现金底线兜底。
+def _history_part(historical: dict[str, Any]) -> dict[str, Any]:
+    """历史估值位置：严格口径可用时才计分。"""
+    metrics = [m for m in (historical.get("metrics") or [])
+               if isinstance(m, dict) and num(m.get("percentile")) is not None]
+    if historical.get("available"):
+        raw = " · ".join(
+            f"{m.get('label')} P{num(m.get('percentile')):.0f}" for m in metrics)
+        mid = num(historical.get("median_percentile"))
+        if mid is not None:
+            raw += f" → 中位 P{mid:.0f}"
+        score = num(historical.get("score"))
+    else:
+        raw = historical.get("reason") or "历史分位不足，未计分"
+        score = None
+    return {
+        "key": "historical_percentile",
+        "label": config.VALUATION_WEIGHT_TEXT["historical_percentile"],
+        "score": round(score, 1) if score is not None else None,
+        "max": config.VALUATION_WEIGHTS["historical_percentile"],
+        "raw": raw,
+    }
 
-    机构口径 = 机构估值 60%（目标价空间 40 + 预测 PE 20）+ 未来净利增速 40%。
-    没有机构目标价/预测 PE，或没有未来净利增速时，V 不再直接留空：
-    先用 PE/PB/PS 历史分位，历史样本也不够再用 3 年现金底线。
+
+def _cash_parts(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """现金扣除与现金底线：扣现金 PE（越低越便宜）+ 3 年安全边际。"""
+    cv = data.get("cash_valuation") or {}
+    ex_pe = num(cv.get("ex_cash_pe"))
+    negative = bool(cv.get("negative_ex_cash"))
+    if negative:
+        ex_score = 100.0
+        ex_raw = "扣现金市值为负（现金 > 市值）"
+    elif ex_pe is not None and ex_pe > 0:
+        ex_score = inverse(ex_pe, *config.CASH_PE_RANGE, 100)
+        ex_raw = f"扣现金 PE {_n(ex_pe)}x（市值 − 货币资金）"
+    else:
+        ex_score = None
+        ex_raw = "缺少扣现金 PE（净利润或市值不可用）"
+
+    anchor = None
+    for item in cv.get("anchors") or []:
+        if isinstance(item, dict) and item.get("years") == config.CASH_FALLBACK_YEARS:
+            anchor = item
+            break
+    margin = num((anchor or {}).get("margin_pct"))
+    cap_times = num((anchor or {}).get("cap_times"))
+    if cap_times is None and margin is not None:
+        # 安全边际 = 1 − 市值/底线；缺倍数时用同一口径反推，不另造阈值。
+        cap_times = 1.0 - margin / 100.0
+    if cap_times is None:
+        anchor_score = None
+        anchor_raw = f"缺少 {config.CASH_FALLBACK_YEARS} 年现金底线"
+    else:
+        anchor_score = inverse(cap_times, *config.CASH_CAP_TIMES_RANGE, 100)
+        anchor_raw = f"市值/底线 {cap_times:.2f}x"
+        if margin is not None:
+            anchor_raw += f"（安全边际 {margin:+.1f}%）"
+
+    return [
+        {"key": "ex_cash_pe",
+         "label": config.VALUATION_WEIGHT_TEXT["ex_cash_pe"],
+         "score": round(ex_score, 1) if ex_score is not None else None,
+         "max": config.VALUATION_WEIGHTS["ex_cash_pe"],
+         "raw": ex_raw},
+        {"key": "cash_anchor",
+         "label": config.VALUATION_WEIGHT_TEXT["cash_anchor"],
+         "score": round(anchor_score, 1) if anchor_score is not None else None,
+         "max": config.VALUATION_WEIGHTS["cash_anchor"],
+         "raw": anchor_raw},
+    ]
+
+
+def _valuation_score(data: dict[str, Any]) -> dict[str, Any]:
+    """估值分 V：历史位置 + 机构预期 + 现金底线三块综合计分。
+
+    权重见 `config.VALUATION_WEIGHTS`：
+      历史 30；机构 50（目标价 20 / 预测 PE 10 / 增速 20）；
+      现金 20（扣现金 PE 10 / 3 年安全边际 10）。
+    缺失项按可用权重归一；只有单项可算时退回原来的历史分位/现金底线单口径。
     """
     m = _forecast_metrics(data)
 
@@ -312,7 +385,16 @@ def _valuation_score(data: dict[str, Any]) -> dict[str, Any]:
     growth_raw = (f"未来 {m['growth_count']} 年均值 {m['growth']:+.1f}%"
                   if m["growth"] is not None else m["growth_reason"])
 
+    # 机构三项目前仍要求「有增速 + 目标价或预测 PE 至少一个」，缺一项则
+    # 整块不计分；宁可少一块，也不拿半套机构数据凑满权重。
+    institution_ready = (growth_score is not None
+                         and (target_score is not None or pe_score is not None))
+    if not institution_ready:
+        target_score = pe_score = growth_score = None
+
+    historical = _historical_valuation(data)
     parts = [
+        _history_part(historical),
         {"key": "target_upside", "label": config.VALUATION_WEIGHT_TEXT["target_upside"],
          "score": target_score, "max": config.VALUATION_WEIGHTS["target_upside"],
          "raw": target_raw},
@@ -322,25 +404,53 @@ def _valuation_score(data: dict[str, Any]) -> dict[str, Any]:
         {"key": "profit_growth", "label": config.VALUATION_WEIGHT_TEXT["profit_growth"],
          "score": growth_score, "max": config.VALUATION_WEIGHTS["profit_growth"],
          "raw": growth_raw},
-    ]
+    ] + _cash_parts(data)
+    for part in parts:
+        if part["score"] is not None:
+            part["score"] = round(part["score"], 1)
+
     available = [p for p in parts if p["score"] is not None]
     max_available = sum(p["max"] for p in available)
-    has_valuation = target_score is not None or pe_score is not None
-    has_growth = growth_score is not None
-    total = (sum(p["score"] * p["max"] / 100.0 for p in available) / max_available * 100.0
-             if (max_available and has_valuation and has_growth) else None)
-    historical = _historical_valuation(data)
+    blocks = {
+        "history" if p["key"] == "historical_percentile" else
+        "institution" if p["key"] in ("target_upside", "forecast_pe", "profit_growth") else
+        "cash"
+        for p in available
+    }
+    total = None
+    if len(available) >= 2 and max_available:
+        total = sum(p["score"] * p["max"] / 100.0 for p in available) / max_available * 100.0
     if total is None:
         fallback = _fallback_valuation(data, historical)
         if fallback is not None:
             return fallback
+        return {
+            "score": None,
+            "grade": "数据不足",
+            "parts": parts,
+            "coverage": 0.0,
+            "method": "combined",
+            "method_label": "综合口径",
+            "fallback": False,
+            "fallback_reason": "",
+            "historical": historical,
+        }
+
+    if len(blocks) >= 2:
+        method_label = "综合口径"
+    elif blocks == {"institution"}:
+        method_label = "机构预期"
+    elif blocks == {"history"}:
+        method_label = "PE/PB/PS 历史分位"
+    else:
+        method_label = "现金底线"
     return {
-        "score": round(total, 1) if total is not None else None,
+        "score": round(total, 1),
         "grade": _grade(total),
         "parts": parts,
         "coverage": round(max_available, 1),
-        "method": "institution",
-        "method_label": "机构预期",
+        "method": "combined",
+        "method_label": method_label,
         "fallback": False,
         "fallback_reason": "",
         "historical": historical,
