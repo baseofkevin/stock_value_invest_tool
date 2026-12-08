@@ -9,6 +9,6 @@ from __future__ import annotations
 from stock_review_assess.review import *                 # noqa: F401,F403
 from stock_review_assess.review import build, evaluate   # noqa: F401
 from stock_review_assess.config import (                 # noqa: F401
-    BUY_CUT, ELASTIC_POINTS, Q_HARD, SCORE_MAX, TIERS, TREND_PENALTY,
+    BUY_CUT, ELASTIC_POINTS, Q_HARD, SCORE_MAX, TIERS,
 )
 from stock_review_assess.gates import check              # noqa: F401

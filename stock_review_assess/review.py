@@ -4,37 +4,31 @@
 ----------------------
 它是**候选池排序器**，不是买入清单。排序靠前的票仍然要自己深入研究才决定。
 
-为什么从「逐条必过」改成「加减分」
---------------------------------
-早期的规则是「硬门槛 → 逐条差距 → 差一条就降档」。它有一个副作用：软条件
-变成了事实上的否决项——市值大、弹性弱、机构没覆盖，任何一条都能把一只
-本来值得看的票挡在门外，而这三件事没有一件是"会亏钱"。
-
-现在的分工是：
-
-    硬门槛（一票否决）  —— 只留"会不会亏光"：Q < 45、命中致命风险。
-    赔率分（−3~15）     —— 其余全部按"赚得多不多"加减分，分低就排后面，
-                           **但不消失**。差一条只扣几分，不影响它被看见。
+为什么是「五项等权计数」
+------------------------
+赔率分只回答一个问题：**小市值、估值低位、周期底部、弹性强、有垄断性，
+这只票占了几项**。五项每项 2 分，加一项就 +2；Q、目标价、趋势、V 都
+不进总分——Q 是硬门槛和同分参考，其余只做提示。这样不会出现"五项占 4 项
+反而排在占 3 项后面"的倒挂。
 
 阈值刻意"模糊"
 --------------
-`BUY_CUT = 5` 是唯一的切点旋钮：调大更严格，调小更宽松。加分项也是分档
-（<50 亿 / <100 亿 / <200 亿）而不是精确门槛——这一页给的是**优先级**，
-不是"合格 / 不合格"的判决。
+`BUY_CUT = 6` 是唯一的切点旋钮：6 分 = 五项里至少占 3 项。每一项是
+"是/否"而不是精确分数——这一页给的是**优先级**，不是"合格 / 不合格"的判决。
 
-四项数据的来源（都由工具算好了，这里只读）
+五项数据的来源（都由工具算好了，这里只读）
 ------------------------------------------
-    市值        `select_result.market_cap_yi`（选股工具）
-    垄断性      `shared.db` 的 `annotation` 表（质量工具的标注，人工维护）
-    股价低位    `quality.detail.v.historical` 的 PE/PB/PS 历史分位
-                （机构目标价只做加分——它只覆盖一半的票）
+    市值        `select_result.market_cap_yi`（选股工具），<200 亿算小
+    估值低位    `valuation.detail.v.historical` 的 PE/PB/PS 历史分位均值，<50%
     周期底部    `cycle_result.position_label`（产能周转率分位 < 40）
+    弹性强      `cycle_result.elastic_label == strong`
+    垄断性      `shared.db` 的 `annotation` 表（人工维护）
 
 档位
 ----
-    优先研究   赔率分 ≥ BUY_CUT，且工具没有判回避 / 数据不足
+    优先研究   赔率分 ≥ BUY_CUT（≥3 项），且工具没有判回避 / 数据不足
     观察       过了质量硬门槛，但分数不够或工具自己没下结论
-    排除       质量已否决（Q < 45 / 命中致命风险 / 工具结论就是回避）
+    排除       质量已否决（Q < 45 / 命中致命风险）
     待补数据   这一批没有质量结果（工具没跑或这只票失败）
 """
 from __future__ import annotations
@@ -43,8 +37,7 @@ from . import config
 from .config import (
     BUY_CUT, ELASTIC_CN, ELASTIC_POINTS, ELASTIC_RANK, ELASTIC_TONE,
     MCAP_STEPS, MOAT_NONE, MOAT_UNVERIFIED, NEAR_HIGH, PCT_STEPS,
-    PE_PCT_HIGH, Q_HARD, Q_STEPS, SCORE_MAX, TIERS, TREND_PENALTY,
-    V_PENALTY, V_WEAK,
+    PE_PCT_HIGH, Q_HARD, SCORE_MAX, TIERS, V_WEAK,
 )
 from . import gates as _gates
 from .gates import summary as _gate_summary
@@ -221,23 +214,15 @@ def _steps(value, steps) -> int:
     return 0
 
 
-def _q_points(q) -> int:
-    """质量加分。越高质量分越高，与 `_steps` 方向相反，所以单写。"""
-    if q is None:
-        return 0
-    for floor, points in Q_STEPS:
-        if q >= floor:
-            return points
-    return 0
+def _score(qua: dict, cyc: dict, sel: dict, moat: str) -> dict:
+    """赔率分：五项 × 2 分，满分 `SCORE_MAX`（10）。
 
+    只回答"五项里占了几项"：五项同权，加一项就多 2 分，不加就 0 分。
+    Q、目标价、趋势、V 都**不进总分**——Q 是硬门槛/同分参考，其余只做提示；
+    这样不会出现"4 项反而排在 3 项后面"。
 
-def _score(qua: dict, cyc: dict, top: dict, sel: dict, moat: str) -> dict:
-    """赔率分：最多 `SCORE_MAX`（15）；两项扣分最多 -3，理论区间 -3~15。
-
-    返回 {'total', 'terms', 'penalties'}。
-
-    `terms` 的每一项都是 {key,label,points,note}——页面上悬停能看到
-    「为什么是 11 分」，不用去猜权重。
+    返回 {'total', 'terms', 'penalties'}；`penalties` 保留为空列表，
+    兼容旧的展示层（现在没有扣分项）。
     """
     terms = [
         {"key": "mcap", "label": "市值小",
@@ -257,25 +242,10 @@ def _score(qua: dict, cyc: dict, top: dict, sel: dict, moat: str) -> dict:
         {"key": "moat", "label": "垄断性",
          "points": 2 if _has_moat(moat) else 0,
          "note": moat or "未标注"},
-        {"key": "q", "label": "质量",
-         "points": _q_points(qua["q"]),
-         "note": "—" if qua["q"] is None else f"Q {qua['q']:.1f}"},
-        {"key": "upside", "label": "目标价空间",
-         "points": 1 if (top["upside"] is not None and top["upside"] >= 0.20) else 0,
-         "note": "—" if top["upside"] is None else f"{top['upside'] * 100:+.0f}%"},
     ]
 
-    penalties = []
-    if qua["trend_bad"]:
-        penalties.append({"key": "trend", "label": "趋势走弱",
-                          "points": TREND_PENALTY,
-                          "note": "；".join(qua["trend_bad"])})
-    if qua["v"] is not None and qua["v"] < V_WEAK:
-        penalties.append({"key": "v", "label": "估值分偏低",
-                          "points": V_PENALTY, "note": f"V {qua['v']:.1f} < {V_WEAK:.0f}"})
-
-    total = sum(t["points"] for t in terms) + sum(p["points"] for p in penalties)
-    return {"total": total, "terms": terms, "penalties": penalties}
+    total = sum(t["points"] for t in terms)
+    return {"total": total, "terms": terms, "penalties": []}
 
 
 # ---------------------------------------------------------------- 提示
@@ -301,13 +271,17 @@ def _notes(qua: dict, cyc: dict, top: dict, sel: dict,
     if qua["trend_bad"]:
         out.append({"key": "trend", "label": "趋势走弱", "tone": "warn",
                     "text": "命中：" + "；".join(qua["trend_bad"])
-                            + "。用户口径里「财务要有走好的趋势」正是这一条，扣 2 分"})
+                            + "。只做提示，不参与赔率分；下单前自己确认是否已经过去"})
 
     if qua["v"] is None:
         n_txt = f"本批 {no_v_count} 只如此" if no_v_count else "本批多只如此"
         out.append({"key": "v", "label": "缺 V 分", "tone": "muted",
                     "text": "机构覆盖不到 3 家，估值分算不出来；"
                             f"{n_txt}，多为小市值——所以不扣分，看 PB/PS 分位代替"})
+    elif qua["v"] < V_WEAK:
+        out.append({"key": "v_low", "label": "V 偏低", "tone": "muted",
+                    "text": f"V {qua['v']:.1f} < {V_WEAK:.0f}：只做提示，不参与赔率分；"
+                            "低估值分要结合分位和风险项一起看"})
 
     if cyc["is_cycle"] and cyc["position"] == "high":
         out.append({"key": "cycle", "label": "周期高位", "tone": "warn",
@@ -357,11 +331,11 @@ def _highlights(qua: dict, cyc: dict, top: dict, sel: dict, moat: str) -> list[d
     out: list[dict] = []
     if moat and _has_moat(moat):
         out.append({"key": "moat", "tone": "good", "text": moat})
-    if sel["mcap"] is not None and sel["mcap"] < 100:
+    if sel["mcap"] is not None and sel["mcap"] < 200:
         out.append({"key": "mcap", "tone": "good", "text": f"市值 {sel['mcap']:.0f} 亿"})
-    if qua["pct_avg"] is not None and qua["pct_avg"] <= 25:
+    if qua["pct_avg"] is not None and qua["pct_avg"] < 50:
         out.append({"key": "value", "tone": "good",
-                    "text": f"估值分位 {qua['pct_avg']:.0f}%（历史低位）"})
+                    "text": f"估值分位 {qua['pct_avg']:.0f}%（低于历史中位）"})
     if cyc["is_cycle"] and cyc["position"] == "low":
         out.append({"key": "cycle", "tone": "good", "text": "周期低位"})
     if cyc["elastic"] == "strong":
@@ -398,7 +372,7 @@ def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None,
     这一页原来的名次一动都不动——门槛是给人看的，不是替人下结论的。
     """
     qua, cyc, top, sel = (_quality(row), _cycle(row), _top(row), _select(row))
-    scored = _score(qua, cyc, top, sel, moat)
+    scored = _score(qua, cyc, sel, moat)
     gates = list(gates or [])
     gsum = _gate_summary(gates) if gates else None
 
@@ -423,12 +397,10 @@ def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None,
         "gate_summary": gsum,
         "notes": [], "highlights": [],
     }
-    # 悬停看「这 11 分是怎么来的」：加分项按分数降序，后面接扣分项。
+    # 悬停看「这几分是怎么来的」：五项按分数降序（同分保持定义顺序）。
     parts = [f"{t['label']} {t['points']:+d}（{t['note']}）"
              for t in sorted(scored["terms"], key=lambda x: -x["points"]) if t["points"]]
-    parts += [f"{p['label']} {p['points']:+d}（{p['note']}）"
-              for p in scored["penalties"]]
-    item["score_text"] = " ｜ ".join(parts) or "没有拿到任何加分项"
+    item["score_text"] = " ｜ ".join(parts) or "五项都没有加分"
 
     if not qua["has_quality"]:
         tier = "nodata"

@@ -468,16 +468,12 @@ def review(item: dict, cut=None, score_max=None) -> dict:
     terms = [t for t in (item.get("terms") or []) if isinstance(t, dict) and t.get("points")]
     if terms:
         terms.sort(key=lambda t: -t["points"])
-        lines.append("加分：" + " ｜ ".join(
+        lines.append("五项加分：" + " ｜ ".join(
             f"{_txt(t.get('label'))} {t['points']:+d}（{_txt(t.get('note'), '—')}）"
             for t in terms))
-    pens = [p for p in (item.get("penalties") or []) if isinstance(p, dict)]
-    if pens:
-        lines.append("扣分：" + " ｜ ".join(
-            f"{_txt(p.get('label'))} {p['points']:+d}（{_txt(p.get('note'), '—')}）"
-            for p in pens))
-    if not terms and not pens:
-        lines.append("加分/扣分：这一只没有拿到任何加分项，也没有扣分项")
+    else:
+        lines.append("五项加分：这一只一项都没占")
+    lines.append("Q / 目标价 / 趋势 / V 只做提示，不参与赔率分。")
 
     notes = [n for n in (item.get("notes") or []) if n.get("label")]
     if notes:
@@ -579,7 +575,7 @@ def highlight(key: str, item: dict) -> str:
                       "有标注 +2 分；「无标注」是查过没有，不扣分"])
     if key == "mcap":
         return _join([f"{head}：{_num(item.get('mcap'), 0)} 亿（选股工具算的启动日快照）",
-                      "赔率分：<50 亿 +3 · <100 亿 +2 · <200 亿 +1 · 更大或没有市值 0",
+                      "赔率分：<200 亿 +2 · 更大或没有市值 0（五项等权）",
                       "小市值是「赔率高」的一面，同时也是风险——盘子小、流动性差"])
     if key == "value":
         bits = [f"{head}：PE / PB / PS 三项历史分位的均值 {_num(item.get('pct_avg'), 0)}%"]
@@ -589,17 +585,17 @@ def highlight(key: str, item: dict) -> str:
                 parts.append(f"{label} P{_num(item[key_], 0)}")
         if parts:
             bits.append("分项：" + " · ".join(parts))
-        bits.append("赔率分：均值 <25% +3 · <50% +2 · <70% +1；越低越便宜")
+        bits.append("赔率分：均值 <50% +2；≥50% 0（五项等权，越低越便宜）")
         return _join(bits)
     if key == "cycle":
         bits = [f"{head}：产能周转率分位 {_num(cyc.get('position_pct'))}%"]
-        bits.append("周期股且分位 < 40% 才算低位，+2 分")
+        bits.append("周期股且分位 < 40% 才算低位，+2 分（五项等权）")
         bits.append("低位的含义是「产能利用在自身历史的底部」，不是股价便宜")
         return _join(bits)
     if key == "elastic":
         text = _txt(cyc.get("text") or "")
         bits = [f"{head}：{text or '—'}"]
-        bits.append("比值 = 营业利润增速 ÷ 营收增速 的中位数（DOL），≥ 2× 算强，+2 分")
+        bits.append("比值 = 营业利润增速 ÷ 营收增速 的中位数（DOL），≥ 2× 算强，+2 分；不稳定/弱 0 分")
         if not cyc.get("is_cycle"):
             bits.append("非周期股的强弹性只说明固定成本占比高（经营杠杆），"
                         "不是「周期反转时利润弹得快」——所以标「·存疑」")
@@ -608,7 +604,7 @@ def highlight(key: str, item: dict) -> str:
         upside = None if top.get("upside") is None else float(top["upside"]) * 100
         bits = [f"{head}：{_signed(upside, 0, '%')}"
                 "（机构目标价 ÷ 现价 − 1）"]
-        bits.append("≥ +20% 加 1 分；只覆盖约一半的票，所以只给 1 分、不做门槛")
+        bits.append("只做提示，不参与赔率分；因为机构覆盖不全，放进总分会让没覆盖的票吃亏")
         return _join(bits)
     if key == "earnings":
         return _join([f"{head}：{_txt(top.get('earnings'))}",

@@ -877,8 +877,8 @@ class TestReviewRules(unittest.TestCase):
              pe_pct=30.0, in_select=True, detail=True):
         """一条合并行。
 
-        默认参数刻意配成「7 分」（市值 1 + 估值 2 + 弹性 2 + 质量 1 + 目标价 1），
-        正好在 `BUY_CUT = 5` 之上——绝大多数用例只想验别的规则，不该被基础分
+        默认参数刻意配成「6 分」（市值 2 + 估值 2 + 弹性 2），
+        正好在 `BUY_CUT = 6` 上——绝大多数用例只想验别的规则，不该被基础分
         顺手拦下。要验某一项就自己传参。
         """
         quality = {}
@@ -983,39 +983,32 @@ class TestReviewRules(unittest.TestCase):
         self.assertIn("本批多只如此", notes[0]["text"])
         self.assertNotIn("63", notes[0]["text"])
 
-    def test_trend_weak_penalises_but_does_not_veto(self):
-        """毛利率走弱只扣 2 分：7 分 → 5 分，仍在优先研究里。"""
+    def test_trend_weak_is_note_not_score(self):
+        """趋势走弱只进提示，不扣分：五项该几分还是几分。"""
         from web import review
         base = review.evaluate(self._row())
         bad = review.evaluate(self._row(trend_hit=["① 毛利率环比改善"]))
-        self.assertEqual(bad["score"], base["score"] + review.TREND_PENALTY)
-        self.assertEqual(bad["tier"], "buy")
+        self.assertEqual(bad["score"], base["score"])
+        self.assertEqual(bad["tier"], base["tier"])
         self.assertIn("趋势走弱", [g["label"] for g in bad["notes"]])
-
-    def test_trend_penalty_can_drop_below_cut(self):
-        """扣分确实能把一只票推到观察档——只是"排后面"，不是"出局"。"""
-        from web import review
-        item = review.evaluate(self._row(mcap=800.0, pct_pe=60.0, pct_pb=60.0,
-                                         pct_ps=60.0, elastic="weak",
-                                         upside=0.05,
-                                         trend_hit=["② 合同负债"]))
-        self.assertEqual(item["tier"], "watch")
-        self.assertNotEqual(item["tier"], "out")
+        trend = next(g for g in bad["notes"] if g["label"] == "趋势走弱")
+        self.assertIn("不参与赔率分", trend["text"])
 
     # ---------------------------------------------------------- 收分项
 
-    def test_small_cap_scores_more(self):
+    def test_small_cap_is_binary_under_200(self):
         from web import review
         small = review.evaluate(self._row(mcap=40.0))
-        big = review.evaluate(self._row(mcap=800.0))
-        self.assertEqual(small["score"] - big["score"], 3 - 0)
+        edge = review.evaluate(self._row(mcap=199.9))
+        big = review.evaluate(self._row(mcap=200.0))
+        self.assertEqual(small["score"] - big["score"], 2)
+        self.assertEqual(edge["score"] - big["score"], 2)
 
-    def test_valuation_percentile_steps(self):
+    def test_valuation_percentile_is_binary_under_50(self):
         from web import review
-        # 三项分位均值 10 / 40 / 60 / 90 → 3 / 2 / 1 / 0 分；边界是严格小于，
-        # 正好 25 / 50 / 70 落下一档（页面文案也必须是 <，不是 ≤）。
-        for pct, want in ((10.0, 3), (25.0, 2), (40.0, 2),
-                          (50.0, 1), (60.0, 1), (70.0, 0), (90.0, 0)):
+        # <50% +2，>=50% 0；边界严格小于，正好 50 落 0。
+        for pct, want in ((10.0, 2), (25.0, 2), (49.9, 2),
+                          (50.0, 0), (60.0, 0), (90.0, 0)):
             with self.subTest(pct=pct):
                 item = review.evaluate(self._row(pct_pe=pct, pct_pb=pct, pct_ps=pct))
                 term = next(t for t in item["terms"] if t["key"] == "value")
@@ -1060,25 +1053,59 @@ class TestReviewRules(unittest.TestCase):
         self.assertNotIn("待核实", [h["text"] for h in todo["highlights"]])
         self.assertEqual(todo["moat"], "待核实")   # 但页面上还是能看出"没核过"
 
-    def test_unstable_elasticity_gets_half_credit(self):
-        """「算不出来」给 1 分而不是 0：营收走平的公司往往是稳的。"""
+    def test_only_strong_elasticity_counts(self):
+        """「占五项」要求明确证据：强 2 分，不稳定/弱都是 0。"""
         from web import review
-        item = review.evaluate(self._row(is_cycle=True, elastic="unstable",
-                                         elasticity=9.0))
-        term = next(t for t in item["terms"] if t["key"] == "elastic")
-        self.assertEqual(term["points"], review.ELASTIC_POINTS["unstable"])
-        self.assertEqual(
-            review.evaluate(self._row(is_cycle=True, elastic="weak",
-                                      elasticity=1.2))["score"] + 1,
-            item["score"])
+        strong = review.evaluate(self._row(elastic="strong", elasticity=5.0))
+        unstable = review.evaluate(self._row(elastic="unstable", elasticity=9.0))
+        weak = review.evaluate(self._row(elastic="weak", elasticity=1.2))
+        self.assertEqual(next(t for t in strong["terms"] if t["key"] == "elastic")["points"], 2)
+        self.assertEqual(next(t for t in unstable["terms"] if t["key"] == "elastic")["points"], 0)
+        self.assertEqual(next(t for t in weak["terms"] if t["key"] == "elastic")["points"], 0)
+        self.assertEqual(strong["score"] - unstable["score"], 2)
+        self.assertEqual(unstable["score"], weak["score"])
 
     # ---------------------------------------------------------- 分档与排序
 
     def test_score_text_explains_the_number(self):
         from web import review
         item = review.evaluate(self._row(mcap=40.0))
-        self.assertIn("市值小 +3", item["score_text"])
+        self.assertIn("市值小 +2", item["score_text"])
         self.assertIn("40 亿", item["score_text"])
+
+    def test_five_factors_are_equal(self):
+        """五项同权：全占=10；4 项=8，3 项=6，不会倒挂。"""
+        from web import review
+        all_five = review.evaluate(
+            self._row(mcap=40.0, pct_pe=10.0, pct_pb=10.0, pct_ps=10.0,
+                      is_cycle=True, position="low", elastic="strong"),
+            moat="独家品种")
+        self.assertEqual(all_five["score"], 10)
+        self.assertEqual([t["points"] for t in all_five["terms"]], [2, 2, 2, 2, 2])
+        self.assertEqual(review.SCORE_MAX, 10)
+        self.assertEqual(review.BUY_CUT, 6)
+
+    def test_quality_does_not_change_odds_score(self):
+        """Q 只做硬门槛/同分参考，不再是加分项。"""
+        from web import review
+        low = review.evaluate(self._row(q=50.0))
+        high = review.evaluate(self._row(q=95.0))
+        self.assertEqual(low["score"], high["score"])
+        self.assertEqual(low["tier"], high["tier"])
+
+    def test_target_upside_does_not_change_odds_score(self):
+        from web import review
+        no = review.evaluate(self._row(upside=None))
+        high = review.evaluate(self._row(upside=0.80))
+        self.assertEqual(no["score"], high["score"])
+        self.assertEqual(no["tier"], high["tier"])
+
+    def test_v_low_is_note_not_score(self):
+        from web import review
+        low = review.evaluate(self._row(v=40.0))
+        ok = review.evaluate(self._row(v=70.0))
+        self.assertEqual(low["score"], ok["score"])
+        self.assertIn("V 偏低", [g["label"] for g in low["notes"]])
 
     def test_sort_uses_score_desc(self):
         from web import review

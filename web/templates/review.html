@@ -12,7 +12,8 @@
     在表格里逐条标出来：过、不过、未核实。
     <b>标识不改变分档，也不改变名次</b>，下面的排序还是原来那套
     <b style="color:#fff">赔率分</b>：小市值、估值低位、周期底部、弹性强、有垄断性，
-    占得越多排得越前。质量分 &lt; 45 或命中致命风险，照旧一票否决。
+    五项每项 2 分、满分 10，占得越多分越高。Q / 目标价 / 趋势 / V 只做提示，
+    不混进总分；质量分 &lt; 45 或命中致命风险，照旧一票否决。
     {% if cur_date %}当前批次 <strong style="color:#fff">{{ cur_date }}</strong>。{% endif %}
   </p>
 </section>
@@ -72,8 +73,9 @@
 <section class="panel">
   <h2>优先研究 <span class="tag">{{ review.counts.buy }} 只</span></h2>
   <p class="sub">
-    赔率分 <b>≥ {{ review.cut }}</b>（满分 {{ review.score_max }}）的票。
-    分数构成悬停在「赔率分」那一格上——加分项和扣分项都列出来了，不用猜权重。
+    赔率分 <b>≥ {{ review.cut }}</b>（满分 {{ review.score_max }}）的票：五项每项 2 分。
+    分数构成悬停在「赔率分」那一格上——哪几项加分、原始值是多少都列出来了；
+    Q / 目标价 / 趋势 / V 在「提示」里，不参与这个分数。
     「提示」列写的是研究时留意的点，<b>不是不合格项</b>：这一页只排优先级，
     买卖还是自己判断。
   </p>
@@ -89,7 +91,7 @@
       </tr></thead>
       <tbody>
         {% for r in review.buy %}
-        {# 结论胶囊的悬停文本由 tips.review() 拼：赔率分怎么来的（加分/扣分逐项）、
+        {# 结论胶囊的悬停文本由 tips.review() 拼：赔率分怎么来的（五项逐项）、
            周期/弹性/垄断各自的具体数值。分档规则在 stock_review_assess 里，这里只读。 #}
         {% set tp = tips.review(r, review.cut, review.score_max) %}
         <tr data-symbol="{{ r.symbol }}">
@@ -143,10 +145,10 @@
 </div>
 
 <section class="panel">
-  <h2>全表（<span id="review-count">{{ review.rows|length }} 只</span>，按赔率分排序）</h2>
+  <h2>全表（<span id="review-count">{{ review.rows|length }} 只</span>，按档位 + 赔率分排序）</h2>
   <p class="sub">
     「提示」列不是判决，是研究入口：缺 V、缺周期、周期高位、趋势走弱——每一条
-    都能在个股页找到原始结论。想更宽松就把 <code>web/review.py</code> 的
+    都能在个股页找到原始结论。想更宽松就把 <code>stock_review_assess/config.py</code> 的
     <code>BUY_CUT</code> 调小，更严格就调大。
   </p>
   {# 点图筛出来的那只（或那一档评级）：和周期页同一套提示条。 #}
@@ -251,31 +253,25 @@
       <tr><th>观察</th><td>没进「排除」档（Q ≥ 45 且无致命风险），但赔率分不到 {{ review.cut }}；
         或者工具自己判了「回避」/「数据不足」——<b>降档但不排除</b>，理由在「提示」列里。</td></tr>
       <tr><th>优先研究</th><td>没进「排除」档，且赔率分 ≥ {{ review.cut }}（满分 {{ review.score_max }}，见下表）。</td></tr>
-      <tr><th>档内排序</th><td>按赔率分从高到低；同分看盈利弹性（强的靠前），然后 Q，最后按代码。</td></tr>
+      <tr><th>档内排序</th><td>按赔率分从高到低（五项计数）；同分看盈利弹性（强的靠前），然后 Q，最后按代码。</td></tr>
     </table>
 
     <table class="kv" style="max-width:900px;margin-top:8px">
-      <tr><th>市值小</th><td>&lt;50 亿 <b>+3</b>；&lt;100 亿 +2；&lt;200 亿 +1；更大或没有市值 0。
+      <tr><th>市值小</th><td>&lt;200 亿 <b>+2</b>；更大或没有市值 0。
         来自选股工具的 <code>market_cap_yi</code>。</td></tr>
-      <tr><th>估值低位</th><td>PE / PB / PS 三项历史分位的<b>均值</b>：&lt;25% <b>+3</b>；&lt;50% +2；&lt;70% +1。
-        分位来自质量工具的 <code>v.historical.metrics</code>，151/151 都有值。</td></tr>
+      <tr><th>估值低位</th><td>PE / PB / PS 三项历史分位的<b>均值</b> &lt;50%：<b>+2</b>；其余 0。
+        分位来自估值工具的 <code>v.historical.metrics</code>。</td></tr>
       <tr><th>周期低位</th><td>周期股、且产能周转率分位 &lt; 40%：<b>+2</b>。非周期股不加不减
         （这个指标对它没意义）。</td></tr>
-      <tr><th>盈利弹性</th><td>强 <b>+2</b>；「不稳定」+1（营收走平/利润跨零，是<b>算不出来</b>，
-        不是差）；弱 0。</td></tr>
+      <tr><th>盈利弹性</th><td>强 <b>+2</b>；「不稳定」和「弱」都是 0（算不出来不等于强）。</td></tr>
       <tr><th>垄断性</th><td><code>shared.db</code> 的 <code>annotation</code> 表里有标注：<b>+2</b>。
         「无标注」和"没查过"都是 0 分——<b>不扣分</b>，因为没核实不等于没有。</td></tr>
-      <tr><th>质量</th><td>Q ≥ 80 <b>+2</b>；≥ 65 +1。给质量留分是刻意的：否则好公司会因为
-        市值大而沉底。</td></tr>
-      <tr><th>目标价空间</th><td>机构目标价 ≥ +20%：<b>+1</b>。只覆盖 79/151（48 只没目标价、
-        24 只是"现价缺失"的空壳），所以只给 1 分、不做门槛。</td></tr>
-      <tr><th>扣分</th><td>趋势走弱（毛利率或合同负债判坏）<b>−2</b>；V 分 &lt; 55 <b>−1</b>。</td></tr>
     </table>
 
     <p class="sub" style="margin-top:10px">
-      为什么扣分而不是否决：毛利率一个季度走弱不等于公司坏了，机构没有覆盖更不等于
-      公司不好（V 缺的 63 只里 60 只市值 &lt;200 亿，把它当门槛等于系统性排除小市值）。
-      这些是"研究时留意"，不是"不许买"。
+      <b>不参与赔率分的项</b>：质量 Q 只做 <code>Q &lt; 45</code> 硬门槛和同分参考；
+      目标价空间只做提示；趋势走弱、V 偏低也只做提示。它们仍然在「提示」列里，
+      但不会让"五项占 4 项"的票排在"占 3 项"的票后面。
     </p>
     <p class="sub" style="margin-top:6px">
       <b>弹性加分对周期股和非周期股都给</b>，但含义不同：DOL 在周期股身上是
@@ -288,9 +284,9 @@
       补跑一次 <code>./run.py cycle --from-select &lt;基准日&gt;</code> 就有。
     </p>
     <p class="sub" style="margin-top:10px">
-      阈值都在 <code>web/review.py</code> 顶部（<code>BUY_CUT / MCAP_STEPS / PCT_STEPS /
-      Q_STEPS / TREND_PENALTY</code>），改一个数刷新页面就生效——没有藏在别处的魔法权重。
-      实测切点：14 只（5 分）／19 只（4 分）／8 只（6 分）。
+      阈值都在 <code>stock_review_assess/config.py</code>
+      （<code>BUY_CUT / MCAP_STEPS / PCT_STEPS</code>），改一个数刷新页面就生效——
+      没有藏在别处的魔法权重。切点 <b>6 分 = 五项里至少占 3 项</b>。
       <br>利润弹性的阈值不在这里：<code>2×</code> 是 <code>stock_cycle_elastic</code> 的
       <code>ELASTIC_RATIO_MIN</code>，这一页只读它给出的「强/弱/不稳定」，不另定一条线。
     </p>
