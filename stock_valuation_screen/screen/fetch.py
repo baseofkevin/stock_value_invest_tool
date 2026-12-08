@@ -30,6 +30,7 @@ profile / consensus / rating）+ 东财 3 次（估值 / 主营构成 / capex）
 |---|---|---|
 | `data_finance` | weStock | `finance` 域（`finance.pull`，20 期三表） |
 | `data_quote` | weStock | `quote` 域 |
+| `data_kline` | 无（2026-12-08 新增） | `kline` 域，**只读库内现有数据**，不联网 |
 | `data_profile` | weStock | `profile` 域 |
 | `data_consensus` / `data_rating` | weStock | `snapshot` 域的两个子域 |
 | `RPT_VALUEANALYSIS_DET` | 东财 | `valuation` 域（周频序列） |
@@ -57,6 +58,7 @@ PROJECT = ROOT.parent                       # stock_value_invest_tool/
 if str(PROJECT) not in sys.path:
     sys.path.insert(0, str(PROJECT))
 
+import config                                                              # noqa: E402
 from screen import codes                                                    # noqa: E402
 
 try:
@@ -387,6 +389,24 @@ def _valuation_call(h: Hub, c: str) -> dict[str, Any]:
             "response": {"result": {"data": rows, "pages": 1}}}
 
 
+def _kline_call(h: Hub, c: str) -> dict[str, Any]:
+    """库里现有的日 K（**只读，不联网**），供报告判断历史价格区间位置。
+
+    需求方 2026-12-08 明确：这一项只用库里已有数据，不为 10 年区间单独回补。
+    `hub.read()` 不满足条件也照样返回现状，所以这里不需要 `ensure()`；库里有
+    多少根就用多少根（当前 K 线保留深度约 800 根，覆盖约 3 年）。
+
+    价格口径是 **raw（不复权）**，与 `stock_kline_screen` / `stock_judge_top`
+    一致；不要在这里换成 qfq，否则同一份报告里会出现两套历史价格。
+    """
+    need = N.want.kline(h.cal, h.target, bars=config.PRICE_RANGE_MAX_BARS,
+                        min_bars=1)
+    rng = h.read("kline", c, need)
+    rows = [dict(r) for r in rng.rows]
+    return {"tool": "data_kline", "params": {"code": c},
+            "response": {"result": {"data": rows, "pages": 1}}}
+
+
 def _optional(h: Hub, c: str, build, errors: list[dict[str, str]]) -> dict | None:
     """可选数据：失败只记 errors，不拖垮整只股票。"""
     try:
@@ -437,6 +457,12 @@ def fetch_all(code: str, timeout: float = 90.0, retries: int = 0,
     # ---- 必需：行情。评分要用总市值 / 流通市值 ----
     calls.append(_simple_call(h, "quote", "data_quote", c,
                               N.want.quote(h.target), "flat"))
+
+    # ---- 只展示：库内日 K（价格区间位置）；只读，不触发联网 ----
+    try:
+        calls.append(_kline_call(h, c))
+    except Exception as exc:                # noqa: BLE001
+        errors.append({"tool": "data_kline", "error": str(exc)})
 
     # ---- 可选：资料 / 一致预期 / 评级，任一失败只记缺口 ----
     for domain, tool, shape in (("profile", "data_profile", "flat"),

@@ -71,6 +71,25 @@
   <div class="empty">V 分暂不可算：机构预期不足，且历史分位/现金底线也不可用。</div>
   {% endif %}
 
+  {% if vd.price_range and vd.price_range.available %}
+  <h3 class="h3">股价区间位置 <span class="tag">只展示，不参与结论</span></h3>
+  <p class="sub">
+    当前价 {{ vd.price_range.current|num(2) }} 元；
+    {% if vd.price_range.covers_10y %}近 10 年{% else %}可用历史约 {{ vd.price_range.years|num(1) }} 年{% endif %}
+    （{{ vd.price_range.start }} 至 {{ vd.price_range.end }}，{{ vd.price_range.bars }} 根日 K，不复权）
+    最高 {{ vd.price_range.high|num(2) }} 元（{{ vd.price_range.high_date }}）、
+    最低 {{ vd.price_range.low|num(2) }} 元（{{ vd.price_range.low_date }}）；
+    最高最低差 {{ vd.price_range.span|num(2) }} 元，下三分之一上沿
+    {{ vd.price_range.threshold|num(2) }} 元。
+    当前价 {{ '≤' if vd.price_range.below else '>' }} 上沿，
+    <b>{{ '满足' if vd.price_range.below else '不满足' }}</b>「当前价位于区间下三分之一」。
+  </p>
+  {% elif vd and not vd.price_range %}
+  <p class="sub" style="margin:10px 0 0">
+    股价区间位置：这条结果写入时还没有这一项，重跑一次估值即可显示。
+  </p>
+  {% endif %}
+
   {% set vh = vd.v.historical or {} %}
   {% set vh_used = vd.v.method == 'historical_percentile' %}
   {% if vh.available %}

@@ -103,6 +103,12 @@ def _save_demo(db_path: str, date: str = "2026-11-13", kind: str = "batch") -> N
              "valuation": {"rows": [{"label": "PE(TTM)", "current": 14.75,
                                      "percentile": 79, "min": 5.33, "max": 20.68}],
                            "sample": "2018-01-05 至 2026-11-13 · 454 个周点"},
+             "price_range": {"available": True, "current": 6.18, "high": 12.0,
+                             "high_date": "2024-05-10", "low": 4.0,
+                             "low_date": "2025-01-02", "span": 8.0,
+                             "threshold": 6.67, "below": True, "bars": 755,
+                             "start": "2023-10-26", "end": "2026-12-04",
+                             "years": 3.2, "covers_10y": False},
              "forecast": {"available": True, "target_price": 7.47,
                           "coverage": 1, "rating": {"buy": 2, "increase": 3,
                                                     "records": 5},
@@ -1293,9 +1299,11 @@ class TestStockDetail(WebCase):
     def test_valuation_detail_sections(self):
         html = self.client().get("/stock/sh600019?focus=valuation").get_data(as_text=True)
         for text in ("V 分项", "估值分位", "机构预测", "目标价 7.47",
-                     "跟踪清单"):
+                     "跟踪清单", "股价区间位置", "下三分之一上沿"):
             with self.subTest(text=text):
                 self.assertIn(text, html)
+        self.assertIn("当前价 ≤ 上沿", html)
+        self.assertIn("只展示，不参与结论", html)
 
     def test_valuation_historical_fallback_is_used(self):
         """新结果：没有机构预期时，历史分位兜底 V，页面标“已用于计算 V”。"""

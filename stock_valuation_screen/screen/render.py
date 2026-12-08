@@ -284,6 +284,47 @@ def _valuation_verdict(metrics: dict[str, Any],
             f"{VAL_SIDE[high['name']]}便宜，位置本身给不出统一结论{sample_note}。")
 
 
+def _price_range_html(data: dict[str, Any]) -> str:
+    """第一节末尾的「股价区间位置」：只复述 compute 已算好的数，不再判定。
+
+    口径（2026-12-08 需求方确认）：不复权日 K 的最高价/最低价，窗口最多 10 年，
+    库里不足 10 年就按全部可用历史；判定式是
+    `当前价 ≤ 最低价 + (最高价 − 最低价) × 1/3`。只展示，不进 V / 结论。
+    """
+    pr = data.get("price_range")
+    if not isinstance(pr, dict) or not pr:
+        return ""                          # 旧 report_src 没这个键：整段不出现
+    head = ('<h3 style="font-size:18px;margin:26px 0 10px">'
+            '5、股价在过去几年区间位置</h3>')
+    if not pr.get("available"):
+        return (head + f'<p class="small"><b>股价区间位置</b>：不适用（'
+                f'{esc(pr.get("reason") or "历史日 K 不足")}）。</p>')
+
+    years = float(pr.get("years") or 0)
+    if pr.get("covers_10y"):
+        window = "近 10 年"
+    elif years >= 1:
+        window = f"可用历史约 {years:.1f} 年"
+    else:
+        window = "可用历史不足 1 年"
+    below = bool(pr.get("below"))
+    relation = "≤" if below else ">"
+    verdict = "满足" if below else "不满足"
+    scope = ("窗口为近 10 年" if pr.get("covers_10y")
+             else "库内历史不足 10 年，按全部可用数据计算")
+    return (
+        head +
+        f'<p class="small"><b>股价区间位置</b>：当前价 ¥ {n(pr.get("current"))}；'
+        f'{window}（{esc(pr.get("start"))} 至 {esc(pr.get("end"))}，'
+        f'{n(pr.get("bars"), 0)} 根日 K，不复权）最高 ¥ {n(pr.get("high"))}'
+        f'（{esc(pr.get("high_date"))}）、最低 ¥ {n(pr.get("low"))}'
+        f'（{esc(pr.get("low_date"))}）；最高最低差 ¥ {n(pr.get("span"))}，'
+        f'下三分之一上沿 = 最低价 + 差 × 1/3 = ¥ {n(pr.get("threshold"))}。'
+        f'当前价 {relation} 上沿，<b>{verdict}</b>「当前价位于区间下三分之一」。'
+        f'<span class="muted">本项只展示，不进入 V 与结论；{scope}。</span></p>'
+    )
+
+
 def _valuation_charts(chart: dict[str, Any]) -> str:
     points = chart.get("points") or []
     if not points:
@@ -536,6 +577,8 @@ def _section_valuation(data: dict[str, Any]) -> str:
     if position and verdict:
         verdict_html = (f'<p class="small"><b>估值位置</b>：{position}　——　{verdict}</p>')
 
+    price_range_html = _price_range_html(data)
+
     fc = data.get("forecast") or {}
     frows = []
     for f in fc.get("forecasts") or []:
@@ -688,6 +731,7 @@ def _section_valuation(data: dict[str, Any]) -> str:
   {price_state_html}
 
   {fb_html}
+  {price_range_html}
 </section>"""
 
 

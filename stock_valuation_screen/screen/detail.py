@@ -5,6 +5,7 @@
 
 * `v`：V 分、档位、三个分项、历史分位参考；
 * `valuation`：PE/PB/PS 当前值 + 自身历史分位；
+* `price_range`：当前价在历史最高—最低区间中的位置（只展示，不进入 V / 结论）；
 * `forecast`：机构目标价、三个预测年度、评级分布、覆盖家数；
 * `cash_valuation`：现金扣除与底线估值；
 * `fundamental_bottom`：企业的基本面底（季度证据表 + 三条观察）；
@@ -65,6 +66,30 @@ def _valuation(val: dict[str, Any] | None) -> dict[str, Any]:
         "rows": rows,
         "sample": f"{sample.get('start') or '—'} 至 {sample.get('end') or '—'}"
                   f" · {sample.get('points') or 0} 个周点",
+    }
+
+
+def _price_range(pr: dict[str, Any] | None) -> dict[str, Any]:
+    """当前价在历史区间中的位置（只展示，不进入 V / 结论）。"""
+    pr = pr or {}
+    return {
+        "available": bool(pr.get("available")),
+        "reason": pr.get("reason") or "",
+        "current": _num(pr.get("current"), 2),
+        "high": _num(pr.get("high"), 2),
+        "high_date": pr.get("high_date") or "",
+        "low": _num(pr.get("low"), 2),
+        "low_date": pr.get("low_date") or "",
+        "span": _num(pr.get("span"), 2),
+        "threshold": _num(pr.get("threshold"), 2),
+        "below": bool(pr.get("below")),
+        "position_pct": _num(pr.get("position_pct"), 1),
+        "bars": pr.get("bars") or 0,
+        "start": pr.get("start") or "",
+        "end": pr.get("end") or "",
+        "years": _num(pr.get("years"), 1),
+        "covers_10y": bool(pr.get("covers_10y")),
+        "basis": pr.get("basis") or "raw",
     }
 
 
@@ -221,6 +246,7 @@ def build_detail(data: dict[str, Any] | None,
             "historical": _historical(v.get("historical")),
         },
         "valuation": _valuation(data.get("valuation")),
+        "price_range": _price_range(data.get("price_range")),
         "forecast": _forecast(data.get("forecast")),
         "cash_valuation": _cash(data.get("cash_valuation")),
         "fundamental_bottom": _fundamental_bottom(data.get("fundamental_bottom")),

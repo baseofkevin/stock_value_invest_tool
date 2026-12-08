@@ -82,8 +82,9 @@ python3 valuation_report.py --csv 我的持仓.csv
 ```
 
 `payload.detail` 给看板个股页：`quality_ref`、`v`（分项 + 历史分位）、
-`valuation`（PE/PB/PS 分位与走势）、`forecast`（目标价、预测、评级）、
-`cash_valuation`、`fundamental_bottom`、`decision`、`tracking`。
+`valuation`（PE/PB/PS 分位与走势）、`price_range`（当前价在历史高低区间中的位置）、
+`forecast`（目标价、预测、评级）、`cash_valuation`、`fundamental_bottom`、
+`decision`、`tracking`。
 
 ---
 
@@ -112,6 +113,25 @@ python3 valuation_report.py --csv 我的持仓.csv
 
 报告第二节会写明本次 V 用的是「机构预期 / PE/PB/PS 历史分位 / 3 年现金底线」，
 不会把兜底口径伪装成机构口径。
+
+**股价区间位置（只展示，不进入 V / 结论）**：
+
+第一节第 5 小节「股价在过去几年区间位置」会写当前价在历史最高—最低区间中的位置。口径（2026-12-08 与需求方确认）：
+
+- 价格用**不复权 raw**，与 `stock_kline_screen` / `stock_judge_top` 一致；
+- 最高/最低取日 K 的 `high` / `low`，窗口最多 10 年；
+- 判定「当前价是否落在区间下三分之一」：
+
+  ```text
+  下三分之一上沿 = 最低价 + (最高价 − 最低价) × 1/3
+  当前价 ≤ 上沿  → 满足
+  ```
+
+- **只读 `shared.db.kline` 里现有数据，不为这一项单独联网回补 10 年**。当前
+  `KLINE_KEEP_BARS=800`（约 3 年），所以老股通常也只能算近 3 年；报告会写明实际
+  覆盖区间与根数，不把「不足 10 年」写成「近 10 年」；
+- 少于 `PRICE_RANGE_MIN_BARS`（250 根，约 1 年）时整段显示「不适用」，不用几周的
+  高低点下判断。阈值在 `config.py`。
 
 **Q×V 决策矩阵**（`config.DECISION_MATRIX`；V 门槛含端点，从高到低取第一条）：
 
@@ -161,9 +181,9 @@ cd stock_valuation_screen
 python3 -m unittest discover -s tests
 ```
 
-2026-12-07：**198 项全绿**。覆盖 V 三块打分、历史分位、机构预期不足时的
+2026-12-08：**209 项全绿**。覆盖 V 三块打分、历史分位、机构预期不足时的
 历史分位/现金底线兜底、决策矩阵与数据闸门、配置契约、CLI 读 Q/落库/续跑、
-基本面底与渲染章节。
+基本面底、股价区间位置（口径 / 10 年窗口 / 样本不足）与渲染章节。
 
 ---
 

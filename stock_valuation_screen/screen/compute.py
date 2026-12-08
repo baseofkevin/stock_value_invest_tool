@@ -2,7 +2,7 @@
 """把接口返回整理成计算用数据；不落盘、不生成 JSON 文件。"""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 import config
@@ -823,6 +823,91 @@ def _mainop(calls: list[dict[str, Any]], annual: list[dict[str, Any]]) -> dict[s
                 p["ratio_pct"] = ((p.get("revenue") or 0) / rev_sum * 100.0) if rev_sum else None
     return {"available": bool(products), "period": target, "products": products}
 
+def _price_range(calls: list[dict[str, Any]], price: Any,
+                 as_of: str = "") -> dict[str, Any]:
+    """当前价在「历史最高—最低」区间里的位置。**只展示，不进入 V / 结论。**
+
+    需求方 2026-12-08 确认的口径：
+
+    * 价格用**不复权 raw**（与选股 / 顶部工具一致）；
+    * 最高 / 最低取日 K 的 ``high`` / ``low``，窗口最多 10 年；库里不足 10 年
+      就按全部可用历史算，并在报告里写明实际覆盖区间；
+    * 判定「当前价是否落在区间下三分之一」：
+      ``下三分之一上沿 = 最低价 + (最高价 − 最低价) × 1/3``，当前价 ≤ 上沿即满足。
+
+    数据来自 ``fetch.py`` 的 ``data_kline``（**只读库内现有 K 线，不联网**）。
+    这里只做纯计算，方便单测；缺失/样本不足时返回 ``available=False``，由渲染层
+    给一句降级说明，不猜也不拿最后一个收盘价冒充当前价。
+    """
+    rows: list[dict[str, Any]] = []
+    for call in calls:
+        if call.get("tool") != "data_kline":
+            continue
+        for row in _rows(call):
+            d = _date(row)
+            high, low = num(row.get("high")), num(row.get("low"))
+            if d and high is not None and low is not None and high > 0 and low > 0:
+                rows.append({"date": d, "high": high, "low": low})
+    if not rows:
+        return {"available": False,
+                "reason": "库里没有日 K 数据（先跑选股/顶部把 K 线补上，或重跑一次）"}
+
+    current = num(price)
+    if current is None or current <= 0:
+        return {"available": False, "reason": "当前价缺失"}
+
+    rows.sort(key=lambda r: r["date"])
+    if as_of:
+        try:
+            end_day = date.fromisoformat(as_of[:10])
+        except ValueError:
+            end_day = date.fromisoformat(rows[-1]["date"])
+    else:
+        end_day = date.fromisoformat(rows[-1]["date"])
+    cutoff = end_day - timedelta(days=365 * config.PRICE_RANGE_YEARS + 3)
+    window = [r for r in rows
+              if cutoff <= date.fromisoformat(r["date"]) <= end_day]
+    if not window:
+        return {"available": False,
+                "reason": f"口径日 {end_day.isoformat()} 之前没有可用的日 K"}
+
+    bars = len(window)
+    if bars < config.PRICE_RANGE_MIN_BARS:
+        return {"available": False, "bars": bars,
+                "reason": (f"库内日 K 仅 {bars} 根（不足 "
+                           f"{config.PRICE_RANGE_MIN_BARS} 根），不足以判断区间位置")}
+
+    high_row = max(window, key=lambda r: r["high"])
+    low_row = min(window, key=lambda r: r["low"])
+    high, low = high_row["high"], low_row["low"]
+    if low >= high:                       # 区间为零/负（数据异常）时不给结论
+        return {"available": False, "bars": bars, "reason": "历史最高价不高于最低价"}
+
+    span = high - low
+    threshold = low + span * config.PRICE_RANGE_LOWER_FRACTION
+    first_day, last_day = window[0]["date"], window[-1]["date"]
+    years = (date.fromisoformat(last_day) - date.fromisoformat(first_day)).days / 365.25
+    return {
+        "available": True,
+        "current": current,
+        "high": high,
+        "high_date": high_row["date"],
+        "low": low,
+        "low_date": low_row["date"],
+        "span": span,
+        "threshold": threshold,
+        "below": current <= threshold,
+        "position_pct": (current - low) / span * 100.0,
+        "bars": bars,
+        "start": first_day,
+        "end": last_day,
+        "years": years,
+        "covers_10y": years >= config.PRICE_RANGE_YEARS - 0.5,
+        "basis": "raw",
+        "fraction": config.PRICE_RANGE_LOWER_FRACTION,
+    }
+
+
 def build_report_data(calls: list[dict[str, Any]], code: str) -> dict[str, Any]:
     financials = build_financials(calls, code)
     quote = _quote(calls, code)
@@ -833,6 +918,7 @@ def build_report_data(calls: list[dict[str, Any]], code: str) -> dict[str, Any]:
     # 全篇估值口径统一到「估值口径日」的收盘价，避免图表用收盘、表用实时。
     price, price_basis = _close_price(valuation, quote, financials)
     cap_yi, cap_yuan = market_cap_yi(quote, price=price)
+    price_date = str((valuation.get("sample") or {}).get("end") or "")
 
     latest_year = annual[0]["year"] if annual else (latest.get("year"))
 
@@ -844,7 +930,7 @@ def build_report_data(calls: list[dict[str, Any]], code: str) -> dict[str, Any]:
             "business": str(profile.get("business") or ""),
             "price": price,
             "price_basis": price_basis,
-            "price_date": str((valuation.get("sample") or {}).get("end") or ""),
+            "price_date": price_date,
             "live_price": num(quote.get("price")),
             "market_cap_yi": cap_yi,
             "market_cap_yuan": cap_yuan,
@@ -860,6 +946,8 @@ def build_report_data(calls: list[dict[str, Any]], code: str) -> dict[str, Any]:
         "financials": financials,
         "profile": profile,
         "valuation": valuation,
+        # 只展示：当前价在历史（最多 10 年、库内现有）最高—最低区间中的位置。
+        "price_range": _price_range(calls, price, price_date),
         "forecast": _forecast(calls, code),
         # 估值报告不画主营构成；fetch 仍会取到 mainop，这里不搬进 data，
         # 避免 payload 白背一份上百行的分部数据。

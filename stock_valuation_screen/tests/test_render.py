@@ -44,6 +44,54 @@ class TestValuationSection(unittest.TestCase):
         self.assertIn("估值分无法计算", section)
 
 
+class TestPriceRangeSection(unittest.TestCase):
+    """第一节第 5 小节：只展示，排在现金估值之后、第二节结论之前。"""
+
+    def _html(self, pr):
+        return render.render_html(helpers.render_data(price_range=pr))
+
+    def test_shows_check_and_actual_window(self):
+        html = self._html({
+            "available": True, "current": 12.34, "high": 30.0,
+            "high_date": "2024-05-10", "low": 10.0,
+            "low_date": "2025-01-02", "span": 20.0, "threshold": 16.67,
+            "below": True, "bars": 755, "start": "2023-10-26",
+            "end": "2026-12-04", "years": 3.2, "covers_10y": False,
+            "basis": "raw",
+        })
+        self.assertIn("5、股价在过去几年区间位置", html)
+        self.assertIn("股价区间位置", html)
+        self.assertIn("可用历史约 3.2 年", html)
+        self.assertIn("库内历史不足 10 年，按全部可用数据计算", html)
+        self.assertIn("下三分之一上沿 = 最低价 + 差 × 1/3", html)
+        self.assertIn("<b>满足</b>「当前价位于区间下三分之一」", html)
+        self.assertIn("只展示，不进入 V 与结论", html)
+        self.assertGreater(html.index("5、股价在过去几年区间位置"),
+                           html.index("3、用现金扣除与底线估值方式对企业进行估值"))
+        self.assertLess(html.index("5、股价在过去几年区间位置"),
+                        html.index("二、估值分与结论"))
+
+    def test_false_case_says_not_satisfied(self):
+        html = self._html({
+            "available": True, "current": 25.0, "high": 30.0,
+            "high_date": "2024-05-10", "low": 10.0,
+            "low_date": "2025-01-02", "span": 20.0, "threshold": 16.67,
+            "below": False, "bars": 755, "start": "2023-10-26",
+            "end": "2026-12-04", "years": 3.2, "covers_10y": False,
+        })
+        self.assertIn("<b>不满足</b>「当前价位于区间下三分之一」", html)
+
+    def test_unavailable_degrades_with_reason(self):
+        html = self._html({"available": False, "reason": "库里没有日 K 数据"})
+        self.assertIn("5、股价在过去几年区间位置", html)
+        self.assertIn("股价区间位置", html)
+        self.assertIn("不适用", html)
+        self.assertIn("库里没有日 K 数据", html)
+
+    def test_old_data_without_key_is_silent(self):
+        self.assertNotIn("股价区间位置", render.render_html(helpers.render_data()))
+
+
 class TestFallbackSection(unittest.TestCase):
     """没有机构预期时，第二节要说明 V 用的是历史分位还是现金底线。"""
 
