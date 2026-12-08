@@ -236,14 +236,19 @@ def _reusable(hit: dict) -> bool:
     if not src:
         return False
     # report_src 有入参还不够：第四节「股本股东」是 2026-12-07 新加的，
-    # 之前生成的行即使有 report_src 也没有 shareholder 键。不重算的话，
-    # 看板会一直显示“暂无股东数据”。解包确认一次，缺键就按没算过处理。
+    # 第二节第 2 块「4象限企业发展趋势解读」的 financials.periods 是
+    # 2026-12-08 新加的。之前生成的行即使有 report_src，也缺这些键；不重算的话，
+    # 看板会一直显示“暂无股东数据”，趋势解读也只能退回年报对年报，页面还写着
+    # “重跑一次即改用半年报口径”——而续跑照样复用，重跑根本不会改。
+    # 解包确认一次，缺键就按没算过处理（与 shareholder 同一套判断）。
     try:
         from stock_data_fetch import results as results_db
         data = (results_db.unpack_json(src) if isinstance(src, str) else src)
     except Exception:                            # noqa: BLE001
         return False
-    return isinstance(data, dict) and "shareholder" in data
+    if not isinstance(data, dict) or "shareholder" not in data:
+        return False
+    return "periods" in (data.get("financials") or {})
 
 
 def _row_fields(payload: dict) -> dict:

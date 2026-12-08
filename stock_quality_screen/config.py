@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-VERSION = "0.9.12"   # 2.13.0 建议（改造文档）：盈利结构改名 + 垄断性标注 + 存续安全
+VERSION = "0.9.13"   # 2.13.0 建议（改造文档）：盈利结构改名 + 垄断性标注 + 存续安全
+                      # 0.9.13：第二节新增「4象限企业发展趋势解读」（screen/diagnose.py）
 
 PROJECT_DIR = Path(__file__).resolve().parent      # stock_quality_screen/
 HUB_DIR = PROJECT_DIR.parent                       # stock_value_invest_tool/
@@ -197,6 +198,16 @@ CL_REV_MIN = 0.02                # 合同负债占营收 2%
 CL_RATIO_STRONG = 2.0            # 合同负债/营收 ≥2% 才算「预收型强势」（占款比低时的另一种强）
 EXPENSE_GROWTH_GAP = 0.10        # 期间费用增速 − 营收增速 10pct
 QUICK_RATIO_WATCH = 0.70         # 速动 <0.7 记 1 分（手册口径，不单独否决）
+
+# ---- 第二节：4象限企业发展趋势解读（2026-12-08 起，screen/diagnose.py） -----------
+# 同一个科目变动，在营收/毛利率不同走向下含义相反，所以要给「变多少才算变」
+# 留一个噪声带：幅度在带内记「持平」，不解读——否则 ±1% 的波动会被写成
+# 「增加」并套上一句结论很重的话术。
+DIAG_MOVE_PCT = 5.0              # 金额类科目：同比 ±5% 以内算持平
+DIAG_DAYS_DELTA = 5.0            # 周转天数：±5 天以内算持平
+DIAG_REV_PCT = 3.0               # 营收：±3% 以内算「营收横盘」（决定象限）
+DIAG_GM_DELTA = 0.5              # 毛利率：±0.5pct 以内算「毛利率横盘」（决定象限）
+DIAG_CAPEX_ALERT = 10.0          # 固定资产＋在建工程同比 >10% 视为「在扩产」
 
 # ---- 质量硬地板 -----------------------------------------------------------
 # Q 低于该值 → 纯质量结论直接标「质量差」；买卖结论由估值工具用同一阈值判断。

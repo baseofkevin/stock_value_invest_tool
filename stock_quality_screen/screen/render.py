@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import config
-from screen.fmt import num_sep as n, pct, yi
+from screen.diagnose import build_diagnosis
+from screen.fmt import num_sep as n, pct, signed_pct, yi
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "templates" / "report.html"
 
@@ -529,6 +530,99 @@ def _fatal_rule_text() -> str:
             f"&gt;{config.FATAL_NET_DEBT_EBIT:g} 四条。")
 
 
+def _diag_cell(row: dict[str, Any], field: str) -> str:
+    value = row.get(field)
+    if value is None:
+        return "—"
+    return f"{yi(value)} 亿" if row.get("kind") == "money" else f"{n(value, 1)} 天"
+
+
+def _diagnosis_block(data: dict[str, Any]) -> str:
+    """第二节第 2 块「4象限企业发展趋势解读」：科目走向 × 营收方向 × 毛利率方向。
+
+    计算全在 `screen.diagnose.build_diagnosis()`（纯函数、可单测），这里只排 HTML。
+    比较期由 diagnose 决定：**当年年报已出就年报对年报，没出就用当年半年报对
+    上年半年报**（即使三季报已出也不用三季报）——8 月以后还拿去年年报出来比，
+    等于扔掉最新的半年。
+    金融股 / 数据不足时降级成一句说明，不让整份报告因为这一块报错。
+    """
+    financial = bool((data.get("quality") or {}).get("not_applicable"))
+    financials = data["financials"] or {}
+    diag = build_diagnosis(financials.get("annual") or [], financial=financial,
+                           periods=financials.get("periods"))
+    if not diag.get("available"):
+        return (f'<h3>2、4象限企业发展趋势解读</h3>'
+                f'<p class="small">{esc(diag.get("reason") or "数据不足，跳过本块。")}</p>')
+    basis = diag.get("basis") or {}
+    span_days = basis.get("span_days") or 365
+    m = diag["metrics"]
+    rev_yoy, gm_delta = m.get("rev_yoy"), m.get("gm_delta")
+    near_flat = []
+    if diag.get("rev_near_flat"):
+        near_flat.append("营收")
+    if diag.get("gm_near_flat"):
+        near_flat.append("毛利率")
+    near_flat_txt = (f'（{"、".join(near_flat)}的变动在阈值内，象限按方向归类）'
+                     if near_flat else "")
+    label_txt = diag.get("label") or ""
+    if near_flat and diag.get("quadrant") != "flat":
+        # 带内的那一侧按方向归类了，标签上必须写明，否则「量价齐升」会被读成两边都在涨
+        label_txt = f'{label_txt}（{"、".join(near_flat)}基本持平）'
+    gm_txt = "—" if gm_delta is None else f"{gm_delta:+.2f}pct"
+    head = (f'<p class="muted">{esc(basis.get("label") or "本期 vs 上期")}：'
+            f'营收 {signed_pct(rev_yoy)}、毛利率 {pct(m.get("gm_prev"))}→{pct(m.get("gm_now"))}'
+            f'（{gm_txt}）→ 象限 '
+            f'<b>{esc(label_txt)}</b>。'
+            f'{esc(diag.get("verdict"))}{esc(near_flat_txt)}</p>')
+
+    conflicts = diag.get("conflicts") or []
+    if conflicts:
+        items = "".join(
+            f'<li><span class="status {"hit" if c.get("level") == "red" else "watch"}">'
+            f'{"追问" if c.get("level") == "red" else "记一笔"}</span> {esc(c.get("text"))}</li>'
+            for c in conflicts)
+        conflict_html = f'<div class="flags"><b>矛盾与印证</b><ul>{items}</ul></div>'
+    else:
+        conflict_html = ('<div class="flags"><b>矛盾与印证</b>'
+                         '　本期没有触发跨科目的矛盾组合（见文末判定条件）。</div>')
+
+    rows = []
+    for row in diag.get("rows") or []:
+        rows.append(
+            "<tr>"
+            f"<td>{esc(row.get('name'))}</td>"
+            f"<td>{_diag_cell(row, 'prev')}</td>"
+            f"<td>{_diag_cell(row, 'now')}</td>"
+            f"<td>{esc(row.get('chg_text'))}</td>"
+            f"<td>{esc(row.get('move_label'))}</td>"
+            f"<td class=\"read\">{esc(row.get('read'))}</td>"
+            "</tr>"
+        )
+    footnote = ("读法 = 科目走向 × 营收方向 × 毛利率方向：同一个「应收账期拉长」，"
+                "在量价齐升时是用账期换业绩，在量价齐跌时是客户付不出钱。口径："
+                f"比较期为 {esc(basis.get('label') or '本期 vs 上期')}"
+                + ("（年报已出，用年报对年报）" if basis.get("kind") == "annual"
+                   else f"（年报未出，用当年半年报对上年半年报，周转天数按 {span_days:g} 天折算）")
+                + ("；本条为旧结果，未存半年报/季报，暂按年报对比，重跑一次即改用半年报口径"
+                   if basis.get("fallback") else "")
+                + "。周转天数分母为营业收入（应收）与 营业收入×(1−毛利率)（存货/应付）；"
+                  "长期有息负债 = 有息负债 − 短期借款 − 一年内到期，属派生值，"
+                  "为负视为口径不一致而不解读；折旧费用无独立字段，已并入"
+                  "「固定资产＋在建工程」。持平阈值：金额 "
+                  f"±{config.DIAG_MOVE_PCT:g}%、天数 ±{config.DIAG_DAYS_DELTA:g} 天、"
+                  f"营收 ±{config.DIAG_REV_PCT:g}%、毛利率 ±{config.DIAG_GM_DELTA:g}pct。"
+                  "本块只给读法，不进 Q 分。")
+    return f"""
+  <h3>2、4象限企业发展趋势解读（{esc(basis.get("label") or "本期 vs 上期")}）</h3>
+  {head}
+  {conflict_html}
+  <table class="diag">
+    <thead><tr><th>科目</th><th>上期</th><th>本期</th><th>变动</th><th>走向</th><th>解读</th></tr></thead>
+    <tbody>{''.join(rows)}</tbody>
+  </table>
+  <p class="small">{footnote}</p>"""
+
+
 def _section_risks(data: dict[str, Any]) -> str:
     risks = data.get("risks") or {}
     checks = risks.get("checks") or []
@@ -575,8 +669,9 @@ def _section_risks(data: dict[str, Any]) -> str:
     return f"""
 <section>
   <h2>二、经营质量与风险</h2>
-  <p class="muted">{len(checks)} 项高信号检查，分真伪 / 趋势 / 质量 / 安全四组，
-     全部由同一批年报数据计算；未判定不当作通过，通过项折叠在每组末尾。</p>
+  <h3>1、14 项企业质量信号检查</h3>
+  <p class="muted">分真伪 / 趋势 / 质量 / 安全四组，全部由同一批年报数据计算；
+     未判定不当作通过，通过项折叠在每组末尾。</p>
   <div class="grid">
     <div class="metric"><div class="k">风险检查</div><div class="v">{known} / {len(checks) - na}</div>
       <div class="note">已知 {known} 项；命中 {hits} 项；提示 {watches} 项；数据不足 {unknown} 项；不适用 {na} 项</div></div>
@@ -591,6 +686,7 @@ def _section_risks(data: dict[str, Any]) -> str:
   </table>
   <p class="small">一票否决位（现金流质量、现金短债比）命中时会在上方「组合定性」点名，
      但不直接改变结论；{_fatal_rule_text()}</p>
+  {_diagnosis_block(data)}
 </section>"""
 
 

@@ -246,7 +246,8 @@ class TestBatchList(unittest.TestCase):
                   "valuation_score": {"score": 80.0, "grade": "低估"},
                   "data_quality": {"risk_known": 9, "risk_total": 14, "risk_na": 0},
                   "risks": {"checks": [{"status": "hit"}]},
-                  "shareholder": {"available": False}})
+                  "shareholder": {"available": False},
+                  "financials": {"periods": []}})
 
     def write_csv(self, codes):
         path = os.path.join(self.tmp, "list.csv")
@@ -306,6 +307,29 @@ class TestBatchList(unittest.TestCase):
         self.assertEqual(self.names, ["sh600519"])
         self.assertNotIn("复用 1 只", out)
 
+    def test_row_without_diagnosis_periods_is_recomputed(self):
+        """有 report_src 但缺 financials.periods → 也要重算。
+
+        第二节第 2 块要用当年半年报对上年半年报做同期比较；旧行没有 periods，若照样复用，
+        页面会一直退回年报对年报，还提示“重跑一次即改用半年报口径”——而续跑
+        根本不会重算。所以把 periods 和 shareholder 一样当成入参完整性的一部分。
+        """
+        results_db.save("select", [{"symbol": "600519", "name": "贵州茅台"}],
+                        "2026-11-16", argv="test")
+        results_db.save("quality", [{
+            "symbol": "600519", "name": "贵州茅台", "q": 70.0,
+            "payload": {"q_score": 70.0, "label": "质量良好",
+                        "report_src": results_db.pack_json({
+                            "meta": {"code": "sh600519"},
+                            "shareholder": {"available": False},
+                            "financials": {"annual": []}})},
+        }], "2026-11-16", argv="test")
+        self.names.clear()
+        code, out, _ = self.run_batch(["--from-select", "2026-11-16"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.names, ["sh600519"])
+        self.assertNotIn("复用 1 只", out)
+
     def test_reuse_keeps_report_src_at_one_level(self):
         """续跑复用不能把整行再套进 payload：report_src 会越埋越深。"""
         import json as _json
@@ -317,7 +341,8 @@ class TestBatchList(unittest.TestCase):
             "payload": {"q_score": 70.0, "label": "质量良好",
                         "report_src": results_db.pack_json({
                             "meta": {"code": "sh600519"},
-                            "shareholder": {"available": False}})},
+                            "shareholder": {"available": False},
+                            "financials": {"periods": []}})},
         }], "2026-11-15", argv="test")
         self.names.clear()
         code, _, _ = self.run_batch(["--from-select", "2026-11-15"])

@@ -301,6 +301,40 @@ def _period_record(d: str, parts: dict[str, dict[str, Any]], capex: dict[int, fl
     }
 
 
+#: 第二节第 2 块「4象限企业发展趋势解读」要用的报告期字段（screen/diagnose.py 读取）。
+#: 只留需要的 17 个键，9 个报告期约 1.5KB —— 整份 report_src 已经 gzip，
+#: 不必为了省这点体积让 diagnose 再去猜哪些字段能算。
+DIAG_PERIOD_FIELDS = (
+    "date", "year", "revenue", "gross_margin", "cash", "ar", "receivable_fin",
+    "inventory", "payable", "contract_liability", "advance_payment",
+    "short_loan", "ncl_1y", "debt", "fixed_asset", "construction", "sell_expense",
+)
+
+
+def _diagnose_periods(merged: dict[str, dict[str, dict[str, Any]]],
+                      capex: dict[int, float], limit: int = 9) -> list[dict[str, Any]]:
+    """最近 N 个报告期的精简记录（按日期降序），供科目变动做同期比较。
+
+    ## 为什么不能只用 `annual`
+    年报要到次年 3–4 月才出。8 月以后半年报已经在手，报告却还拿「2025 年报 vs
+    2024 年报」比，等于把最新的半年扔了。这里把半年报也带出来，由
+    `diagnose._pick_pair()` 决定用年报还是用当年半年报对上年半年报。
+
+    ## 为什么按日期降序取 9 期
+    一年 5 个报告期（03/06/09/12 + 上年 12）；要保证「当年半年报」和
+    「上年半年报」都在窗口里，9 期留了一年余量。
+
+    字段是 `_period_record()` 的子集：季报/半年报的 FCF、ROE 这类累计口径
+    不参与单季判断，带了只会增加 report_src 体积，不带。
+    """
+    dates = sorted(merged, reverse=True)[:limit]
+    out: list[dict[str, Any]] = []
+    for d in dates:
+        rec = _period_record(d, merged[d], capex)
+        out.append({k: rec.get(k) for k in DIAG_PERIOD_FIELDS})
+    return out
+
+
 def _structure(annual: list[dict[str, Any]], years: int = 5) -> dict[str, Any]:
     """第一节用的结构指标（按年度升序），只做展示，不参与 Q 打分。
 
@@ -401,6 +435,8 @@ def build_financials(calls: list[dict[str, Any]], code: str) -> dict[str, Any]:
         "margin_trend": _margin_trend(merged),
         "quarter_series": _quarter_series(merged),
         "structure": _structure(annual),
+        # 第二节第 2 块「4象限企业发展趋势解读」的同期比较用（年报没出时取半年报）
+        "periods": _diagnose_periods(merged, capex),
     }
 
 

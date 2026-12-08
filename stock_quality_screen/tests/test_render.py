@@ -103,5 +103,70 @@ class TestQualityRender(unittest.TestCase):
         self.assertIn("质量良好", self.html)
 
 
+class TestDiagnosisBlock(unittest.TestCase):
+    """第二节第 2 块「4象限企业发展趋势解读」：有两年年报就画，没有就降级成一句。"""
+
+    ANNUAL = [
+        helpers.annual_row(year=2024, revenue=100e8, gross_margin=30.0, ar=15e8,
+                           cash=30e8, inventory=18e8, payable=20e8, debt=10e8,
+                           fixed_asset=40e8, construction=2e8, sell_expense=8e8),
+        helpers.annual_row(year=2025, revenue=130e8, gross_margin=33.0, ar=45e8,
+                           cash=40e8, inventory=20e8, payable=22e8, debt=14e8,
+                           fixed_asset=42e8, construction=2e8, sell_expense=9e8),
+    ]
+
+    def test_block_rendered(self):
+        html = render_html(helpers.render_data(
+            financials={"annual": self.ANNUAL, "structure": {}}))
+        self.assertIn("2、4象限企业发展趋势解读（2025 年报 vs 2024 年报）", html)
+        self.assertIn("量价齐升", html)
+        self.assertIn('<table class="diag">', html)
+        self.assertIn("增长含赊销", html)
+        self.assertIn("收入增长伴随账期拉长", html)
+        self.assertIn("不进 Q 分", html)
+
+    def test_block_is_inside_section_two(self):
+        html = render_html(helpers.render_data(
+            financials={"annual": self.ANNUAL, "structure": {}}))
+        two = html.split("<h2>二、经营质量与风险")[1].split("<h2>三、综合评分")[0]
+        self.assertIn("4象限企业发展趋势解读", two)
+
+    def test_two_blocks_are_numbered_in_order(self):
+        """第二节必须明确分成 1（14 项信号检查）与 2（4象限趋势解读）两块。"""
+        html = render_html(helpers.render_data(
+            financials={"annual": self.ANNUAL, "structure": {}}))
+        two = html.split("<h2>二、经营质量与风险")[1].split("<h2>三、综合评分")[0]
+        first = two.find("<h3>1、14 项企业质量信号检查</h3>")
+        second = two.find("<h3>2、4象限企业发展趋势解读")
+        self.assertGreaterEqual(first, 0)
+        self.assertGreater(second, first)
+        # 一票否决位的脚注属于第 1 块，不能被挪到第 2 块之后
+        self.assertLess(two.find("一票否决位"), second)
+
+    def test_fallback_without_annual(self):
+        html = render_html(helpers.render_data())
+        self.assertIn("4象限企业发展趋势解读", html)
+        self.assertIn("无法做「本期 vs 上期」", html)
+
+    def test_financial_stock_skipped(self):
+        html = render_html(helpers.render_data(
+            financials={"annual": self.ANNUAL, "structure": {}},
+            quality={"score": None, "not_applicable": True}))
+        self.assertIn("金融股口径不适用", html)
+
+    def test_half_year_used_when_annual_not_out(self):
+        """年报没出：标题要写半年报，并说明天数按 181 天折算。"""
+        periods = [
+            helpers.annual_row(date="2025-06-30", revenue=50e8, gross_margin=30.0,
+                               cash=14e8),
+            helpers.annual_row(date="2026-06-30", revenue=65e8, gross_margin=33.0,
+                               cash=16e8),
+        ]
+        html = render_html(helpers.render_data(
+            financials={"annual": self.ANNUAL, "structure": {}, "periods": periods}))
+        self.assertIn("2、4象限企业发展趋势解读（2026 半年报 vs 2025 半年报）", html)
+        self.assertIn("按 181 天折算", html)
+
+
 if __name__ == "__main__":
     unittest.main()
