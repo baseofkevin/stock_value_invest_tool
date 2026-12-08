@@ -79,7 +79,7 @@ class TestValuationScore(unittest.TestCase):
         self.assertIsNotNone(v["score"])
         self.assertIn(v["grade"], ("明显低估", "低估", "合理", "偏高", "明显高估"))
         # 这份 fixture 只有机构三项目；历史/现金缺失，按可用权重归一。
-        self.assertEqual(v["coverage"], 50.0)
+        self.assertEqual(v["coverage"], 30.0)
         self.assertEqual(len(v["parts"]), 6)
         self.assertEqual(v["method_label"], "机构预期")
         self.assertFalse(v["fallback"])
@@ -178,8 +178,8 @@ class TestFallbackValuation(unittest.TestCase):
         v = score._valuation_score(d)
         self.assertEqual(v["method"], "combined")
         self.assertEqual(v["method_label"], "综合口径")
-        self.assertEqual(v["score"], 77.5)
-        self.assertEqual(v["coverage"], 40.0)
+        self.assertEqual(v["score"], 75.0)
+        self.assertEqual(v["coverage"], 60.0)
 
     def test_all_alternatives_missing_still_no_v(self):
         d = self._no_institution()
@@ -215,14 +215,14 @@ class TestCombinedValuation(unittest.TestCase):
         self.assertEqual(v["method"], "combined")
         self.assertEqual(v["method_label"], "综合口径")
         self.assertEqual(v["coverage"], 100.0)
-        self.assertEqual(v["score"], 84.8)
+        self.assertEqual(v["score"], 80.7)
         labels = [p["label"] for p in v["parts"]]
         for label in ("PE/PB/PS 历史分位", "机构目标价空间",
                       "预测 PE 相对当前 PE", "预期未来净利增速",
                       "扣现金 PE", "3 年现金底线（市值/底线）"):
             self.assertIn(label, labels)
         self.assertEqual([p["max"] for p in v["parts"]],
-                         [30, 20, 10, 20, 10, 10])
+                         [50, 10, 10, 10, 10, 10])
 
     def test_ex_cash_pe_is_lower_better(self):
         d = self._combined()
@@ -258,7 +258,7 @@ class TestCombinedValuation(unittest.TestCase):
         d["cash_valuation"] = {"ex_cash_pe": None, "anchors": []}
         v = score._valuation_score(d)
         self.assertFalse(v["fallback"])
-        self.assertEqual(v["coverage"], 80.0)     # 30 + 机构 50
+        self.assertEqual(v["coverage"], 80.0)     # 50 + 机构 30
         self.assertGreater(v["score"], 50)
 
 

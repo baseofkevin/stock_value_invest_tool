@@ -1331,7 +1331,7 @@ class TestStockDetail(WebCase):
         html = self.client().get("/stock/sh600019?focus=valuation").get_data(as_text=True)
         for text in ("V 分项", "估值分位", "机构预测", "目标价 7.47",
                      "跟踪清单", "股价区间位置", "下三分之一上沿",
-                     "计分构成", "扣现金 PE", "历史估值位置 30%"):
+                     "计分构成", "扣现金 PE", "历史估值位置 50%"):
             with self.subTest(text=text):
                 self.assertIn(text, html)
         self.assertIn("当前价 ≤ 上沿", html)

@@ -45,14 +45,14 @@ FINANCIAL_INDUSTRY_KEYWORDS = ("银行", "保险", "证券")
 MIN_ANNUAL_YEARS = 3
 
 # ---- 估值分权重（合计 100，综合口径） ------------------------------------
-# V = 历史估值位置 30 + 机构预期 50 + 现金底线 20
-# 机构预期内部：目标价空间 20 + 预测 PE 10 + 未来净利增速 20
+# V = 历史估值位置 50 + 机构预期 30 + 现金底线 20
+# 机构预期内部：目标价空间 10 + 预测 PE 10 + 未来净利增速 10
 # 现金底线内部：扣现金 PE 10 + 3 年现金底线（市值/底线）10
 VALUATION_WEIGHTS = {
-    "historical_percentile": 30,
-    "target_upside": 20,
+    "historical_percentile": 50,
+    "target_upside": 10,
     "forecast_pe": 10,
-    "profit_growth": 20,
+    "profit_growth": 10,
     "ex_cash_pe": 10,
     "cash_anchor": 10,
 }

@@ -742,7 +742,7 @@ def _weight_text(weights: dict[str, float], labels: dict[str, str]) -> str:
 
 
 def _v_formula_text() -> str:
-    """「PE/PB/PS 历史分位 30% + 机构目标价空间 20% + ...」"""
+    """「PE/PB/PS 历史分位 50% + 机构目标价空间 10% + ...」"""
     return " + ".join(f"{config.VALUATION_WEIGHT_TEXT[k]} {w:g}%"
                       for k, w in config.VALUATION_WEIGHTS.items())
 
@@ -826,8 +826,8 @@ def _section_score(data: dict[str, Any]) -> str:
                   if fallback else '')
     formula_note = _v_method_text(v)
     composition_note = ("" if fallback else (
-        '  <p class="small"><b>计分构成</b>：历史估值位置 30%；机构预期 50%'
-        '（目标价空间 20 / 预测 PE 10 / 未来净利增速 20）；现金底线 20%'
+        '  <p class="small"><b>计分构成</b>：历史估值位置 50%；机构预期 30%'
+        '（目标价空间 10 / 预测 PE 10 / 未来净利增速 10）；现金底线 20%'
         '（扣现金 PE 10 / 3 年现金底线 10：市值/底线 1x→100、10x→0）。'
         '历史分位要求至少 2 个口径、跨度 ≤45pp、样本 ≥52 周；'
         '机构预期要求「增速可算 + 目标价或预测 PE 至少一个」。'

@@ -45,8 +45,8 @@
 
   <h3 class="h3">V 分项 <span class="tag">{{ vd.v.method_label or '综合口径' }} · 越便宜越高</span></h3>
   {% if not vd.v.fallback %}
-  <p class="sub"><b>计分构成</b>：历史估值位置 30%；机构预期 50%
-    （目标价空间 20 / 预测 PE 10 / 未来净利增速 20）；现金底线 20%
+  <p class="sub"><b>计分构成</b>：历史估值位置 50%；机构预期 30%
+    （目标价空间 10 / 预测 PE 10 / 未来净利增速 10）；现金底线 20%
     （扣现金 PE 10 / 3 年现金底线 10：市值/底线 1x→100、10x→0）。缺失项按可用权重归一，
     不当 0 分；可计分项不足两项时才退回单一口径。</p>
   {% endif %}
@@ -72,7 +72,7 @@
       </tbody>
     </table>
   </div>
-  <p class="sub" style="margin:6px 0 0">{% if vd.v.fallback %}V 总分 = 该口径得分；可计分项不足两项，退回{{ vd.v.method_label }}。{% else %}V 总分 = Σ 得分 × 权重 ÷ 覆盖权重；当前覆盖权重 {{ vd.v.coverage|num(0) }}%。权重按「历史 30 / 目标价 20 / 预测 PE 10 / 增速 20 / 扣现金 PE 10 / 3 年现金底线 10」分配；现金底线按市值/底线倍数计分。{% endif %}</p>
+  <p class="sub" style="margin:6px 0 0">{% if vd.v.fallback %}V 总分 = 该口径得分；可计分项不足两项，退回{{ vd.v.method_label }}。{% else %}V 总分 = Σ 得分 × 权重 ÷ 覆盖权重；当前覆盖权重 {{ vd.v.coverage|num(0) }}%。权重按「历史 50 / 目标价 10 / 预测 PE 10 / 增速 10 / 扣现金 PE 10 / 3 年现金底线 10」分配；现金底线按市值/底线倍数计分。{% endif %}</p>
   {% else %}
   <div class="empty">V 分暂不可算：历史分位、机构预期、现金底线均不可用。</div>
   {% endif %}

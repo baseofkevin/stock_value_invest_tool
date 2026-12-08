@@ -97,13 +97,13 @@ class TestCombinedSection(unittest.TestCase):
 
     def test_composition_table_lists_weights_and_criteria(self):
         parts = [
-            {"label": "PE/PB/PS 历史分位", "score": 70.0, "max": 30,
+            {"label": "PE/PB/PS 历史分位", "score": 70.0, "max": 50,
              "raw": "PB P20 · PS P40 → 中位 P30"},
-            {"label": "机构目标价空间", "score": 100.0, "max": 20,
+            {"label": "机构目标价空间", "score": 100.0, "max": 10,
              "raw": "目标价 13.00 元（+30.0%）"},
             {"label": "预测 PE 相对当前 PE", "score": 100.0, "max": 10,
              "raw": "当前 20.00x → 2026E 16.00x"},
-            {"label": "预期未来净利增速", "score": 81.7, "max": 20,
+            {"label": "预期未来净利增速", "score": 81.7, "max": 10,
              "raw": "未来 3 年均值 +17.7%"},
             {"label": "扣现金 PE", "score": 75.0, "max": 10,
              "raw": "扣现金 PE 10.00x（市值 − 货币资金）"},
@@ -112,7 +112,7 @@ class TestCombinedSection(unittest.TestCase):
         ]
         data = helpers.render_data(
             valuation_score={
-                "score": 81.8, "grade": "明显低估", "coverage": 100.0,
+                "score": 77.7, "grade": "明显低估", "coverage": 100.0,
                 "parts": parts, "method": "combined",
                 "method_label": "综合口径", "fallback": False,
                 "historical": {"available": True, "score": 70.0,
@@ -123,8 +123,8 @@ class TestCombinedSection(unittest.TestCase):
         )
         html = render.render_html(data)
         section = html.split("二、估值分与结论", 1)[1].split("三、", 1)[0]
-        for text in ("估值分构成（综合口径）", "历史估值位置 30%",
-                     "机构预期 50%", "现金底线 20%", "扣现金 PE 10",
+        for text in ("估值分构成（综合口径）", "历史估值位置 50%",
+                     "机构预期 30%", "现金底线 20%", "扣现金 PE 10",
                      "3 年现金底线 10：市值/底线 1x→100", "<th>权重</th>",
                      "历史分位要求至少 2 个口径"):
             with self.subTest(text=text):
