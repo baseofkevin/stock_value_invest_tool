@@ -1164,6 +1164,8 @@ class TestReviewPage(WebCase):
         html = resp.get_data(as_text=True)
         self.assertIn("评估 · 这一批谁值得看", html)
         self.assertIn("优先研究", html)
+        self.assertIn("五项判据", html)
+        self.assertIn("PE/PB/PS 分位均值 &lt;50%", html)
 
     def test_empty_db_does_not_crash(self):
         """库存在但一条结果都没有：给「先跑 ./run.py all」，不是 500。"""

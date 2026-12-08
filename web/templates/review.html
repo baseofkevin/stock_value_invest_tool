@@ -79,6 +79,14 @@
     「提示」列写的是研究时留意的点，<b>不是不合格项</b>：这一页只排优先级，
     买卖还是自己判断。
   </p>
+  <p class="sub" style="margin-top:6px">
+    <b>五项判据</b>：
+    <b>市值小</b>（&lt;200 亿）｜
+    <b>估值低位</b>（PE/PB/PS 分位均值 &lt;50%）｜
+    <b>周期低位</b>（周期股且产能周转率分位 &lt;40%）｜
+    <b>弹性强</b>（strong；不稳定/弱 0）｜
+    <b>垄断性</b>（annotation 有标注，且不是「无标注/待核实」）。
+  </p>
   {% if review.buy %}
   {{ stock_jump(review.buy, "review-buy-table") }}
   <div class="scroll stock-scroll" id="review-buy-table">
