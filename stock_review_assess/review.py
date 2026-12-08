@@ -13,7 +13,7 @@
 现在的分工是：
 
     硬门槛（一票否决）  —— 只留"会不会亏光"：Q < 45、命中致命风险。
-    赔率分（0~15）      —— 其余全部按"赚得多不多"加减分，分低就排后面，
+    赔率分（−3~15）     —— 其余全部按"赚得多不多"加减分，分低就排后面，
                            **但不消失**。差一条只扣几分，不影响它被看见。
 
 阈值刻意"模糊"
@@ -232,7 +232,9 @@ def _q_points(q) -> int:
 
 
 def _score(qua: dict, cyc: dict, top: dict, sel: dict, moat: str) -> dict:
-    """赔率分：0~`SCORE_MAX`。返回 {'total', 'terms', 'penalties'}。
+    """赔率分：最多 `SCORE_MAX`（15）；两项扣分最多 -3，理论区间 -3~15。
+
+    返回 {'total', 'terms', 'penalties'}。
 
     `terms` 的每一项都是 {key,label,points,note}——页面上悬停能看到
     「为什么是 11 分」，不用去猜权重。

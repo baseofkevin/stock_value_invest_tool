@@ -589,7 +589,7 @@ def highlight(key: str, item: dict) -> str:
                 parts.append(f"{label} P{_num(item[key_], 0)}")
         if parts:
             bits.append("分项：" + " · ".join(parts))
-        bits.append("赔率分：均值 ≤25% +3 · ≤50% +2 · ≤70% +1；越低越便宜")
+        bits.append("赔率分：均值 <25% +3 · <50% +2 · <70% +1；越低越便宜")
         return _join(bits)
     if key == "cycle":
         bits = [f"{head}：产能周转率分位 {_num(cyc.get('position_pct'))}%"]

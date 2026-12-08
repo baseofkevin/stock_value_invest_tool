@@ -1012,8 +1012,10 @@ class TestReviewRules(unittest.TestCase):
 
     def test_valuation_percentile_steps(self):
         from web import review
-        # 三项分位均值 10 / 40 / 60 / 90 → 3 / 2 / 1 / 0 分
-        for pct, want in ((10.0, 3), (40.0, 2), (60.0, 1), (90.0, 0)):
+        # 三项分位均值 10 / 40 / 60 / 90 → 3 / 2 / 1 / 0 分；边界是严格小于，
+        # 正好 25 / 50 / 70 落下一档（页面文案也必须是 <，不是 ≤）。
+        for pct, want in ((10.0, 3), (25.0, 2), (40.0, 2),
+                          (50.0, 1), (60.0, 1), (70.0, 0), (90.0, 0)):
             with self.subTest(pct=pct):
                 item = review.evaluate(self._row(pct_pe=pct, pct_pb=pct, pct_ps=pct))
                 term = next(t for t in item["terms"] if t["key"] == "value")
