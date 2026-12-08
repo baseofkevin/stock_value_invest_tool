@@ -46,6 +46,11 @@ class TestQualityBasics(unittest.TestCase):
         self.assertGreaterEqual(q["score"], 0.0)
         self.assertLessEqual(q["score"], 100.0)
 
+    def test_quality_records_annual_span(self):
+        """Q 是 5 年年度序列，结果里要带区间，第三节才能写清“按哪几年年报”。"""
+        q = q_of(helpers.annual_series(5))
+        self.assertEqual(q["period"], "2021–2025 年报")
+
     def test_all_five_groups_present(self):
         q = q_of(helpers.annual_series(5))
         self.assertEqual([g["key"] for g in q["groups"]], list(config.QUALITY_WEIGHTS))

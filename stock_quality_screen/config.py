@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-VERSION = "0.9.13"   # 2.13.0 建议（改造文档）：盈利结构改名 + 垄断性标注 + 存续安全
+VERSION = "0.9.14"   # 2.13.0 建议（改造文档）：盈利结构改名 + 垄断性标注 + 存续安全
                       # 0.9.13：第二节新增「4象限企业发展趋势解读」（screen/diagnose.py）
 
 PROJECT_DIR = Path(__file__).resolve().parent      # stock_quality_screen/

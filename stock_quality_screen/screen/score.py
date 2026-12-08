@@ -212,11 +212,16 @@ def _quality(data: dict[str, Any]) -> dict[str, Any]:
     total = (sum(float(g["score"]) for g in available) / weight * 100.0) if weight else None
     coverage = (sum(g["weight"] * g["coverage"] / 100.0 for g in groups) / sum(g["weight"] for g in groups) * 100.0
                 if groups else 0.0)
+    first, last = ys[0].get("year"), ys[-1].get("year")
+    period = (f"{first} 年报" if first == last else f"{first}–{last} 年报") if first else ""
     return {
         "score": round(total, 1) if total is not None else None,
         "grade": grade_of(total),          # 分档表在 config.QUALITY_GRADES
         "groups": groups,
         "coverage": round(coverage, 1),
+        # 第三节要写明 Q 吃的是哪几年年报：第二节 14 项检查已切到半年报口径，
+        # 两个数字放在同一页，不标区间就会被误读成同一期。
+        "period": period,
     }
 
 

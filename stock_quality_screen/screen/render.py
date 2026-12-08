@@ -771,6 +771,18 @@ def _section_score(data: dict[str, Any]) -> str:
     qs = q.get("score")
     not_applicable = bool(q.get("not_applicable"))
 
+    # Q 的年度区间：新结果由 _quality() 给；旧 payload 没有 period 时从年报序列补，
+    # 不能让它退回一个含糊的“最近 5 年”。
+    q_period = q.get("period") or ""
+    if not q_period:
+        q_years = sorted(y.get("year") for y in ((data.get("financials") or {}).get("annual") or [])
+                         if y.get("year"))
+        if q_years:
+            q_period = (f"{q_years[0]} 年报" if q_years[0] == q_years[-1]
+                        else f"{q_years[0]}–{q_years[-1]} 年报")
+    q_period = q_period or "最近 5 个年报"
+    check_basis = ((data.get("financials") or {}).get("check") or {}).get("label") or "最近年报"
+
     qrows = []
     for g in q.get("groups") or []:
         qrows.append(
@@ -793,9 +805,10 @@ def _section_score(data: dict[str, Any]) -> str:
         )
     else:
         tail_html = (
-            f'  <p class="small">数据完整度：风险检查 {risk_known}/{risk_applicable} 已知；'
-            f'Q 数据覆盖 {pct(dq.get("q_coverage"))}。</p>\n'
+            f'  <p class="small">数据完整度：风险检查 {risk_known}/{risk_applicable} 已知'
+            f'（{esc(check_basis)} 口径）；Q 数据覆盖 {pct(dq.get("q_coverage"))}。</p>\n'
             '  <div class="small">质量分只回答“生意好不好”，不回答“现在能不能买”。'
+            '第二节的风险命中不直接扣 Q（一票否决只认致命项），只写进结论理由；'
             '估值分 V、机构预期与买卖结论见「估值」工具。</div>'
         )
     qcard = ""
@@ -814,7 +827,8 @@ def _section_score(data: dict[str, Any]) -> str:
       <div class="note">{esc(decision.get('reason'))}</div></div>
   </div>
   <h3>质量分构成</h3>
-  <p class="small">Q 分 = 资本回报 + 现金创造力 + 资产负债表 + 成长与稳定 + 会计质量（权重见 config）。
+  <p class="small">Q 分 = 资本回报 + 现金创造力 + 资产负债表 + 成长与稳定 + 会计质量（权重见 config），
+     按 <b>{esc(q_period)}</b> 计算；它是 5 年年度序列，不随第二节检查期别切换。
      评分档：{_grade_text()}。V 分、历史分位与机构预期已拆到「估值」工具，本报告不再计算。</p>
   <table><thead><tr><th>维度</th><th>得分 / 满分</th><th>数据覆盖</th></tr></thead>
   <tbody>{''.join(qrows)}</tbody></table>

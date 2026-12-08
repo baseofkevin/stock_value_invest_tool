@@ -151,6 +151,19 @@ class TestDiagnosisBlock(unittest.TestCase):
         }))
         self.assertIn("按 <b>2026 半年报 vs 2025 半年报</b> 口径计算", html)
 
+    def test_score_section_labels_annual_span_and_check_basis(self):
+        """第三节要同时写明 Q 的年报区间与第二节检查口径，避免两个期别被读混。"""
+        html = render_html(helpers.render_data(
+            financials={"annual": [{"year": y} for y in range(2021, 2026)],
+                        "check": {"label": "2026 半年报 vs 2025 半年报"}},
+            quality={"score": 72.3, "grade": "良好", "coverage": 100.0,
+                     "period": "2021–2025 年报"},
+            risks={"checks": []},
+        ))
+        self.assertIn("按 <b>2021–2025 年报</b> 计算", html)
+        self.assertIn("风险检查 0/0 已知（2026 半年报 vs 2025 半年报 口径）", html)
+        self.assertIn("风险命中不直接扣 Q", html)
+
     def test_fallback_without_annual(self):
         html = render_html(helpers.render_data())
         self.assertIn("4象限企业发展趋势解读", html)
