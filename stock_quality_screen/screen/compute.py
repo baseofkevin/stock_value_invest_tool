@@ -335,6 +335,57 @@ def _diagnose_periods(merged: dict[str, dict[str, dict[str, Any]]],
     return out
 
 
+CHECK_SERIES_LIMIT = 6
+
+
+def _check_basis(records: dict[str, dict[str, Any]],
+                 annual: list[dict[str, Any]]) -> dict[str, Any]:
+    """14 项企业质量信号检查的比较期：年报 / 半年报两档，和第二节第 2 块同一口径。
+
+    用户口径（2026-12-08 两次确认）：
+
+    * 当年年报已出（最新报告期是 12-31）→ 用年报序列；
+    * 当年年报未出 → 用**当年半年报 vs 上年半年报**，即使三季报已出也不用三季报；
+    * 当年半年报还没出（例如只有一季报）→ 退回年报序列。
+
+    返回的是**同一期别的序列**（不把半年报混进年报序列）：`series` 供
+    “连续两年/近三年”这类趋势判断，`now/prev/prev2` 供逐项同比。这样 5 年
+    趋势、连续两期、基数年都落在同一张对照表里，不会出现“拿半年报和年报比”。
+    """
+    def pack(seg: list[dict[str, Any]], kind: str, label: str) -> dict[str, Any]:
+        seg = [r for r in seg if isinstance(r, dict)]
+        return {
+            "kind": kind,
+            "label": label,
+            "series": seg,
+            "now": seg[-1] if seg else {},
+            "prev": seg[-2] if len(seg) >= 2 else {},
+            "prev2": seg[-3] if len(seg) >= 3 else {},
+        }
+
+    annual_sorted = sorted([r for r in (annual or []) if isinstance(r, dict)],
+                           key=lambda r: (r.get("year") or 0, str(r.get("date") or "")))
+    dates = sorted(d for d in records if d)
+    latest_date = dates[-1] if dates else ""
+    if latest_date and latest_date[5:10] != "12-31":
+        year = int(latest_date[:4])
+        halves = [records[d] for d in dates if d[5:10] == "06-30"]
+        now = next((r for r in halves if str(r.get("date"))[:10] == f"{year}-06-30"), None)
+        prev = next((r for r in halves
+                     if str(r.get("date"))[:10] == f"{year - 1}-06-30"), None)
+        if now is not None and prev is not None:
+            seg = [r for r in halves if str(r.get("date"))[:10] <= f"{year}-06-30"]
+            seg = seg[-CHECK_SERIES_LIMIT:]
+            return pack(seg, "interim", f"{year} 半年报 vs {year - 1} 半年报")
+
+    seg = annual_sorted[-CHECK_SERIES_LIMIT:]
+    if not seg:
+        return {}
+    label = (f"{seg[-1].get('year')} 年报 vs {seg[-2].get('year')} 年报"
+             if len(seg) >= 2 else f"{seg[-1].get('year')} 年报")
+    return pack(seg, "annual", label)
+
+
 def _structure(annual: list[dict[str, Any]], years: int = 5) -> dict[str, Any]:
     """第一节用的结构指标（按年度升序），只做展示，不参与 Q 打分。
 
@@ -407,9 +458,12 @@ def build_financials(calls: list[dict[str, Any]], code: str) -> dict[str, Any]:
 
     all_dates = sorted(merged, reverse=True)
     annual_dates = _annual_dates(all_dates)
-    annual = [_period_record(d, merged[d], capex) for d in annual_dates[:6]]
+    # 一次算齐所有报告期的完整记录：年报序列给 Q / 第一节，`check` 给 14 项检查
+    # 按“年报 / 半年报”两档取同一期别的序列（见 _check_basis）。
+    records = {d: _period_record(d, merged[d], capex) for d in merged}
+    annual = [records[d] for d in annual_dates[:6]]
     latest_date = all_dates[0] if all_dates else ""
-    latest = _period_record(latest_date, merged.get(latest_date, {}), capex) if latest_date else {}
+    latest = dict(records.get(latest_date) or {})
     # 最新报告期是季报时，不能用“单季 OCF - 全年 capex”算 FCF；
     # 展示和估值统一使用最近年报 FCF，TTM 只作为参考字段。
     if annual:
@@ -437,6 +491,8 @@ def build_financials(calls: list[dict[str, Any]], code: str) -> dict[str, Any]:
         "structure": _structure(annual),
         # 第二节第 2 块「4象限企业发展趋势解读」的同期比较用（年报没出时取半年报）
         "periods": _diagnose_periods(merged, capex),
+        # 第 1 块 14 项质量信号检查的比较期（与第 2 块同一套年报/半年报规则）
+        "check": _check_basis(records, annual),
     }
 
 

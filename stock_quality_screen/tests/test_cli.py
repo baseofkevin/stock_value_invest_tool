@@ -247,7 +247,7 @@ class TestBatchList(unittest.TestCase):
                   "data_quality": {"risk_known": 9, "risk_total": 14, "risk_na": 0},
                   "risks": {"checks": [{"status": "hit"}]},
                   "shareholder": {"available": False},
-                  "financials": {"periods": []}})
+                  "financials": {"periods": [], "check": {}}})
 
     def write_csv(self, codes):
         path = os.path.join(self.tmp, "list.csv")
@@ -307,12 +307,13 @@ class TestBatchList(unittest.TestCase):
         self.assertEqual(self.names, ["sh600519"])
         self.assertNotIn("复用 1 只", out)
 
-    def test_row_without_diagnosis_periods_is_recomputed(self):
-        """有 report_src 但缺 financials.periods → 也要重算。
+    def test_row_without_check_basis_is_recomputed(self):
+        """有 report_src 但缺 financials.check → 也要重算。
 
-        第二节第 2 块要用当年半年报对上年半年报做同期比较；旧行没有 periods，若照样复用，
-        页面会一直退回年报对年报，还提示“重跑一次即改用半年报口径”——而续跑
-        根本不会重算。所以把 periods 和 shareholder 一样当成入参完整性的一部分。
+        第 1 块 14 项检查与第 2 块都要用当年半年报对上年半年报；旧行没有
+        periods/check，若照样复用，页面会一直退回年报口径，还提示“重跑一次即
+        改用半年报口径”——而续跑根本不会重算。所以把 periods/check 和
+        shareholder 一样当成入参完整性的一部分。
         """
         results_db.save("select", [{"symbol": "600519", "name": "贵州茅台"}],
                         "2026-11-16", argv="test")
@@ -322,7 +323,7 @@ class TestBatchList(unittest.TestCase):
                         "report_src": results_db.pack_json({
                             "meta": {"code": "sh600519"},
                             "shareholder": {"available": False},
-                            "financials": {"annual": []}})},
+                            "financials": {"periods": []}})},
         }], "2026-11-16", argv="test")
         self.names.clear()
         code, out, _ = self.run_batch(["--from-select", "2026-11-16"])
@@ -342,7 +343,7 @@ class TestBatchList(unittest.TestCase):
                         "report_src": results_db.pack_json({
                             "meta": {"code": "sh600519"},
                             "shareholder": {"available": False},
-                            "financials": {"periods": []}})},
+                            "financials": {"periods": [], "check": {}}})},
         }], "2026-11-15", argv="test")
         self.names.clear()
         code, _, _ = self.run_batch(["--from-select", "2026-11-15"])

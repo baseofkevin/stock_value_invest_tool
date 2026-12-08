@@ -416,6 +416,25 @@ class TestRiskChecks(unittest.TestCase):
                     self.assertEqual(by_key[key].get("status"), "na",
                                      f"金融股的 {key} 应标不适用")
 
+    def test_checks_use_half_year_when_annual_not_out(self):
+        """14 项检查的“同比”必须用当年半年报对上年半年报，不是年报对年报。"""
+        annual = helpers.annual_series(5)              # 2021–2025 年报
+        now = helpers.annual_row(date="2026-06-30", year=2026, revenue=60e8,
+                                 contract_liability=18e8, advance_payment=2e8)
+        prev = helpers.annual_row(date="2025-06-30", year=2025, revenue=50e8,
+                                  contract_liability=10e8, advance_payment=1e8)
+        data = helpers.data_with_annual(annual)
+        data["financials"]["check"] = {
+            "kind": "interim", "label": "2026 半年报 vs 2025 半年报",
+            "series": [prev, now], "now": now, "prev": prev, "prev2": {},
+        }
+        checks = score._risk_checks(data)
+        contract = [c for c in checks if c["key"] == "contract_liability"][0]
+        # 合同负债 18+2=20 亿，占 2026 半年报营收 60 亿 = 33.3%；若还拿 2025 年报
+        # 100 亿营收算，占比会是 20%，同比也会变成对 2024 年报。
+        self.assertIn("20.00 亿", contract["detail"])
+        self.assertIn("33.3%", contract["detail"])
+
     def test_weak_cash_conversion_flags(self):
         """净现比长期 <0.5 → 现金流检查要报出来。"""
         annual = helpers.annual_series(5, ocf=3e8, ocf_ttm=3e8, net_profit=12e8)

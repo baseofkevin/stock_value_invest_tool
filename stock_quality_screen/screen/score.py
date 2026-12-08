@@ -439,9 +439,19 @@ def _margin_improve(data: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
 
 
 def _risk_checks(data: dict[str, Any]) -> list[dict[str, Any]]:
-    ys = _years(data)
-    latest = _latest(data)
-    prev = _prev(data)
+    # 14 项检查的比较期与第二节第 2 块同口径：当年年报已出用年报序列，
+    # 年报未出用当年半年报对上年半年报。`check` 由 compute._check_basis() 生成；
+    # 旧 report_src 没有这个键时退回原来的年报序列，页面会注明旧口径。
+    basis = ((data.get("financials") or {}).get("check") or {})
+    annual_ys = _years(data)
+    ys = [r for r in (basis.get("series") or []) if isinstance(r, dict)]
+    if len(ys) < 2:
+        ys = annual_ys
+    latest = basis.get("now") or _latest(data)
+    prev = basis.get("prev") or _prev(data)
+    prev2 = basis.get("prev2") or (ys[-3] if len(ys) >= 3 else {})
+    # 半年报口径下“连续 2 年”应写成“连续 2 期”，否则一年会对应两个半年报
+    period_unit = "期" if basis.get("kind") == "interim" else "年"
     checks: list[dict[str, Any]] = []
 
     def add(key: str, group: str, name: str, status: str, detail: str,
@@ -456,7 +466,9 @@ def _risk_checks(data: dict[str, Any]) -> list[dict[str, Any]]:
     np_ttm = latest.get("np_ttm") or latest.get("net_profit")
     ocf_ttm = latest.get("ocf_ttm") or latest.get("ocf")
     cash_ni = div(ocf_ttm, np_ttm) if (np_ttm is not None and np_ttm > 0) else None
-    fcf_known = [y.get("fcf") for y in ys if y.get("fcf") is not None]
+    # FCF 负年数是“年报级”持续性判断，始终用年报序列；半年报的 capex 是半年累计，
+    # 和全年 capex 混在一起会把 FCF 算小。
+    fcf_known = [y.get("fcf") for y in annual_ys if y.get("fcf") is not None]
     fcf_neg = sum(1 for v in fcf_known if v <= 0)
     # 金融股 / 缺现金流量表的样本没有可用 FCF，不能写成“0 年中 0 年为负”这种空话
     fcf_txt = (f"FCF {len(fcf_known)} 年中 {fcf_neg} 年为负" if fcf_known
@@ -473,12 +485,12 @@ def _risk_checks(data: dict[str, Any]) -> list[dict[str, Any]]:
             tier = "警惕"
         else:
             tier = "危险"
-        two = [y for y in ys[-2:]
+        two = [y for y in (prev, latest)
                if y.get("net_profit") and y["net_profit"] > 0 and y.get("ocf") is not None]
         low2 = len(two) == 2 and all(y["ocf"] / y["net_profit"] < config.CASH_NI_TWO_YEAR for y in two)
         detail = f"净现比(TTM) {_n(cash_ni)}（{tier}）；{fcf_txt}"
         if low2:
-            detail += "；连续 2 年 < 0.5"
+            detail += f"；连续 2 {period_unit} < 0.5"
         if cash_ni < config.CASH_NI_WEAK or low2 or fcf_neg >= config.FCF_NEGATIVE_YEARS:
             status = "hit"
         elif cash_ni < config.CASH_NI_OK:
@@ -532,7 +544,6 @@ def _risk_checks(data: dict[str, Any]) -> list[dict[str, Any]]:
             status = "clear"
             detail = "需求扩张；" + detail
         elif cl_g is not None and cl_g <= -config.CL_GROWTH_MIN:
-            prev2 = ys[-3] if len(ys) >= 3 else {}
             cl_prev2 = _contract_liab(prev2)
             g2 = _growth(cl_prev, cl_prev2) if cl_prev is not None else None
             if g2 is not None and g2 <= -config.CL_GROWTH_MIN:
@@ -595,8 +606,8 @@ def _risk_checks(data: dict[str, Any]) -> list[dict[str, Any]]:
         detail = (f"存货 {_delta_pct(ig)} vs 营收 {_delta_pct(rg)}（差 {gap * 100:+.1f}pct）；"
                   f"存货占营收 {_p(inv_ratio * 100)}" if gap is not None
                   else f"存货占营收 {_p(inv_ratio * 100)}，增速差无法计算")
-        ig2 = _growth(prev.get("inventory"), ys[-3].get("inventory")) if len(ys) >= 3 else None
-        rg2 = _growth(prev.get("revenue"), ys[-3].get("revenue")) if len(ys) >= 3 else None
+        ig2 = _growth(prev.get("inventory"), prev2.get("inventory")) if prev2 else None
+        rg2 = _growth(prev.get("revenue"), prev2.get("revenue")) if prev2 else None
         gap2 = (ig2 - rg2) if (ig2 is not None and rg2 is not None) else None
         if gap is not None and gap > config.INV_REV_GAP_HIGH:
             status = "hit"

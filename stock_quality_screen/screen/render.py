@@ -666,12 +666,16 @@ def _section_risks(data: dict[str, Any]) -> str:
     summary_html = ""
     if summary:
         summary_html = f'<div class="flags"><b>组合定性</b>　{esc(summary)}</div>'
+    # 14 项检查与第 2 块用同一个比较期：年报已出用年报，没出用当年半年报对上年半年报。
+    # 页面必须把口径写在检查表上方，否则「同比」两个字会被读成年报同比。
+    check_basis = ((data.get("financials") or {}).get("check") or {}).get("label") or "最近年报"
     return f"""
 <section>
   <h2>二、经营质量与风险</h2>
   <h3>1、14 项企业质量信号检查</h3>
-  <p class="muted">分真伪 / 趋势 / 质量 / 安全四组，全部由同一批年报数据计算；
-     未判定不当作通过，通过项折叠在每组末尾。</p>
+  <p class="muted">分真伪 / 趋势 / 质量 / 安全四组，按 <b>{esc(check_basis)}</b> 口径计算
+     （当年年报已出用年报，未出用当年半年报对上年半年报）；未判定不当作通过，
+     通过项折叠在每组末尾。</p>
   <div class="grid">
     <div class="metric"><div class="k">风险检查</div><div class="v">{known} / {len(checks) - na}</div>
       <div class="note">已知 {known} 项；命中 {hits} 项；提示 {watches} 项；数据不足 {unknown} 项；不适用 {na} 项</div></div>

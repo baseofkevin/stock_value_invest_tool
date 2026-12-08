@@ -143,6 +143,14 @@ class TestDiagnosisBlock(unittest.TestCase):
         # 一票否决位的脚注属于第 1 块，不能被挪到第 2 块之后
         self.assertLess(two.find("一票否决位"), second)
 
+    def test_check_block_shows_period_basis(self):
+        """第 1 块要把比较期写在表上方，否则“同比”会被读成年报同比。"""
+        html = render_html(helpers.render_data(financials={
+            "annual": self.ANNUAL, "structure": {},
+            "check": {"kind": "interim", "label": "2026 半年报 vs 2025 半年报"},
+        }))
+        self.assertIn("按 <b>2026 半年报 vs 2025 半年报</b> 口径计算", html)
+
     def test_fallback_without_annual(self):
         html = render_html(helpers.render_data())
         self.assertIn("4象限企业发展趋势解读", html)
