@@ -8,7 +8,7 @@
   <div class="eyebrow">stock_review_assess</div>
   <h1>评估 · 这一批谁值得看</h1>
   <p>
-    先看<b style="color:#fff">超级成长股标识</b>——不亏损、增速、有供需矛盾，
+    先看<b style="color:#fff">超级成长股标识</b>——不亏损、增速，
     在表格里逐条标出来：过、不过、未核实。
     <b>标识不改变分档，也不改变名次</b>，下面的排序还是原来那套
     <b style="color:#fff">赔率分</b>：小市值、估值低位、周期底部、弹性强、有垄断性，
@@ -26,24 +26,36 @@
   <p class="sub">
     这一层是<b>标识</b>，不参与分档、不参与排序，也不把谁从表里拿掉——
     下面「优先研究 / 观察 / 排除」的判断和以前完全一样，还是只看质量。
-    <b>三条都只用数据库里现成的数算</b>：前两条读扣非与同比；供需有两条证据——
-    毛利率环比（营收 − 成本）和合同负债同比（预收款），占一条就算「过」。
+    <b>两条都只用数据库里现成的数算</b>：一条读扣非与归母，一条读单季营收与扣非同比。
     数据缺一季就显示「未核实」，不猜。
     图例：<b style="color:#065f46">✓ 过</b>　<b style="color:#991b1b">✗ 不过</b>　
     <b style="color:#64748b">? 未核实</b>（鼠标停在方块上看具体数值）。
   </p>
-  <div class="cards cards-3">
+  <div class="gate-cards">
     {% for g in review.gate_stats %}
-    <div class="card">
-      <div class="k">{{ g.label }}</div>
-      <div class="v">{{ g.pass }}<span class="muted" style="font-size:13px">/{{ g.total }}</span></div>
-      <div class="s">{{ g.rule }}</div>
-      <div class="s" style="margin-top:6px">
-        过 <b style="color:#0f766e">{{ g.pass }}</b>　
-        不过 <b style="color:#b45309">{{ g.fail }}</b>　
-        未核实 <b style="color:#94a3b8">{{ g.unknown }}</b>
+    <article class="gate-card gate-{{ g.key }}">
+      <div class="gate-top">
+        <div class="gate-name">{{ g.label }}<span>门槛</span></div>
+        <div class="gate-score">
+          <b>{{ g.pass }}</b><span>/{{ g.total }}</span>
+          {% if g.total %}<em>通过率 {{ g.pass_pct }}%</em>{% endif %}
+        </div>
       </div>
-    </div>
+      <p class="gate-rule">{{ g.rule }}</p>
+      <div class="gate-meter" role="img"
+           aria-label="{{ g.label }}：过 {{ g.pass }}，不过 {{ g.fail }}，未核实 {{ g.unknown }}">
+        {% if g.total %}
+        {% if g.pass %}<i class="pass" style="width:{{ g.pass_pct }}%" title="过 {{ g.pass }} 只（{{ g.pass_pct }}%）"></i>{% endif %}
+        {% if g.fail %}<i class="fail" style="width:{{ g.fail_pct }}%" title="不过 {{ g.fail }} 只（{{ g.fail_pct }}%）"></i>{% endif %}
+        {% if g.unknown %}<i class="unknown" style="width:{{ g.unknown_pct }}%" title="未核实 {{ g.unknown }} 只（{{ g.unknown_pct }}%）"></i>{% endif %}
+        {% endif %}
+      </div>
+      <div class="gate-legend">
+        <span><i class="dot pass"></i>过 <b>{{ g.pass }}</b></span>
+        <span><i class="dot fail"></i>不过 <b>{{ g.fail }}</b></span>
+        <span><i class="dot unknown"></i>未核实 <b>{{ g.unknown }}</b></span>
+      </div>
+    </article>
     {% endfor %}
   </div>
   <p class="sub" style="margin-top:12px">
@@ -53,7 +65,7 @@
     <b>{{ review.gate_pending|length }}</b> 只。这些数字只说明"筛得有多严"，
     不影响右边表格里任何一只票的档位。
     {% if review.gate_all_pass == 0 %}
-      全过是 0 说明这一批确实没有三条都干净的票——不用找原因，换一批看。
+      全过是 0 说明这一批确实没有两条都干净的票——不用找原因，换一批看。
     {% endif %}
   </p>
 </section>
@@ -78,6 +90,11 @@
     五项每项 2 分。市值超上限的票即使分够，也只留在下面的「观察」档。
     分数构成悬停在「赔率分」那一格上——哪几项加分、原始值是多少都列出来了；
     Q / 目标价 / 趋势 / V 在「提示」里，不参与这个分数。
+    <b>Q、V 两个数字上也挂了悬停</b>：Q 是质量工具的结论（档位、分项、风险检查），
+    V 是估值工具的结论（历史分位、分项、目标价），各说各的、不互相掺。
+    <b>「基本面底」</b>是估值页「4、企业的基本面底」的结论搬过来的：<b>是</b>＝三条观察
+    都没再恶化，<b>否</b>＝仍在恶化或还没确认，<b>—</b>＝不适用、季度不足或老行没这块明细；
+    悬停看三组观察的具体读数。它只做标注，不参与赔率分。
     「提示」列写的是研究时留意的点，<b>不是不合格项</b>：这一页只排优先级，
     买卖还是自己判断。
   </p>
@@ -95,14 +112,15 @@
     <table class="grid">
       <thead><tr>
         <th class="n">#</th><th>代码</th><th>名称</th><th>东财</th><th>超级成长股标识</th>
-        <th class="n">赔率分</th><th class="n">市值</th>
+        <th class="n">基本面底</th><th class="n">赔率分</th><th class="n">市值</th>
         <th class="n">Q</th><th class="n">V</th>
         <th>周期</th><th>弹性</th><th>垄断</th><th>为什么值得看</th>
       </tr></thead>
       <tbody>
         {% for r in review.buy %}
         {# 结论胶囊的悬停文本由 tips.review() 拼：赔率分怎么来的（五项逐项）、
-           周期/弹性/垄断各自的具体数值。分档规则在 stock_review_assess 里，这里只读。 #}
+           周期/弹性/垄断各自的具体数值。分档规则在 stock_review_assess 里，这里只读。
+           Q / V 两个数字格用同一份里的 tp.q / tp.v：质量工具与估值工具各自下的结论。 #}
         {% set tp = tips.review(r, review.cut, review.score_max) %}
         <tr data-symbol="{{ r.symbol }}">
           <td class="n">{{ r.rank }}</td>
@@ -110,11 +128,13 @@
           <td class="name"><a href="/stock/{{ r.symbol }}">{{ r.name or '—' }}</a></td>
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
           <td>{{ gates_cell(r) }}</td>
+          <td class="n" data-tip="{{ tp.fb_tip }}"><span class="chip {{ tp.fb_tone }}"
+              style="min-width:26px">{{ tp.fb_label }}</span></td>
           <td class="n" data-tip="{{ r.score_text }}"><b>{{ r.score }}</b><span
               class="muted" style="font-size:11px">/{{ review.score_max }}</span></td>
           <td class="n">{{ r.mcap|num(0) if r.mcap is not none else '—' }}</td>
-          <td class="n">{{ r.q|num(1) }}</td>
-          <td class="n">{{ r.v|num(1) }}</td>
+          <td class="n" data-tip="{{ tp.q }}"><span class="num-tip">{{ r.q|num(1) }}</span></td>
+          <td class="n" data-tip="{{ tp.v }}"><span class="num-tip">{{ r.v|num(1) }}</span></td>
           <td>{% if r.cycle.is_cycle %}<span class="chip {{ r.cycle.position|tone }}" data-tip="{{ tp.cycle }}">{{ r.position_cn }}</span>
               {% else %}<span class="chip muted" data-tip="{{ tp.cycle }}">非周期</span>{% endif %}</td>
           <td>{% if r.cycle.elastic %}<span class="chip {{ r.cycle.tone }}"
@@ -159,6 +179,8 @@
     「提示」列不是判决，是研究入口：缺 V、缺周期、周期高位、趋势走弱——每一条
     都能在个股页找到原始结论。想更宽松就把 <code>stock_review_assess/config.py</code> 的
     <code>BUY_CUT</code> 调小，更严格就调大。
+    Q、V 两个数字上停一下，能看到两个工具各自下的结论与分项；「基本面底」那一格
+    停一下，能看到三条观察各自的读数。
   </p>
   {# 点图筛出来的那只（或那一档评级）：和周期页同一套提示条。 #}
   <div class="select-filter" id="review-filter" hidden>
@@ -170,7 +192,7 @@
     <table class="grid">
       <thead><tr>
         <th class="n">#</th><th>代码</th><th>名称</th><th>东财</th><th>评级</th><th>超级成长股标识</th>
-        <th class="n">赔率分</th><th class="n">市值</th>
+        <th class="n">基本面底</th><th class="n">赔率分</th><th class="n">市值</th>
         <th class="n">Q</th><th class="n">V</th>
         <th>周期</th><th>弹性</th><th>垄断</th><th>提示</th>
       </tr></thead>
@@ -186,10 +208,12 @@
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
           <td><span class="chip {{ r.tier_tone }}" data-tip="{{ tp.tier }}">{{ r.tier_label }}</span></td>
           <td>{{ gates_cell(r) }}</td>
+          <td class="n" data-tip="{{ tp.fb_tip }}"><span class="chip {{ tp.fb_tone }}"
+              style="min-width:26px">{{ tp.fb_label }}</span></td>
           <td class="n" data-tip="{{ r.score_text }}"><b>{{ r.score }}</b></td>
           <td class="n">{{ r.mcap|num(0) if r.mcap is not none else '—' }}</td>
-          <td class="n">{{ r.q|num(1) }}</td>
-          <td class="n">{{ r.v|num(1) }}</td>
+          <td class="n" data-tip="{{ tp.q }}"><span class="num-tip">{{ r.q|num(1) }}</span></td>
+          <td class="n" data-tip="{{ tp.v }}"><span class="num-tip">{{ r.v|num(1) }}</span></td>
           <td>{% if r.cycle.is_cycle %}<span class="chip {{ r.cycle.position|tone }}" data-tip="{{ tp.cycle }}">{{ r.position_cn }}</span>{% else %}—{% endif %}</td>
           <td>{% if r.cycle.elastic %}<span class="chip {{ r.cycle.tone }}" data-tip="{{ tp.elastic }}">{{ r.cycle.text }}</span>
               {% else %}<span class="chip muted" data-tip="{{ tp.elastic }}">—</span>{% endif %}</td>
@@ -217,7 +241,7 @@
   <details>
     <summary style="cursor:pointer;font-weight:600;font-size:14px">这一页的打分规则（点开看）</summary>
     <p class="sub" style="margin-top:10px">
-      规则是<b>超级成长股标识（三条）+ 赔率分</b>，两件事分工明确：
+      规则是<b>超级成长股标识（两条）+ 赔率分</b>，两件事分工明确：
       <b>标识只标注</b>（不改档、不排序、不把票拿掉），<b>赔率分只排序</b>
       （分低只排后面，不消失）。
     </p>
@@ -226,37 +250,29 @@
       <tr><th>① 不亏损</th><td>扣非 TTM（凑不齐四季用累计扣非）&gt; 0；最新单季扣非不为负；
         <b>扣非/归母 ≥ 80%</b>——最后这条比"扣非为正"更管用：靠补助、卖资产转正的公司，
         报表上不亏，主业在失血。</td></tr>
-      <tr><th>② 增速</th><td>单季营收同比 ≥ <b>25%</b>，<b>且</b>单季扣非增速 &gt; 营收增速。
-        两条缺一不可：只看营收会选到"增收不增利"的铺货型公司，只看利润会被低基数和
+      <tr><th>② 增速</th><td>单季营收同比 ≥ <b>30%</b>，<b>且</b>单季扣非同比 ≥ <b>30%</b>。
+        两条都要过：只看营收会选到"增收不增利"的铺货型公司，只看利润会被低基数和
         一次性收益骗（+161% 可能是去年同季在亏损）。</td></tr>
-      <tr><th>③ 供需</th><td>两条证据，<b>占一条即可</b>：<br>
-        <b>a. 毛利率环比连升两季</b>：当季 &gt; 上季 &gt; 上上季。涨价或产品结构上移
-        会推高它，降价换量会压低它（<code>OperatingRevenue_Q</code> −
-        <code>OperatingCost_Q</code>）。<br>
-        <b>b. 合同负债同比 ≥ 20%</b>，且合同负债 ≥ 年化营收的 5%：预收款变多
-        说明订单在手、客户肯先付钱（<code>ContractLiability</code>，比的是去年同季，
-        避开 Q4 集中确认的季节性）。占比门槛是必须的——中位公司的合同负债只有
-        年化营收的 2.4%，小基数上翻一倍只是噪声。<br>
-        两条打架（毛利率涨、订单缩）时不下结论，标「未核实」。金融股两条都判不了。</td></tr>
     </table>
 
     <p class="sub" style="margin-top:8px">
-      <b>为什么②是 25% 不是 40%</b>：40% 照字面执行会筛掉用户自己举的那个例子
-      （营收 +33%、扣非 +75%、Q3 扣非 +161%）——模组行业是"老业务价格战拖累总量、
-      新业务爆发"，总量增速天然低于结构增速。所以总量只留 25% 的底线
-      （原来那条"新业务爆发"的门槛因为库里没有新业务收入字段，已经整条去掉）。
-      想回到原口径，把
-      <code>stock_review_assess/config.py</code> 的 <code>GATE2_REV_YOY_MIN</code> 改成 40.0。
+      <b>为什么②是两条 30%，而不是"扣非增速 &gt; 营收增速"</b>：相对比较在低基数下
+      会放行"营收 +2%、扣非 +4%"这种双低增长——扣非确实跑赢了营收，可离超级成长
+      差得远。改成两条绝对线之后，「增收不增利」和「只有利润跑起来、收入没动」
+      都过不去。两个数都在
+      <code>stock_review_assess/config.py</code> 里
+      （<code>GATE2_REV_YOY_MIN</code> / <code>GATE2_CUT_YOY_MIN</code>），
+      想放宽营收那条不必连带改扣非。
     </p>
     <p class="sub" style="margin-top:6px">
-      <b>未核实不否决</b>：工具查不到的事不替人做决定，也不让它冒充通过。第 ③ 条
-      默认就是未核实，如果它挡买入，整页一只都进不来——所以未核实的票可以进
-      「优先研究」，但提示列会一直挂着"还有几条没核实"。
+      <b>未核实不否决</b>：工具查不到的事不替人做决定，也不让它冒充通过。
+      金融股没有营业成本这类情况会落到「未核实」，如果它挡买入，整页一只都进不来——
+      所以未核实的票可以进「优先研究」，但提示列会一直挂着"还有几条没核实"。
     </p>
 
     <table class="kv" style="max-width:900px;margin-top:10px">
       <tr><th>排除</th><td>Q &lt; 45，或命中致命风险（利息保障 &lt; 1、商誉/净资产 &gt; 50% 等）。
-        <b>三条标识都不参与这一档</b>——它们只在表格里做标注。</td></tr>
+        <b>两条标识都不参与这一档</b>——它们只在表格里做标注。</td></tr>
       <tr><th>待补数据</th><td>这一批没有质量结果（工具没跑或这只票失败）。</td></tr>
       <tr><th>观察</th><td>没进「排除」档（Q ≥ 45 且无致命风险），但赔率分不到 {{ review.cut }}；
         或者工具自己判了「回避」/「数据不足」——<b>降档但不排除</b>，理由在「提示」列里。</td></tr>

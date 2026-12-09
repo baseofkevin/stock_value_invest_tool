@@ -259,7 +259,9 @@ def _bar_chart(points: list[dict[str, Any]], *, color: str, unit: str,
     hi *= 1.18
     n = max(1, len(points))
     slot = plot_w / n
-    bar_w = max(4.0, slot * 0.58)
+    # 季度一多（20 年 = 80 根）柱子会挤在一起：柱宽跟着槽位收，最少 1.5px 保证可见
+    bar_w = max(1.5, min(slot * 0.7, 22.0))
+    last_i = n - 1
 
     def x(i: int) -> float:
         return left + slot * i + slot / 2
@@ -278,20 +280,35 @@ def _bar_chart(points: list[dict[str, Any]], *, color: str, unit: str,
     parts.append(f'<line class="axis" x1="{left}" y1="{top + plot_h}" x2="{width - right}" y2="{top + plot_h}" />')
 
     latest_i = max((i for i, p in enumerate(points) if p.get("value") is not None), default=-1)
+    # 角标抽稀：从左往右贪心取，任意两根的横向间距 ≥ LABEL_GAP（viewBox 单位）。
+    # 为什么不用「每隔 k 根画一个」：k 取整会让实际间距小于目标值，100 根柱子时
+    # 最左边那两根直接叠成「00Q202Q3」。贪心＋末尾强制补一根才不会撞。
+    label_gap, show_label_at = 30.0, set()
+    for i in range(n):
+        if not show_label_at or x(i) - x(max(show_label_at)) >= label_gap:
+            show_label_at.add(i)
+    if latest_i >= 0 and latest_i not in show_label_at:
+        show_label_at = {i for i in show_label_at
+                         if x(latest_i) - x(i) >= label_gap}
+        show_label_at.add(latest_i)
     for i, point in enumerate(points):
         value = point.get("value")
         label = point.get("label") or point.get("date") or ""
+        show_label = i in show_label_at
         if value is None:
-            parts.append(f'<text class="tick" x="{x(i):.1f}" y="{height - 8}" '
-                         f'text-anchor="middle" opacity=".55">{esc(label)}</text>')
+            if show_label:
+                parts.append(f'<text class="tick" x="{x(i):.1f}" y="{height - 8}" '
+                             f'text-anchor="middle" opacity=".55">{esc(label)}</text>')
             continue
         yy = y(value)
         bh = max(1.0, top + plot_h - yy)
         parts.append(f'<rect class="bar" x="{x(i) - bar_w / 2:.1f}" y="{yy:.1f}" '
-                     f'width="{bar_w:.1f}" height="{bh:.1f}" rx="2" fill="{color}">'
+                     f'width="{bar_w:.1f}" height="{bh:.1f}" rx="{min(2.0, bar_w / 3):.1f}" '
+                     f'fill="{color}">'
                      f'<title>{esc(label)}：{esc(value_fmt(value))}{esc(unit)}</title></rect>')
-        parts.append(f'<text class="tick" x="{x(i):.1f}" y="{height - 8}" '
-                     f'text-anchor="middle">{esc(label)}</text>')
+        if show_label:
+            parts.append(f'<text class="tick" x="{x(i):.1f}" y="{height - 8}" '
+                         f'text-anchor="middle">{esc(label)}</text>')
         if i == latest_i:
             parts.append(f'<text class="latest" x="{x(i):.1f}" y="{max(top + 11, yy - 5):.1f}" '
                          f'text-anchor="middle" fill="{color}">{esc(value_fmt(value))}</text>')
@@ -837,10 +854,13 @@ def _section_score(data: dict[str, Any]) -> str:
 
 
 def _section_shareholder(data: dict[str, Any]) -> str:
-    """四、股本股东：四张柱状图 + 每张一句结论。
+    """四、股本股东：三张柱状图 + 每张一句结论。
 
-    只展示，不进 Q 分。股东户数与机构持仓回答“筹码在谁手里”，北向/QFII 回答
+    只展示，不进 Q 分。股东户数与机构持仓回答“筹码在谁手里”，北向回答
     “外资在不在”；它们可能互相矛盾（机构增持但北向减持），报告不合成一个总分。
+
+    2026-12-09 按需求方要求：图用库里已有的**全部季度**（不再只画最近 12 季），
+    「境外大型基金（QFII）持仓比例」那张图已删除。
     """
     sh = data.get("shareholder") or {}
     charts = sh.get("charts") or {}
@@ -848,19 +868,20 @@ def _section_shareholder(data: dict[str, Any]) -> str:
         ("institution", "机构持仓比例", "%", lambda v: f"{v:.1f}%", ""),
         ("holder", "股东户数", "万户", lambda v: f"{v:.1f}", "万户"),
         ("north", "北向资金持股比例", "%", lambda v: f"{v:.1f}%", ""),
-        ("qfii", "境外大型基金（QFII）持仓比例", "%", lambda v: f"{v:.1f}%", ""),
     ]
     panels = []
     for key, fallback_title, _unit, fmt, unit in order:
         c = charts.get(key)
         if not c:
             continue
-        chart = _bar_chart(c.get("points") or [], color=c.get("color") or "#1f5f8b",
+        pts = c.get("points") or []
+        title = c.get("title") or fallback_title
+        chart = _bar_chart(pts, color=c.get("color") or "#1f5f8b",
                            unit=unit, value_fmt=fmt,
-                           aria_label=f"{c.get('title') or fallback_title}近 {config.SHAREHOLDER_QUARTERS} 季")
+                           aria_label=f"{title}全部 {len(pts)} 个季度")
         panels.append(
             f'<div class="chart-panel">'
-            f'<h4>{esc(c.get("title") or fallback_title)}</h4>'
+            f'<h4>{esc(title)}</h4>'
             f'{chart}'
             f'<p class="small"><b>结论</b>：{esc(c.get("conclusion") or "—")}</p>'
             f'</div>')
@@ -868,21 +889,21 @@ def _section_shareholder(data: dict[str, Any]) -> str:
         body = ('<p class="small">暂无股东数据：东财接口本次未返回股东户数/机构持仓，'
                 '或该股为次新股。质量分与风险检查不受影响。</p>')
     else:
-        body = f'<div class="chart-grid two">{"".join(panels)}</div>'
+        # 三张图上下各占一整行（2026-12-09 需求）：季度动辄几十上百根，两列并排
+        # 会把柱子压成一条线，宽度让给横轴更值得。
+        body = f'<div class="chart-grid one">{"".join(panels)}</div>'
     notes = "".join(f'<li>{esc(x)}</li>' for x in sh.get("notes") or [])
     asof = sh.get("as_of") or "—"
     return f"""
 <section>
   <h2>四、股本股东</h2>
-  <p class="muted">最近 {config.SHAREHOLDER_QUARTERS} 个季度；数据截至 {esc(asof)}。
-     四张图各看各的，不合成总分：机构持仓看筹码集中度，股东户数看分散/集中，
-     北向与 QFII 看外资行为。</p>
+  <p class="muted">库里已有的全部季度（共 {len(sh.get("series") or [])} 季）；
+     数据截至 {esc(asof)}。三张图各看各的，不合成总分：
+     机构持仓看筹码集中度，股东户数看分散/集中，北向看外资行为。</p>
   {body}
   <p class="small"><b>口径</b>：机构持仓 = 东财 F10 机构合计 / 总股本；股东户数为披露口径，
-     图中换成万户；北向 = 陆股通合计 / 总股本；境外大型基金用 QFII 合计近似，
-     只含机构明细里的 QFII，不含北向，也不等于“所有外资”；QFII 口径可能包含
-     境外基金、主权基金和境外企业，不全是“基金”。QFII 是机构持仓的子集，
-     两张图不能相加。</p>
+     图中换成万户；北向 = 陆股通合计 / 总股本。各来源历史长短不同，缺的季度留空，
+     不插值。</p>
   {('<ul class="small">' + notes + '</ul>') if notes else ''}
 </section>"""
 
@@ -935,7 +956,7 @@ def render_html(data: dict[str, Any]) -> str:
     sources = ("腾讯自选股 WeStock：data_profile / data_quote / data_finance；"
                "东方财富：RPT_F10_FN_MAINOP 主营构成、RPT_F10_FINANCE_GCASHFLOW 资本支出、"
                "RPT_HOLDERNUM_DET 股东户数、RPT_F10_MAIN_ORGHOLD 机构持仓、"
-               "RPT_MAIN_ORGHOLDDETAIL QFII 明细、RPT_MUTUAL_HOLDSTOCKNDATE_STA 北向持股。")
+               "RPT_MUTUAL_HOLDSTOCKNDATE_STA 北向持股。")
     method = (f"质量分 Q：{_weight_text(config.QUALITY_WEIGHTS, config.QUALITY_WEIGHT_TEXT)}；"
               "另 14 条风险检查（含一票否决位）；股本股东只展示，不参与 Q。估值分 V、机构预期与买卖结论"
               "由「估值」工具读取本工具写入结果库的 Q，再结合 V 给出。权重与阈值见 config.py。")

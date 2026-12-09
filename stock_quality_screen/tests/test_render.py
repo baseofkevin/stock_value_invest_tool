@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""报告渲染的回归：五节、无估值章节、利润率图与股本股东四图必须在。
+"""报告渲染的回归：五节、无估值章节、利润率图与股本股东三图必须在。
 
 2026-12-07 拆分时删掉了 V 相关渲染，却漏了 `_margin_chart` 和
 `QUALITY_WEIGHT_TEXT`。看板的实时渲染子进程因此报错，路由静默退回
@@ -78,14 +78,14 @@ class TestQualityRender(unittest.TestCase):
     def test_footer_uses_quality_weight_text(self):
         self.assertIn("质量分 Q：", self.html)
 
-    def test_shareholder_four_charts(self):
+    def test_shareholder_three_charts_without_qfii(self):
+        """2026-12-09 需求方要求：删掉 QFII 图，只留三张。"""
         sh = {"available": True, "as_of": "2026-09-30", "notes": [],
-              "series": [], "charts": {}}
+              "series": [{"date": "2026-09-30", "label": "26Q3"}], "charts": {}}
         for key, title, color in (
                 ("institution", "机构持仓比例", "#1f5f8b"),
                 ("holder", "股东户数", "#b45309"),
-                ("north", "北向资金持股比例", "#0f766e"),
-                ("qfii", "境外大型基金（QFII）持仓比例", "#6d4c9f")):
+                ("north", "北向资金持股比例", "#0f766e")):
             sh["charts"][key] = {
                 "title": title, "color": color, "conclusion": f"{title}结论",
                 "points": [{"date": "2026-06-30", "label": "26Q2", "value": 10.0},
@@ -93,9 +93,55 @@ class TestQualityRender(unittest.TestCase):
             }
         html = render_html(helpers.render_data(shareholder=sh))
         self.assertIn("四、股本股东", html)
-        self.assertEqual(html.count('class="chart-panel"'), 4)
+        self.assertEqual(html.count('class="chart-panel"'), 3)
         self.assertIn("机构持仓比例结论", html)
         self.assertIn("北向资金持股比例结论", html)
+        self.assertNotIn("QFII", html)
+
+    def test_shareholder_charts_stack_one_per_row(self):
+        """2026-12-09 需求：三张柱状图改成上下三行，不再两列并排。
+
+        季度动辄上百根，两列并排会把柱子压成一条线；这里钉的是容器类名
+        （`.chart-grid.one` 是单列，`.two` 才是两列），换回两列就会红。
+        """
+        sh = {"available": True, "as_of": "2026-09-30", "notes": [],
+              "series": [{"date": "2026-09-30", "label": "26Q3"}], "charts": {}}
+        for key, title, color in (
+                ("institution", "机构持仓比例", "#1f5f8b"),
+                ("holder", "股东户数", "#b45309"),
+                ("north", "北向资金持股比例", "#0f766e")):
+            sh["charts"][key] = {
+                "title": title, "color": color, "conclusion": f"{title}结论",
+                "points": [{"date": "2026-09-30", "label": "26Q3", "value": 12.0}],
+            }
+        html = render_html(helpers.render_data(shareholder=sh))
+        self.assertIn('class="chart-grid one"', html)
+        self.assertNotIn('class="chart-grid two"', html)
+
+    def test_axis_labels_never_collide(self):
+        """100 个季度时角标不能叠：「每隔 k 根画一个」会取整到 3 造成 00Q202Q3。"""
+        points = [{"date": f"20{2000 + i // 4}-{(i % 4 + 1) * 3:02d}-30",
+                   "label": f"{(2000 + i // 4) % 100:02d}Q{i % 4 + 1}",
+                   "value": 10.0 + i % 7} for i in range(100)]
+        sh = {"available": True, "as_of": "2026-09-30", "notes": [], "series": [],
+              "charts": {"holder": {"title": "股东户数", "color": "#b45309",
+                                    "conclusion": "户数结论", "points": points}}}
+        html = render_html(helpers.render_data(shareholder=sh))
+        labels = [float(x) for x in re.findall(
+            r'<text class="tick" x="([\d.]+)" y="[\d.]+" text-anchor="middle"', html)]
+        self.assertGreater(len(labels), 5)
+        gaps = [b - a for a, b in zip(sorted(labels), sorted(labels)[1:])]
+        self.assertGreaterEqual(min(gaps), 30.0)     # viewBox 单位，宽度约 22
+
+    def test_shareholder_mentions_all_quarters(self):
+        sh = {"available": True, "as_of": "2026-09-30", "notes": [],
+              "series": [{"date": f"20{i}-09-30", "label": f"{i}Q3"} for i in range(10, 27)],
+              "charts": {"holder": {
+                  "title": "股东户数", "color": "#b45309", "conclusion": "户数结论",
+                  "points": [{"date": f"20{i}-09-30", "label": f"{i}Q3", "value": 10.0}
+                             for i in range(10, 27)]}}}
+        html = render_html(helpers.render_data(shareholder=sh))
+        self.assertIn("全部季度（共 17 季）", html)
 
     def test_old_valuation_decision_is_normalized(self):
         """旧 report_src 里存的是 Q×V 结论，实时渲染必须翻成纯质量结论。"""

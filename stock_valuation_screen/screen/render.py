@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""估值单文件 HTML 渲染：估值与机构预期 + 估值结论 + 跟踪清单。
+"""估值单文件 HTML 渲染：估值与机构预期 + 估值结论。
 
 2026-12-07 从 `stock_quality_screen/screen/render.py` 拆出。报告只画估值/机构预期
-三块，不再画生意本身、风险检查与质量分构成。
+两块（2026-12-09 按需求方要求删掉「三、后续跟踪」），不再画生意本身、风险检查与
+质量分构成。
 """
 from __future__ import annotations
 
@@ -373,6 +374,29 @@ def _valuation_charts(chart: dict[str, Any]) -> str:
 
 
 
+def refresh_derived(data: dict[str, Any]) -> dict[str, Any]:
+    """按**当前代码**重算报告里的派生块，返回一份浅拷贝。
+
+    个股页是实时渲染，但 `report_src` 里的 `fundamental_bottom` 是入库时算好的。
+    只重画模板的话，删观察项/改判据要等下一批跑完才生效，和"实时"不一致。
+    这里用入参里的季度序列重算这一块；旧入参没有季度序列时原样返回，交给
+    渲染器降级。CLI 入库时已经算过，不需要调用这个函数。
+    """
+    points = (((data.get("financials") or {}).get("quarter_series") or {})
+              .get("points") or [])
+    if not points:
+        return data
+    from screen import fundamental_bottom as fb
+    old = data.get("fundamental_bottom") or {}
+    qref = data.get("quality_ref") or {}
+    out = dict(data)
+    if not isinstance(out.get("quality"), dict):
+        out["quality"] = {"not_applicable": bool(
+            old.get("not_applicable") or qref.get("not_applicable"))}
+    out["fundamental_bottom"] = fb.build(out)
+    return out
+
+
 def _fundamental_bottom_html(fb: dict[str, Any]) -> str:
     """第一节第 4 小节的「企业的基本面底」：季度证据表 + 三条观察的判定。
 
@@ -433,7 +457,7 @@ def _fundamental_bottom_html(fb: dict[str, Any]) -> str:
     gtable = (
         '<table><thead><tr><th>观察项</th><th>判定</th><th>当前值</th>'
         f'<th>阈值</th><th>证据</th></tr></thead><tbody>{"".join(grows)}</tbody></table>'
-        '<p class="small">应收/存货增速差直接沿用质量报告第二节的检查结果与阈值；'
+        '<p class="small">「应收+存货/营收(TTM)」看季度同比点差，超过阈值视为膨胀；'
         "「长期」取近 5 年年报净现比中位数，「OCF ≥ 净利润」的目标线为 1.0。</p>"
     )
     return (head + qtable + gtable +
@@ -762,24 +786,87 @@ def _v_method_text(v: dict[str, Any]) -> str:
             "可计分项不足两项时才退回单一口径。")
 
 
-def _display_decision(data: dict[str, Any]) -> dict[str, Any]:
-    """旧 report_src 里的通用缺数据理由，按实际缺的是 V 还是 Q 说清楚。"""
-    d = dict(data.get("decision") or {})
-    if str(d.get("reason") or "") != "质量分或估值分无法计算":
-        return d
-    vs = (data.get("valuation_score") or {}).get("score")
-    qs = (data.get("quality_ref") or {}).get("q")
+# V 分档 → 徽章配色。措辞跟着 score.py::_grade 的分档走，这里不改阈值。
+_V_GRADE_TONE = {
+    "明显低估": "cheap", "低估": "cheap",
+    "合理": "fair",
+    "偏高": "pricey", "明显高估": "pricey",
+}
+
+
+def _part_ratio(part: dict[str, Any]) -> float | None:
+    """分项得分 ÷ 权重：找「最便宜/最贵」的那一项，不受权重大小干扰。"""
+    try:
+        score = float(part.get("score"))
+        cap = float(part.get("max") or 0)
+    except (TypeError, ValueError):
+        return None
+    return score / cap if cap > 0 else None
+
+
+def _valuation_driver(v: dict[str, Any], score: float) -> str:
+    """把 V 的分项读成半句依据：只谈便宜/贵在哪一项，不谈企业好坏。"""
+    parts = [p for p in (v.get("parts") or [])
+             if isinstance(p, dict) and _part_ratio(p) is not None]
+    if not parts:
+        return "由历史估值位置、机构预期与现金底线合成"
+
+    def _one(p: dict[str, Any]) -> str:
+        label = str(p.get("label") or "—")
+        raw = str(p.get("raw") or "").strip()
+        return f"{label}，{raw}" if raw else label
+
+    if len(parts) == 1:
+        # 兜底口径只有一项（历史分位或现金底线），没有可比的两端
+        label = str(parts[0].get("label") or "—")
+        raw = str(parts[0].get("raw") or "").strip()
+        return f"只有「{label}」参与计分" + (f"（{raw}）" if raw else "")
+
+    cheap = max(parts, key=_part_ratio)
+    dear = min(parts, key=_part_ratio)
+    if score >= 65:
+        return f"最便宜的一项是{_one(cheap)}"
+    if score < 50:
+        return f"最贵的一项是{_one(dear)}"
+    return (f"{cheap.get('label')}偏便宜、{dear.get('label')}偏贵，"
+            f"综合落在中段")
+
+
+def _valuation_conclusion(data: dict[str, Any]) -> dict[str, Any]:
+    """第二节的结论：只由估值口径得出，不掺质量分与风险检查。
+
+    2026-12-09 需求方确认：个股页的结论只回答「现在贵不贵」；
+    「买不买」由质量 × 估值的决策矩阵另外算（`data["decision"]` 照旧写进
+    results.db，供批量列表与看板用，本页不展示）。
+    """
+    v = data.get("valuation_score") or {}
+    vs = v.get("score")
+    if v.get("not_applicable"):
+        return {"key": "unknown", "label": "金融股不适用估值分",
+                "reason": "银行/保险/证券的 FCF、有息负债口径与工商企业不可比，"
+                          "本工具不输出 V 分，只展示历史估值位置与机构预期"}
     if vs is None:
-        d["reason"] = "估值分无法计算：历史分位、机构预期、现金底线均不可用"
-    elif qs is None:
-        d["reason"] = "质量分无法计算；先补齐质量初筛"
-    return d
+        return {"key": "unknown", "label": "数据不足，不下结论",
+                "reason": "估值分无法计算：历史分位、机构预期、现金底线均不可用"}
+    try:
+        score = float(vs)
+    except (TypeError, ValueError):
+        return {"key": "unknown", "label": "数据不足，不下结论",
+                "reason": "估值分取值异常，不下结论"}
+    grade = str(v.get("grade") or "").strip()
+    if grade in _V_GRADE_TONE:
+        label = f"估值{grade}"
+    else:
+        label = f"估值 {n(score, 1)} 分"
+    return {"key": _V_GRADE_TONE.get(grade, "fair"), "label": label,
+            "reason": f"V {n(score, 1)} 分（{grade or '未分档'}）："
+                      f"{_valuation_driver(v, score)}；只看估值分，不含企业质量"}
 
 
 def _section_score(data: dict[str, Any]) -> str:
-    """V 分 + 买卖结论。Q 只在第一节展示，不在这节重复。"""
+    """V 分 + 估值结论。结论只由估值口径得出，质量分 Q 不在本页出现。"""
     v = data.get("valuation_score") or {}
-    decision = _display_decision(data)
+    conclusion = _valuation_conclusion(data)
     fc = data.get("forecast") or {}
     vs = v.get("score")
     method = v.get("method") or "institution"
@@ -839,43 +926,23 @@ def _section_score(data: dict[str, Any]) -> str:
     <div class="metric"><div class="k">{card_title}</div><div class="v" data-metric="v">{n(vs, 1)}</div><div class="note">{esc(v.get('grade'))}</div>
       {extra_note}
       {_bar(vs, _score_class(vs))}</div>
-    <div class="metric"><div class="k">结论</div><div class="v" data-metric="conclusion" style="font-size:19px">{esc(decision.get('label'))}</div>
-      <div class="note">{esc(decision.get('reason'))}</div></div>
+    <div class="metric"><div class="k">估值结论</div><div class="v" data-metric="conclusion" style="font-size:19px">{esc(conclusion.get('label'))}</div>
+      <div class="note">{esc(conclusion.get('reason'))}</div></div>
   </div>
   <h3>估值分构成（{esc(method_label)}）</h3>
   <p class="small">{formula_note}</p>
   {f'<p class="small">{esc(v.get("fallback_reason"))}</p>' if fallback else ''}
 {composition_note}  <table><thead><tr><th>维度</th><th>得分 / 100</th><th>权重</th><th>原始值</th></tr></thead><tbody>{''.join(vrows)}</tbody></table>
 {hist_note}
-  <p class="small">数据完整度：机构覆盖 {coverage} 家；可买还需机构覆盖≥3 家、
-     关键风险检查无缺失。</p>
-</section>"""
-
-
-def _section_tracking(data: dict[str, Any]) -> str:
-    rows = []
-    for item in data.get("tracking") or []:
-        rows.append(
-            "<tr>"
-            f"<td>{esc(item.get('metric'))}</td>"
-            f"<td>{esc(item.get('current'))}</td>"
-            f"<td>{esc(item.get('threshold'))}</td>"
-            f"<td>{esc(item.get('frequency'))}</td>"
-            "</tr>"
-        )
-    return f"""
-<section>
-  <h2>三、后续跟踪</h2>
-  <p class="muted">由本次估值/机构预期生成；后续只需核对是否越线。</p>
-  <table><thead><tr><th>指标</th><th>当前值</th><th>阈值</th><th>频率</th></tr></thead>
-  <tbody>{''.join(rows)}</tbody></table>
+  <p class="small">数据完整度：机构覆盖 {coverage} 家；机构预期占 V 的 30%，
+     覆盖不足时按剩余可计分权重归一。</p>
 </section>"""
 
 
 def render_html(data: dict[str, Any]) -> str:
     meta = data["meta"]
-    decision = _display_decision(data)
-    key = decision.get("key", "unknown")
+    conclusion = _valuation_conclusion(data)
+    key = conclusion.get("key", "unknown")
     price = meta.get("price")
     price_text = f"¥ {n(price)}" if price is not None else "价格未取得"
     title = f"{meta.get('name')}（{meta.get('code')}）估值与机构预期"
@@ -885,23 +952,23 @@ def render_html(data: dict[str, Any]) -> str:
     content = f"""
 <div class="hero">
   <h1>{esc(meta.get('name'))} <span style="font-size:15px;opacity:.75">{esc(meta.get('code'))}</span>
-    <span class="badge {esc(key)}">{esc(decision.get('label'))}</span></h1>
+    <span class="badge {esc(key)}" title="只按估值口径判定，不含企业质量">{esc(conclusion.get('label'))}</span></h1>
   <div class="sub">{esc(meta.get('industry'))} · 估值与机构预期 · 只做定量判断</div>
   <div class="price">{price_text}<span style="font-size:13px;font-weight:400;opacity:.8;margin-left:10px">市值 {n(meta.get('market_cap_yi'))} 亿元 · {esc(meta.get('price_basis') or '实时价')}</span></div>
   <div class="meta">{esc(asof_text)} · 数据快照 {esc(meta.get('quote_date') or '—')} · 最新报告期 {esc(meta.get('latest_date') or '—')}</div>
 </div>
 {_section_valuation(data)}
 {_section_score(data)}
-{_section_tracking(data)}
 """
     template = _template_text()
     sources = ("腾讯自选股 WeStock：data_profile / data_quote / data_finance / data_consensus / data_rating；"
                "东方财富：RPT_VALUEANALYSIS_DET 历史估值、RPT_F10_FINANCE_GCASHFLOW 资本支出。")
     method = (f"估值分 V：{_weight_text(config.VALUATION_WEIGHTS, config.VALUATION_WEIGHT_TEXT)}；"
-              "质量分 Q 由企业质量初筛工具计算并写入结果库，估值工具只读取，不重算。"
-              "历史分位、机构预期、现金底线三块按上表权重合成；可计分子项不足两项时，"
-              "历史分位优先、现金底线兜底计算 V。权重与阈值见 config.py。")
-    limits = ("机构覆盖不足 3 家、Q 数据覆盖低于 80%、关键风险检查缺失时，不给出可买；"
+              "报告结论只回答「现在贵不贵」，全部由估值口径得出——"
+              "历史分位、机构预期、现金底线三块按上表权重合成，不掺企业质量与风险检查；"
+              "可计分子项不足两项时，历史分位优先、现金底线兜底计算 V。"
+              "权重与阈值见 config.py。")
+    limits = ("机构覆盖不足时，机构预期部分按剩余可计分权重归一，不把缺失项当 0 分；"
               "金融股与强周期股不适合直接套用 FCF。现金扣除不扣有息负债，"
               "净利润总额为营业收入×净利率的近似值；扣现金 PE 与 3 年现金底线合计占 V 的 20%。")
     if (data.get("fundamental_bottom") or {}).get("available"):

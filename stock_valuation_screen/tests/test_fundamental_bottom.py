@@ -37,7 +37,6 @@ def _points(n: int = 12, **over) -> list[dict]:
             "date": d, "label": f"{d[2:4]}Q{int(d[5:7]) // 3}",
             "revenue_q": 10e8 * (1 + 0.02 * i),
             "deducted_q": 1e8 * (1 + 0.05 * i),
-            "parent_q": 1.1e8 * (1 + 0.05 * i),
             "ocf_q": 0.8e8 * (1 + 0.05 * i),
             "ocf_ttm": 4e8 * (1 + 0.04 * i),
             "np_ttm": 3e8 * (1 + 0.03 * i),
@@ -65,10 +64,6 @@ def _data(points: list[dict] | None = None, **extra) -> dict:
         "financials": {"quarter_series": {"points": points or []},
                        "annual": _annual(), "structure": {},
                        "margin_trend": {"points": [], "count": 0}},
-        "risks": {"checks": [
-            {"key": "ar_gap", "status": "clear", "detail": "应收增速差正常"},
-            {"key": "inventory_gap", "status": "clear", "detail": "存货增速差正常"},
-        ]},
     }
     data.update(extra)
     return data
@@ -226,12 +221,17 @@ class TestGroups(unittest.TestCase):
         checks = r["groups"][1]["checks"]
         self.assertEqual(checks[0]["value_text"], "9.9%")
 
-    def test_risk_status_is_reused(self):
-        data = _data(_points())
-        data["risks"]["checks"][0]["status"] = "hit"
-        r = fb.build(data)
-        self.assertEqual(r["groups"][2]["checks"][0]["status_label"], "异常")
-        self.assertEqual(r["groups"][2]["tone"], "hit")
+    def test_dropped_rows_are_gone(self):
+        """2026-12-09 删掉四行：归母同比、年报 ROE 趋势、应收/存货增速差。"""
+        r = fb.build(_data(_points()))
+        labels = [c["label"] for g in r["groups"] for c in g["checks"]]
+        self.assertNotIn("单季归母净利同比", labels)
+        self.assertNotIn("年报 ROE 趋势", labels)
+        self.assertNotIn("应收增速差", labels)
+        self.assertNotIn("存货增速差", labels)
+        self.assertEqual(len(r["groups"][0]["checks"]), 2)
+        self.assertEqual(len(r["groups"][1]["checks"]), 3)
+        self.assertEqual(len(r["groups"][2]["checks"]), 3)
 
     def test_low_ttm_cash_ni_marks_abnormal(self):
         pts = _points()
@@ -330,6 +330,34 @@ class TestIntegration(unittest.TestCase):
             cash_valuation={"anchors": []}))
         self.assertIn("股价状态小结", none)
         self.assertIn("不适用（股价、市值或现金底线数据不足）", none)
+
+    def test_render_refreshes_stored_block(self):
+        """实时渲染不能照抄入库时那份派生块，要按当前代码重算。"""
+        data = _data(_points())
+        data["fundamental_bottom"] = {
+            "available": True, "not_applicable": False, "rows": [],
+            "groups": [{"label": "旧块", "checks": [
+                {"label": "单季归母净利同比"},
+                {"label": "年报 ROE 趋势"},
+                {"label": "应收增速差"},
+                {"label": "存货增速差"},
+            ]}],
+            "verdict": "旧结论",
+        }
+        out = render.refresh_derived(data)
+        labels = [c["label"] for g in out["fundamental_bottom"]["groups"]
+                  for c in g["checks"]]
+        self.assertNotIn("单季归母净利同比", labels)
+        self.assertNotIn("年报 ROE 趋势", labels)
+        self.assertNotIn("应收增速差", labels)
+        self.assertNotIn("存货增速差", labels)
+        self.assertIn("应收+存货/营收(TTM)", labels)
+        self.assertEqual(data["fundamental_bottom"]["groups"][0]["label"], "旧块")
+
+    def test_render_refresh_without_series_keeps_stored_block(self):
+        """旧入参没有季度序列：不动它，渲染器照旧降级。"""
+        data = {"meta": {}, "fundamental_bottom": {"available": False}}
+        self.assertIs(render.refresh_derived(data), data)
 
     def test_detail_has_block_and_degrades(self):
         full = detail.build_detail(_data(_points(), fundamental_bottom=fb.build(_data(_points()))))

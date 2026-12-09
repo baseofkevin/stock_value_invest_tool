@@ -440,11 +440,144 @@ def top(row: dict) -> dict:
 
 # ---------------------------------------------------------------- 综合评估
 
+
+def _cell_q(item: dict) -> str:
+    """评估页 Q 那一格的悬停：质量工具自己的结论 + 分项。
+
+    只读 `item` 里已带过来的字段（`review._quality()` 从质量 payload 抄的），
+    这里不重新判一次档——「优秀/差」是质量工具的，不是这一层的。
+    """
+    q = item.get("q")
+    if q is None:
+        return _join(["质量分 Q：—",
+                      "这一批没有这只票的质量结果（或 Q 算不出来）",
+                      "重跑一次 quality 就有，质量与风险检查不受影响"])
+    lines = [f"质量分 Q {_num(q)} · 档位「{_txt(item.get('q_grade'))}」"]
+    if item.get("q_conclusion"):
+        lines.append("结论：" + _txt(item["q_conclusion"]))
+    if item.get("q_reason"):
+        lines.append("理由：" + _txt(item["q_reason"]))
+    groups = [g for g in (item.get("q_groups") or []) if isinstance(g, dict)]
+    if groups:
+        lines.append("分项：" + " · ".join(
+            f"{_txt(g.get('label'))} {_num(g.get('score'))}/{_num(g.get('max'), 0)}"
+            for g in groups))
+    if not item.get("q_reason") and item.get("q_coverage") is not None:
+        lines.append(f"数据覆盖 {_num(item['q_coverage'], 0)}%")
+    lines.append("这一格只看企业质量；低于 45 是这一页的排除地板")
+    return _join(lines)
+
+
+def _cell_v(item: dict) -> str:
+    """评估页 V 那一格的悬停：纯估值结论（分档 + 历史分位 + 分项）。
+
+    与个股估值页同一个口径：**不带 Q、不带买卖动作**。`item['conclusion']`
+    是 Q×V 决策（回避 / 观察…），这里刻意不用它，否则等于把质量塞进估值格。
+    """
+    v = item.get("v")
+    if v is None:
+        if item.get("v_not_applicable"):
+            return _join(["估值分 V：— · 金融股不适用",
+                          "银行/保险/券商不套 FCF 与扣现金 PE，估值分不给"])
+        return _join(["估值分 V：—",
+                      "机构覆盖不足，历史分位与现金底线也不可用，估值分算不出来",
+                      "个股估值页会写明缺的是哪一块，缺 V 不扣这一页的分"])
+    head = f"估值分 V {_num(v)} · 档位「{_txt(item.get('v_grade'))}」"
+    if item.get("v_method"):
+        head += f"（{_txt(item['v_method'])}）"
+    lines = [head]
+    hist = item.get("v_hist") or {}
+    mets = [m for m in (hist.get("metrics") or []) if isinstance(m, dict)]
+    if mets:
+        line = "历史分位：" + " · ".join(
+            f"{_txt(m.get('label'))} P{_num(m.get('percentile'), 0)}" for m in mets)
+        tail = []
+        if hist.get("median_percentile") is not None:
+            tail.append(f"中位 P{_num(hist['median_percentile'], 0)}")
+        for key in ("grade", "verdict"):
+            if hist.get(key):
+                tail.append(_txt(hist[key]))
+        if tail:
+            line += "（" + " · ".join(tail) + "）"
+        lines.append(line)
+    parts = [p for p in (item.get("v_parts") or []) if isinstance(p, dict)]
+    if parts:
+        # 一项一行：得分/权重 + 原始值。挤成一行会读不动（六项 raw 都带括号）。
+        lines.append("分项（得分/权重）：")
+        for part in parts:
+            raw = _txt(part.get("raw"), "")
+            lines.append(
+                f"  · {_txt(part.get('label'))} "
+                f"{_num(part.get('score'))}/{_num(part.get('weight'), 0)}"
+                + (f"（{raw}）" if raw else ""))
+    if item.get("v_coverage") is not None:
+        lines.append(f"机构覆盖 {_num(item['v_coverage'], 0)} 家"
+                     "（少于 3 家时机构预期只当参考）")
+    lines.append("只看估值分，不含企业质量——买卖判断看评级档，不是这一格")
+    return _join(lines)
+
+
+def _cell_fb(item: dict) -> tuple[str, str, str]:
+    """「基本面底」那一格 → `(显示字, 色调, 悬停全文)`。
+
+    判据是估值工具「4、企业的基本面底」的 `verdict_tone`，这里只翻译成
+    **是 / 否 / —** 三个字：
+
+    * `clear`（三条观察都没有继续恶化）→ 是；
+    * `hit`（仍在恶化/异常）/ `watch`（方向不明、尚未确认）→ 否；
+    * 不适用、季度不足、老行没有这块明细 → —（灰），悬停说清是哪一种。
+
+    「方向不明」也算「否」：这一列问的是"基本面底确认了吗"，没确认就不是是；
+    但要区分"确认恶化"和"还没确认"，差别写在悬停里，不靠一个字承担。
+    """
+    fb = item.get("fb") or {}
+    if not fb.get("available"):
+        if fb.get("not_applicable"):
+            return ("—", "muted", _join([
+                "基本面底：不适用",
+                "金融股不套这套口径（单季经营现金流、应收与存货不可比）"]))
+        lines = ["基本面底：没有明细"]
+        if fb.get("reason"):
+            lines.append("原因：" + _txt(fb["reason"]))
+        lines.append("老行（2026-12 以前）里没有这块，重跑一次 valuation 就有")
+        return ("—", "muted", _join(lines))
+
+    tone = str(fb.get("tone") or "")
+    label = {"clear": "是", "hit": "否", "watch": "否"}.get(tone, "—")
+    head = {"clear": "确认止跌", "hit": "仍在恶化 / 有异常",
+            "watch": "尚未确认", "unknown": "数据不足"}.get(tone, "—")
+    lines = [f"基本面底：{head}"
+             + (f"　截至 {_txt(fb['as_of'])}" if fb.get("as_of") else "")]
+    if fb.get("verdict"):
+        lines.append("结论：" + _txt(fb["verdict"]))
+    for group in fb.get("groups") or []:
+        if not isinstance(group, dict):
+            continue
+        lines.append(f"{_txt(group.get('label'))} · {_txt(group.get('status'))}")
+        for check in (group.get("checks") or [])[:3]:
+            if not isinstance(check, dict):
+                continue
+            value = _txt(check.get("value"))
+            bit = f"  · {_txt(check.get('label'))} {value}"
+            # 「数据不足（数据不足）」这种重复没意义，状态和读数一样就不再加括号
+            status = _txt(check.get("status"), "")
+            if status and status not in value:
+                bit += f"（{status}）"
+            if check.get("detail"):
+                bit += "　" + _txt(check["detail"])
+            lines.append(bit)
+    lines.append("判据来自估值页「4、企业的基本面底」，只看边际方向，"
+                 "不参与赔率分，也不进 Q / V")
+    return (label, "good" if tone == "clear" else "warn", _join(lines))
+
+
 def review(item: dict, cut=None, score_max=None) -> dict:
-    """评估页一只票 → `{tier, cycle, elastic, moat}`。
+    """评估页一只票 → `{tier, cycle, elastic, moat, q, v, fb_*}`。
 
     `item` 就是 `review.build()` 里那一项（纯 dict，已经算好），这里只拼文字：
     分档规则和加减分**在 `stock_review_assess` 里**，这一层一个字都不重新判。
+    `q` / `v` 是表里 Q、V 两个数字格的悬停文本；`fb_label / fb_tone / fb_tip`
+    是「基本面底」那一格的字、色调与悬停全文（都按 2026-12-09 的需求加）。
     """
     tier = _txt(item.get("tier_label"))
     lines = [f"评级：{tier}"]
@@ -537,8 +670,11 @@ def review(item: dict, cut=None, score_max=None) -> dict:
             "annotation 表里没有这只票，还没核实过，0 分",
         ])
 
+    fb_label, fb_tone, fb_tip = _cell_fb(item)
     return {"tier": tier_text, "cycle": cycle_text,
-            "elastic": elastic_text, "moat": moat_text}
+            "elastic": elastic_text, "moat": moat_text,
+            "q": _cell_q(item), "v": _cell_v(item),
+            "fb_label": fb_label, "fb_tone": fb_tone, "fb_tip": fb_tip}
 
 
 #: 「为什么值得看」那一列的胶囊。key 与 `review._highlights()` 里的一致，

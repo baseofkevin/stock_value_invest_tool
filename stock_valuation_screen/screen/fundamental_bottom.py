@@ -12,11 +12,15 @@
 两者口径相关但结论不同，混进 `_risk_checks()` 会让 14 项检查变成 17 项，
 `validate.py` 与看板的「风险检查 14 条」都要跟着改。
 
-## 三条观察（图片里的 ④ 护城河已删除）
-1. 盈利与现金流止跌：单季扣非、单季归母、OCF(TTM) 的同比方向；
-2. ROE 与利润率稳住：ROETTM、年报 ROE 趋势、单季毛利率/净利率同比点差；
-3. 应收存货不膨胀 + 长期 OCF ≥ 净利润：复用第二节三条风险检查 + 季度
-   (应收+存货)/营收(TTM) 同比 + 近 5 年年报净现比。
+## 三条观察（2026-12-09 精简后的口径）
+1. 盈利与现金流止跌：单季扣非、OCF(TTM) 的同比方向；
+2. ROE 与利润率稳住：ROETTM、单季毛利率/净利率同比点差；
+3. 应收存货不膨胀 + 长期 OCF ≥ 净利润：季度 (应收+存货)/营收(TTM) 同比
+   + 近 5 年年报净现比。
+
+这一版删掉了「单季归母净利同比」「年报 ROE 趋势」「应收增速差」「存货增速差」
+四行：它们要么与扣非/ROETTM 重复，要么把第二节风险检查的结论搬过来、读起来
+像同一条证据出现了两遍。
 
 市占率、定价权、客户留存等护城河判定**不做**：库里没有行业总量与客户数据，
 代理指标会让人误读成「护城河没破」的结论，因此整条不留、也不留占位。
@@ -207,10 +211,9 @@ def _empty(reason: str, status: str = "unknown") -> dict[str, Any]:
 # ---------------------------------------------------------------- 三组判定
 
 def _profit_cash(points: list[dict[str, Any]]) -> dict[str, Any]:
-    """① 单季扣非 / 单季归母 / OCF(TTM) 的同比方向。"""
+    """① 单季扣非 / OCF(TTM) 的同比方向。"""
     specs = (
         ("单季扣非净利同比", "deducted_q", True),
-        ("单季归母净利同比", "parent_q", True),
         ("经营现金流(TTM)同比", "ocf_ttm", True),
     )
     checks, statuses = [], []
@@ -235,9 +238,8 @@ def _profit_cash(points: list[dict[str, Any]]) -> dict[str, Any]:
     }}
 
 
-def _returns_margin(points: list[dict[str, Any]],
-                    annual: list[dict[str, Any]]) -> dict[str, Any]:
-    """② ROETTM / 年报 ROE 趋势 / 单季毛利率、净利率同比点差。"""
+def _returns_margin(points: list[dict[str, Any]]) -> dict[str, Any]:
+    """② ROETTM / 单季毛利率、净利率同比点差。"""
     checks: list[dict[str, Any]] = []
     statuses: list[str] = []
 
@@ -255,19 +257,6 @@ def _returns_margin(points: list[dict[str, Any]],
                   f"（{roe_now - roe_prev:+.1f}pct）")
     checks.append(_check("ROE(TTM)", val, f"≥ 上年同季 −{config.FB_ROE_SLIP_MAX:g}pct",
                          st, detail))
-    statuses.append(st)
-
-    # 年报 ROE：最近 3 年连续下滑视为系统性走弱
-    roe_year = [to_num(y.get("roe")) for y in annual[-3:]] if len(annual) >= 3 else []
-    if len(roe_year) == 3 and all(v is not None for v in roe_year):
-        falling = all(roe_year[i] < roe_year[i - 1] for i in range(1, 3))
-        st = "weak" if falling else "stable"
-        detail = ("近 3 年年报 ROE " + " → ".join(pct(v) for v in roe_year)
-                  + ("，连续下滑" if falling else "，未连续下滑"))
-        val = pct(roe_year[-1])
-    else:
-        st, val, detail = "unknown", "—", "年报 ROE 不足 3 年，不判系统性下滑"
-    checks.append(_check("年报 ROE 趋势", val, "不连续 3 年下滑", st, detail))
     statuses.append(st)
 
     # 单季毛利率 / 净利率：用点差，不用增速（30%→31% 是 +1pct，不是 +3.3%）
@@ -288,21 +277,11 @@ def _returns_margin(points: list[dict[str, Any]],
                   "单季口径，并且按上年同季比较。")
 
 
-def _balance_cash(points: list[dict[str, Any]], annual: list[dict[str, Any]],
-                  risks: dict[str, Any]) -> dict[str, Any]:
-    """③ 复用第二节三条风险检查 + 季度占款比同比 + 长期净现比。"""
-    by_key = {c.get("key"): c for c in (risks.get("checks") or [])}
-    risk_status = {"hit": "abnormal", "watch": "alert", "clear": "clean",
-                   "unknown": "unknown", "na": "na"}
+def _balance_cash(points: list[dict[str, Any]],
+                  annual: list[dict[str, Any]]) -> dict[str, Any]:
+    """③ 季度占款比同比 + 长期净现比。"""
     checks: list[dict[str, Any]] = []
     statuses: list[str] = []
-
-    for key, label in (("ar_gap", "应收增速差"), ("inventory_gap", "存货增速差")):
-        c = by_key.get(key) or {}
-        st = risk_status.get(c.get("status") or "", "unknown")
-        checks.append(_check(label, LABEL[st], "与第二节同阈值", st,
-                             c.get("detail") or "第二节无此检查"))
-        statuses.append(st)
 
     # (应收 + 应收款项融资 + 存货) / 营收(TTM)：同比点差超过阈值视为膨胀
     ratios = _ratio_series(points)
@@ -363,7 +342,7 @@ def _balance_cash(points: list[dict[str, Any]], annual: list[dict[str, Any]],
 
     return _group(_GROUP_DEFS[2][0], _GROUP_DEFS[2][1], _GROUP_DEFS[2][2],
                   statuses, "clean", checks,
-                  "应收/存货增速差直接沿用第二节检查结果与阈值，不另设一套口径；"
+                  "（应收+存货）/营收(TTM) 看季度同比点差，超过阈值视为膨胀；"
                   "「长期」看近 5 年年报中位数，「OCF ≥ 净利润」的目标线为 1.0。")
 
 
@@ -426,10 +405,9 @@ def build(data: dict[str, Any] | None) -> dict[str, Any]:
         return _empty(f"季度序列仅 {len(points)} 期，少于 {config.FB_MIN_QUARTERS} 期，不判定")
 
     annual = sorted(fin.get("annual") or [], key=lambda x: x.get("year") or 0)
-    risks = data.get("risks") or {}
     pc = _profit_cash(points)
-    groups = [pc["group"], _returns_margin(points, annual),
-              _balance_cash(points, annual, risks)]
+    groups = [pc["group"], _returns_margin(points),
+              _balance_cash(points, annual)]
     verdict, tone = _verdict(groups)
     last = points[-1]
     return {

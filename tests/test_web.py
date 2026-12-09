@@ -116,7 +116,22 @@ def _save_demo(db_path: str, date: str = "2026-11-13", kind: str = "batch") -> N
                                     "pb": 0.65, "profit_yi": 96.7,
                                     "profit_yoy": -6.5}]},
              "cash_valuation": {"available": False},
-             "fundamental_bottom": {"available": False},
+             # 形状照抄 `stock_valuation_screen/screen/fundamental_bottom.py`
+             # （`_save_demo` 只是一条流水的样例，这里的结论是「尚未确认」）
+             "fundamental_bottom": {
+                 "available": True, "not_applicable": False, "reason": "",
+                 "as_of": "2026-09-30（26Q3）",
+                 "verdict": "盈利/现金流仍在恶化，或应收存货、现金含量有异常："
+                            "基本面底尚未确认。",
+                 "verdict_tone": "hit",
+                 "groups": [{"label": "① 盈利与现金流止跌",
+                             "status_label": "仍在恶化", "tone": "hit",
+                             "headline": "仍在恶化 / 有异常",
+                             "checks": [{"label": "单季扣非净利同比",
+                                         "status_label": "仍在恶化", "tone": "hit",
+                                         "value_text": "-31.0%",
+                                         "threshold_text": "连续 3 季同比不再走低",
+                                         "detail": "近 3 季 -5.0%、-12.0%、-31.0%"}]}]},
              "tracking": [{"metric": "PE 分位", "current": "79%",
                            "threshold": "< 80%", "frequency": "每月"}],
              "decision": {"label": "观察",
@@ -836,6 +851,89 @@ class TestStockHistorySections(WebCase):
         self.assertNotIn("结论怎么变的", html)
         self.assertNotIn('id="hist"', html)
 
+class TestReviewQvTips(WebCase):
+    """评估页 Q / V 两个数字格：鼠标停上去看工具自己的结论。
+
+    数字本身不带语义，所以整句挂在 `data-tip` 上；这条钉的是**模板真的挂了**
+    （渲染层漏了 data-tip 就完全没有提示，页面看着一切正常）。
+    """
+
+    def test_cells_carry_conclusions(self):
+        html = self.client().get("/review").get_data(as_text=True)
+        self.assertIn('data-tip="质量分 Q 54.4', html)
+        self.assertIn("结论：质量中等", html)            # 质量工具的结论
+        self.assertIn("分项：资本回报 20.0/30", html)     # Q 分项（demo 只有一组）
+        self.assertIn('data-tip="估值分 V 67.0', html)
+        self.assertIn("机构目标价空间 26.8/40（目标价 7.47 元（+20.9%））", html)
+        self.assertIn("只看估值分，不含企业质量", html)
+        # Q×V 那条理由（demo 的 valuation.reason）不许混进 V 格
+        self.assertNotIn("现金流质量待观察", html)
+
+
+class TestReviewFundamentalBottom(WebCase):
+    """`/review` 的「基本面底」列（2026-12-09 加）：是 / 否 / —，悬停看三组观察。
+
+    判据只在估值工具里（`fundamental_bottom.py` 的 `verdict_tone`），看板这层
+    只把它翻成一个字。这里钉三件事：列在「赔率分」前面、字跟着 tone 走、
+    悬停里真有读数。
+    """
+
+    def test_column_sits_before_odds_score(self):
+        html = self.client().get("/review").get_data(as_text=True)
+        # demo 那只市值 1346 亿，只进「观察」档 → 只有全表；两张表用的是同一个表头片段
+        self.assertGreaterEqual(html.count(">基本面底<"), 1)
+        self.assertLess(html.index('<th class="n">基本面底</th>'),
+                        html.index('<th class="n">赔率分</th>'))
+
+    def test_negative_verdict_renders_and_explains(self):
+        html = self.client().get("/review").get_data(as_text=True)
+        self.assertIn('data-tip="基本面底：仍在恶化 / 有异常', html)
+        self.assertIn("尚未确认。", html)                      # 工具的结论原句
+        self.assertIn("① 盈利与现金流止跌 · 仍在恶化", html)
+        self.assertIn("单季扣非净利同比 -31.0%（仍在恶化）", html)
+        self.assertIn("近 3 季 -5.0%、-12.0%、-31.0%", html)
+        self.assertIn("不参与赔率分", html)
+
+    def test_supply_gate_is_gone_from_the_page(self):
+        """第 ③ 条「供需」2026-12-09 整条下线：页面上一个字都不该留。"""
+        html = self.client().get("/review").get_data(as_text=True)
+        self.assertNotIn("供需", html)
+        # 标识那一格只剩两枚（盈利 / 增速）
+        cells = re.findall(r'<span class="gates">(.*?)</span>', html, re.S)
+        self.assertTrue(cells)
+        for cell in cells:
+            self.assertEqual(cell.count("<b class="), 2)
+            self.assertIn("盈利", cell)
+            self.assertIn("增速", cell)
+
+    def test_missing_detail_degrades_to_dash(self):
+        """没有基本面底明细（老行 / 季度不足）→ 「—」，且说清为什么。"""
+        from web import tips
+        item = {"tier_label": "观察", "q": 70.0, "v": 60.0,
+                "fb": {"available": False, "not_applicable": False,
+                       "reason": "季度序列仅 4 期，少于 6 期，不判定"}}
+        tp = tips.review(item, 6, 10)
+        self.assertEqual(tp["fb_label"], "—")
+        self.assertEqual(tp["fb_tone"], "muted")
+        self.assertIn("季度序列仅 4 期", tp["fb_tip"])
+        self.assertIn("重跑一次 valuation", tp["fb_tip"])
+
+    def test_clear_is_yes_and_watch_is_no(self):
+        from web import tips
+        clear = tips.review({"tier_label": "观察", "fb": {
+            "available": True, "tone": "clear", "as_of": "2026-09-30",
+            "verdict": "三条观察均未见继续恶化。", "groups": []}}, 6, 10)
+        self.assertEqual((clear["fb_label"], clear["fb_tone"]), ("是", "good"))
+        self.assertIn("确认止跌", clear["fb_tip"])
+
+        watch = tips.review({"tier_label": "观察", "fb": {
+            "available": True, "tone": "watch", "as_of": "2026-09-30",
+            "verdict": "部分指标走弱或方向不明，尚未确认止跌。",
+            "groups": []}}, 6, 10)
+        self.assertEqual((watch["fb_label"], watch["fb_tone"]), ("否", "warn"))
+        self.assertIn("尚未确认", watch["fb_tip"])
+
+
 class TestLabels(WebCase):
     """枚举 → 中文。库里存英文，页面上必须写中文。"""
 
@@ -874,12 +972,15 @@ class TestReviewRules(unittest.TestCase):
              is_cycle=False, position="", elastic="strong", elasticity=5.0,
              mcap=120.0, pct_pe=30.0, pct_pb=20.0, pct_ps=25.0, trend_hit=None,
              upside=0.25, pos250=-0.20, momentum="低位·走平", earnings="加速",
-             pe_pct=30.0, in_select=True, detail=True):
+             pe_pct=30.0, in_select=True, detail=True, q_conclusion=None):
         """一条合并行。
 
         默认参数刻意配成「6 分」（市值 2 + 估值 2 + 弹性 2），
         正好在 `BUY_CUT = 6` 上——绝大多数用例只想验别的规则，不该被基础分
         顺手拦下。要验某一项就自己传参。
+
+        `q_conclusion` 只有「质量行的结论和估值行的结论不一样」时才会传：
+        真实库里前者是「质量中等」这类，后者是 Q×V 决策（观察/回避）。
         """
         quality = {}
         valuation = {}
@@ -914,7 +1015,7 @@ class TestReviewRules(unittest.TestCase):
                     "decision": {"label": conclusion, "reason": reason},
                 }
             quality = {"symbol": "sh600000", "name": "测试", "q": q,
-                       "q_grade": "", "conclusion": conclusion,
+                       "q_grade": "", "conclusion": q_conclusion or conclusion,
                        "reason": reason, "risks_hit": 0, "risks_known": 14,
                        "data": {"payload": qpayload}}
             valuation = {"symbol": "sh600000", "name": "测试", "q": q,
@@ -1072,6 +1173,44 @@ class TestReviewRules(unittest.TestCase):
         item = review.evaluate(self._row(mcap=40.0))
         self.assertIn("市值小 +2", item["score_text"])
         self.assertIn("40 亿", item["score_text"])
+
+    # ---------------------------------------------------------- Q / V 两格的悬停
+
+    def test_q_cell_shows_the_quality_conclusion(self):
+        """Q 那一格要挂**质量工具自己的**结论，不是 Q×V 决策。"""
+        from web import review, tips
+        item = review.evaluate(self._row(q=54.4, conclusion="观察",
+                                        q_conclusion="质量中等"))
+        text = tips.review(item, 6, 10)["q"]
+        self.assertIn("质量分 Q 54.4", text)
+        self.assertIn("档位「", text)
+        self.assertIn("结论：质量中等", text)
+        self.assertNotIn("结论：观察", text)      # 那是估值的 Q×V 决策，不进 Q 格
+        self.assertIn("低于 45", text)           # 硬地板说明还得有
+
+    def test_v_cell_is_valuation_only(self):
+        """V 那一格只谈估值：分档、历史分位、分项、目标价，不带 Q、不带买入动作。"""
+        from web import review, tips
+        item = review.evaluate(self._row(q=54.4, v=67.0, conclusion="观察",
+                                        reason="估值便宜，但现金流质量待观察"))
+        text = tips.review(item, 6, 10)["v"]
+        self.assertIn("估值分 V 67.0", text)
+        self.assertIn("历史分位：PE(TTM) P30 · PB P20 · PS(TTM) P25", text)
+        self.assertIn("机构目标价空间", text)
+        self.assertIn("目标价 10.00 元（+25.0%）", text)
+        self.assertIn("只看估值分，不含企业质量", text)
+        self.assertNotIn("质量分 Q", text)
+        self.assertNotIn("现金流质量待观察", text)   # Q×V 的理由不进估值格
+        self.assertNotIn("推荐买入", text)
+
+    def test_qv_cells_degrade_when_missing(self):
+        """没有 Q / V 时说清缺什么，不留空白气泡。"""
+        from web import review, tips
+        item = review.evaluate(self._row(conclusion=None))
+        tp = tips.review(item, 6, 10)
+        self.assertIn("没有这只票的质量结果", tp["q"])
+        self.assertIn("估值分 V：—", tp["v"])
+        self.assertIn("算不出来", tp["v"])
 
     def test_five_factors_are_equal(self):
         """五项同权：全占=10；4 项=8，3 项=6，不会倒挂。"""

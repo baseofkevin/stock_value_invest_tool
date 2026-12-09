@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"      # 1.3.0：单股报告结论改为纯估值口径（不再掺质量分 Q）
 
 PROJECT_DIR = Path(__file__).resolve().parent      # stock_valuation_screen/
 HUB_DIR = PROJECT_DIR.parent                       # stock_value_invest_tool/

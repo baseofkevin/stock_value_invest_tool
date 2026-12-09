@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""股本股东：季度对齐、断档留空、四句结论。"""
+"""股本股东：季度对齐、断档留空、全部季度不截断、三句结论。"""
 import unittest
 
 from tests import helpers  # noqa: F401  —— 把项目根塞进 sys.path
@@ -43,9 +43,12 @@ class TestShareholder(unittest.TestCase):
         # 24Q2 的户数取季度内最后一条（06-30 的 105000），不是 05-31 的 110000
         p = next(x for x in sh["series"] if x["label"] == "24Q2")
         self.assertAlmostEqual(p["holder_num"], 10.5)
-        # QFII 同一报告期两家合计 5.0
-        latest = sh["charts"]["qfii"]["latest"]
-        self.assertAlmostEqual(latest["value"], 5.0)
+
+    def test_qfii_chart_is_gone(self):
+        """2026-12-09 需求方要求删掉 QFII 柱状图，数据仍可留在原始 payload 里。"""
+        sh = build_shareholder(raw())
+        self.assertNotIn("qfii", sh["charts"])
+        self.assertEqual(set(sh["charts"]), {"institution", "holder", "north"})
 
     def test_institution_and_holder_conclusions(self):
         sh = build_shareholder(raw())
@@ -69,11 +72,31 @@ class TestShareholder(unittest.TestCase):
         self.assertNotIn("26Q4", labels)
         self.assertEqual(sh["as_of"], "2026-09-30")
 
-    def test_qfii_zero_when_source_has_rows(self):
-        data = raw()
-        data["qfii"] = [{"date": "2024-06-30", "name": "A", "ratio": 1.0}]
+    def test_all_quarters_are_kept_not_just_twelve(self):
+        """2026-12-09：库里有多少季度画多少，不再截到 12 个。"""
+        inst, holder = [], []
+        for year in range(2012, 2027):
+            for month in (3, 6, 9, 12):
+                day = f"{year}-{month:02d}-{'31' if month == 12 else '30'}"
+                inst.append({"date": day, "ratio": 40.0})
+                holder.append({"date": day, "holder_num": 100000})
+        sh = build_shareholder({"institution": inst, "holder_num": holder})
+        self.assertEqual(len(sh["series"]), 15 * 4)
+
+    def test_holder_history_longer_than_institution_is_kept(self):
+        """股东户数能追到 20 年、机构持仓只有 6 年：早年的户数季度也要留下。"""
+        data = {
+            "holder_num": [{"date": f"{y}-09-30", "holder_num": 100000}
+                           for y in range(2010, 2027)],
+            "institution": [{"date": f"{y}-09-30", "ratio": 40.0}
+                            for y in range(2020, 2027)],
+        }
         sh = build_shareholder(data)
-        self.assertAlmostEqual(sh["charts"]["qfii"]["latest"]["value"], 0.0)
+        self.assertEqual(sh["series"][0]["date"], "2010-09-30")
+        self.assertEqual(len(sh["series"]), 17)
+        # 早年只有户数，机构那几根是空的
+        self.assertIsNone(sh["series"][0]["institution_ratio"])
+        self.assertAlmostEqual(sh["series"][0]["holder_num"], 10.0)
 
     def test_empty_is_unavailable(self):
         sh = build_shareholder({})

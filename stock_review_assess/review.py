@@ -76,6 +76,45 @@ def _num(value):
         return None
 
 
+def _fundamental_bottom(vdetail: dict) -> dict:
+    """估值 payload 里的「4、企业的基本面底」→ 列表那一列要的几行。
+
+    2026-12-09 起 `/review` 多一列「基本面底」：判据直接用估值工具算好的
+    `verdict_tone`（`clear` 才算确认），这里只搬字段、不重判一次——
+    阈值和三条观察的合成规则都在 `stock_valuation_screen/screen/fundamental_bottom.py`。
+
+    返回 `available=False` 时页面显示「—」：老行没有这块明细、季度不足 6 期、
+    金融股口径不适用，都落在这里，`reason` 说清是哪一种。
+    """
+    fb = (vdetail or {}).get("fundamental_bottom") or {}
+    if not fb or not fb.get("available"):
+        return {"available": False,
+                "not_applicable": bool(fb.get("not_applicable")),
+                "reason": fb.get("reason") or "",
+                "verdict": "", "tone": "", "as_of": "", "groups": []}
+    return {
+        "available": True,
+        "not_applicable": bool(fb.get("not_applicable")),
+        "reason": fb.get("reason") or "",
+        "verdict": fb.get("verdict") or "",
+        "tone": fb.get("verdict_tone") or "",
+        "as_of": fb.get("as_of") or "",
+        "groups": [{"label": g.get("label") or "",
+                    "status": g.get("status_label") or "",
+                    "tone": g.get("tone") or "",
+                    "headline": g.get("headline") or "",
+                    "checks": [{"label": c.get("label") or "",
+                                "status": c.get("status_label") or "",
+                                "tone": c.get("tone") or "",
+                                "value": c.get("value_text") or "",
+                                "threshold": c.get("threshold_text") or "",
+                                "detail": c.get("detail") or ""}
+                               for c in (g.get("checks") or [])
+                               if isinstance(c, dict)]}
+                   for g in (fb.get("groups") or []) if isinstance(g, dict)],
+    }
+
+
 def _quality(row) -> dict:
     """合并质量行与估值行：Q/风险来自质量，V/结论/历史分位来自估值。
 
@@ -85,11 +124,15 @@ def _quality(row) -> dict:
     质量 `detail`（`stock_quality_screen/screen/detail.py`）：
         risks[]  —— [{group, name, status: hit/watch/unknown/clear}]
         fatal[]  —— 致命项原文
+        q.groups[] —— [{label, score, max}]（Q 的分子项）
 
     估值 `detail`（`stock_valuation_screen/screen/detail.py`）：
         v.historical.metrics[] —— [{key: pe/pb/ps, label, percentile}]
         v.parts[]              —— [{label: 机构目标价空间, raw}]
         decision               —— {label, reason}
+
+    `conclusion` / `reason` 取的是**估值行**的（那是 Q×V 决策），但 Q 那一列
+    悬停要的是质量工具自己的结论，所以另存 `q_conclusion` / `q_reason`。
     """
     q = row.get("quality") or {}
     vrow = row.get("valuation") or {}
@@ -99,7 +142,11 @@ def _quality(row) -> dict:
                 "risks_known": None, "fatal": [], "pct_pe": None,
                 "pct_pb": None, "pct_ps": None, "pct_avg": None,
                 "trend_bad": [], "has_quality": False,
-                "has_valuation": bool(vrow)}
+                "has_valuation": bool(vrow),
+                "q_conclusion": "", "q_reason": "", "q_groups": [],
+                "q_coverage": None, "v_parts": [], "v_hist": {},
+                "v_method": "", "v_coverage": None,
+                "v_not_applicable": False, "fb": {}}
     payload = _inner(q)
     fatal = payload.get("fatal") or []
     if isinstance(fatal, str):
@@ -118,6 +165,8 @@ def _quality(row) -> dict:
                  if x.get("status") == "hit"
                  and ("毛利" in str(x.get("name") or "")
                       or "合同负债" in str(x.get("name") or ""))]
+    qd = detail.get("q") or {}
+    vd = vdetail.get("v") or {}
     return {
         "q": _num(q.get("q")),
         "v": _num(vrow.get("v")),
@@ -133,6 +182,28 @@ def _quality(row) -> dict:
         "trend_bad": trend_bad,
         "has_quality": True,
         "has_valuation": bool(vrow),
+        # ---- Q / V 两列悬停用：工具自己的结论与分项，展示层只拼文字
+        "q_conclusion": q.get("conclusion") or "",
+        "q_reason": q.get("reason") or "",
+        "q_groups": [{"label": g.get("label"), "score": g.get("score"),
+                      "max": g.get("max")}
+                     for g in (qd.get("groups") or []) if isinstance(g, dict)],
+        "q_coverage": qd.get("coverage"),
+        "v_parts": [{"label": p.get("label"), "score": p.get("score"),
+                     "weight": p.get("weight", p.get("max")), "raw": p.get("raw")}
+                    for p in (vd.get("parts") or []) if isinstance(p, dict)],
+        "v_hist": {"median_percentile": hist.get("median_percentile"),
+                   "grade": hist.get("grade") or "",
+                   "verdict": hist.get("verdict") or "",
+                   "available": bool(hist.get("available")),
+                   "metrics": [{"label": m.get("label"),
+                                "percentile": m.get("percentile")}
+                               for m in hist.get("metrics") or []
+                               if isinstance(m, dict)]},
+        "v_method": vd.get("method_label") or "",
+        "v_coverage": vrow.get("coverage"),
+        "v_not_applicable": bool(vd.get("not_applicable")),
+        "fb": _fundamental_bottom(vdetail),
     }
 
 
@@ -367,7 +438,7 @@ def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None,
     `moat` 是这只票的垄断性标注（`shared.db` 的 `annotation`），由 `build()`
     查好传进来——这一层不自己去连库，保持可单测。
 
-    `gates` 是 `gates.check()` 算好的四条硬门槛。它**只做标识**：
+    `gates` 是 `gates.check()` 算好的两条硬门槛。它**只做标识**：
     写进 `gates` / `gate_state` 供页面显示，**不改变分档，也不改变排序**。
     这一页原来的名次一动都不动——门槛是给人看的，不是替人下结论的。
     """
@@ -381,6 +452,14 @@ def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None,
         "q": qua["q"], "v": qua["v"],
         "q_grade": qua["q_grade"], "v_grade": qua["v_grade"],
         "conclusion": qua["conclusion"], "reason": qua["reason"],
+        # Q / V 两列悬停看结论：字段原样带过去，拼字在 `web/tips.py`
+        "q_conclusion": qua["q_conclusion"], "q_reason": qua["q_reason"],
+        "q_groups": qua["q_groups"], "q_coverage": qua["q_coverage"],
+        "v_parts": qua["v_parts"], "v_hist": qua["v_hist"],
+        "v_method": qua["v_method"], "v_coverage": qua["v_coverage"],
+        "v_not_applicable": qua["v_not_applicable"],
+        # 「基本面底」那一列：判据直接用估值工具算好的 verdict_tone
+        "fb": qua["fb"],
         "fatal": qua["fatal"],
         "moat": moat or "未标注",
         "has_moat": _has_moat(moat),
@@ -479,7 +558,7 @@ def build(rows: list[dict], moats: dict[str, str] | None = None,
         tier = TIERS[it["tier"]]["order"]
         if it["tier"] in ("buy", "watch"):
             # 档内按赔率分从高到低；同分看弹性（强的靠前），然后 Q，最后代码。
-            # 四条门槛**不参与排序**：它只是标识，不改变这一页原来的名次。
+            # 门槛**不参与排序**：它只是标识，不改变这一页原来的名次。
             return (tier, -it["score"],
                     ELASTIC_RANK.get(it["cycle"]["elastic"], 3),
                     -(it["q"] or 0.0), it["symbol"])
@@ -523,6 +602,13 @@ def _gate_stats(items: list[dict]) -> list[dict]:
             for g in it["gates"]:
                 if g["key"] == key:
                     cell[g["state"]] += 1
+        total = cell["pass"] + cell["fail"] + cell["unknown"]
+
+        def share(n: int) -> int:
+            # 整数百分比，给页面上的分段条用；三项四舍五入后可能不正好 100，
+            # 但条子按 flex 宽度显示，差 1% 看不出来，也不必替它凑整。
+            return round(n / total * 100) if total else 0
+
         out.append({
             "key": key,
             "label": config.GATE_LABELS[key],
@@ -530,6 +616,9 @@ def _gate_stats(items: list[dict]) -> list[dict]:
             "rule": config.GATE_RULES[key],
             "pass": cell["pass"], "fail": cell["fail"],
             "unknown": cell["unknown"],
-            "total": cell["pass"] + cell["fail"] + cell["unknown"],
+            "total": total,
+            "pass_pct": share(cell["pass"]),
+            "fail_pct": share(cell["fail"]),
+            "unknown_pct": share(cell["unknown"]),
         })
     return out

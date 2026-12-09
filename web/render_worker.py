@@ -53,7 +53,11 @@ def main(argv: list[str] | None = None) -> int:
         from stock_judge_top.render.html import html_report
         html = html_report(src)
     elif tool in ("quality", "valuation"):
-        from screen.render import render_html
+        if tool == "valuation":
+            from screen.render import refresh_derived, render_html
+            src = refresh_derived(src)
+        else:
+            from screen.render import render_html
         html = render_html(src)
     else:
         from cycle import render as cycle_render

@@ -92,14 +92,6 @@ def _js(text) -> dict:
     return obj if isinstance(obj, dict) else {}
 
 
-def _gm(row) -> float | None:
-    """单季毛利率（%）。成本缺失（银行/券商没有营业成本）就是 None。"""
-    rev, cost = _num(row["OperatingRevenue_Q"]), _num(row["OperatingCost_Q"])
-    if rev is None or cost is None or rev <= 0:
-        return None
-    return (rev - cost) / rev * 100.0
-
-
 def _last_year(period: str) -> str:
     """`2026-09-30` → `2025-09-30`。合同负债要同比，不能拿上一季环比。"""
     return f"{int(period[:4]) - 1}{period[4:]}"
@@ -113,15 +105,15 @@ def financials(symbols, db: str | Path | None = None,
     同比、累计扣非）挖出来，拼成一个扁平字典：
 
         period / rev_yoy_q / cut_yoy_q / cut_cum / np_cum / cut_q / cut_ttm /
-        gm_q（最近三季毛利率）/ rev_q / cl / cl_prev
+        rev_q / cl / cl_prev
 
     `cl` / `cl_prev` 是合同负债的最新一季与**去年同季**（不是上一季）：
     合同负债在年末集中确认，环比比出来的多半是季节性，同比才看得出
     "订单在手是变厚还是变薄"。
 
     覆盖情况（2026-11-16 批 311 只）：财务数据 311/311，单季营收同比 303，
-    单季扣非同比 304，季度成本 292，合同负债两期齐全 299。缺的那些让门槛
-    落到 `unknown`，页面标「未核实」——不猜，也不当通过。
+    单季扣非同比 304，合同负债两期齐全 299。缺的那些让门槛落到 `unknown`，
+    页面标「未核实」——不猜，也不当通过。
     """
     out: dict[str, dict] = {}
     if not symbols:
@@ -151,7 +143,6 @@ def financials(symbols, db: str | Path | None = None,
             "np_cum": _num(inc.get("NPParentCompanyOwners")),
             "cut_q": next((x for x in cut_qs if x is not None), None),
             "cut_ttm": cut_ttm,
-            "gm_q": [_gm(r) for r in items[:3]],
             "rev_q": _num(latest["OperatingRevenue_Q"]),
             "cl": _num(latest["ContractLiability"]),
             "cl_prev": _num(prev.get("ContractLiability")),

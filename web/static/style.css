@@ -183,8 +183,53 @@ a:hover{text-decoration:underline}
 .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:22px}
 /* 冷热极点：四张全市场卡 + 沪深300，宽屏一行摆五张 */
 .cards.cards-5{grid-template-columns:repeat(5,1fr)}
-/* 综合评估顶部只有三条门槛卡（第③条 2026-11-20 下线） */
-.cards.cards-3{grid-template-columns:repeat(3,1fr)}
+/* 综合评估顶部的门槛卡：两条门槛各占一半，卡内用分段条表达
+   过 / 不过 / 未核实 的比例。别再用通用 .cards 的三列网格——它会在
+   右边留一个空格，卡片被挤成窄条。 */
+.gate-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:4px 0 2px}
+.gate-card{
+  position:relative;overflow:hidden;padding:16px 18px 14px;
+  background:linear-gradient(180deg,#fff 0%,#f8fbfd 100%);
+  border:1px solid var(--line);border-radius:16px;
+  box-shadow:0 2px 10px rgba(16,32,54,.04);
+}
+.gate-card::before{
+  content:"";position:absolute;left:0;top:0;bottom:0;width:3px;
+  background:linear-gradient(180deg,#2dd4bf,#0f766e);
+}
+.gate-card.gate-growth::before{background:linear-gradient(180deg,#60a5fa,#1d4ed8)}
+.gate-card::after{
+  content:"";position:absolute;right:-46px;top:-60px;width:150px;height:150px;
+  border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle,rgba(20,184,166,.09),transparent 68%);
+}
+.gate-card.gate-growth::after{background:radial-gradient(circle,rgba(29,78,216,.08),transparent 68%)}
+.gate-top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;position:relative;z-index:1}
+.gate-name{font-size:14px;font-weight:700;letter-spacing:.01em;display:flex;align-items:center;gap:7px}
+.gate-name span{
+  font-size:10.5px;font-weight:500;color:var(--muted);letter-spacing:0;
+  border:1px solid var(--line);border-radius:999px;padding:1px 7px;background:#fff;
+}
+.gate-score{text-align:right;line-height:1;white-space:nowrap}
+.gate-score b{font-size:28px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.gate-score span{font-size:13px;font-weight:600;color:var(--muted);margin-left:2px}
+.gate-score em{display:block;margin-top:7px;font-style:normal;font-size:11px;color:var(--muted)}
+.gate-rule{font-size:12px;color:#5b6b80;line-height:1.65;margin:6px 0 14px;position:relative;z-index:1}
+.gate-meter{display:flex;height:9px;border-radius:999px;overflow:hidden;background:#edf2f7;position:relative;z-index:1}
+.gate-meter i{display:block;height:100%;min-width:2px}
+.gate-meter i + i{box-shadow:-2px 0 0 #fff}
+.gate-meter .pass{background:linear-gradient(90deg,#2dd4bf,#0f766e)}
+.gate-meter .fail{background:linear-gradient(90deg,#fbbf24,#d97706)}
+.gate-meter .unknown{background:#cbd5e1}
+.gate-legend{
+  display:flex;flex-wrap:wrap;gap:16px;margin-top:10px;
+  font-size:11.5px;color:var(--muted);position:relative;z-index:1;
+}
+.gate-legend b{color:var(--ink);font-weight:700;font-variant-numeric:tabular-nums;margin-left:2px}
+.gate-legend .dot{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:5px;vertical-align:1px}
+.gate-legend .dot.pass{background:#0f766e}
+.gate-legend .dot.fail{background:#d97706}
+.gate-legend .dot.unknown{background:#94a3b8}
 .card{
   background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;
   box-shadow:0 2px 10px rgba(16,32,54,.04);display:block;color:inherit;
@@ -533,6 +578,7 @@ table.grid tr.grouprow td{background:#f8fafc;font-weight:700;color:#334155;
 }
 @media (max-width:900px){
   .cards{grid-template-columns:1fr 1fr}
+  .gate-cards{grid-template-columns:1fr}
   .cards.cards-5{grid-template-columns:1fr 1fr}
   .charts,.two{grid-template-columns:1fr}
   /* 窄屏装不下两栏，恢复换行；靠 margin-left:auto 让换下去的日期块仍然靠右，
@@ -546,6 +592,8 @@ table.grid tr.grouprow td{background:#f8fafc;font-weight:700;color:#334155;
   .hero{padding:20px 18px;border-radius:18px}
   .hero h1{font-size:21px}
   .cards{grid-template-columns:1fr}
+  .gate-rule{min-height:0}
+  .gate-score b{font-size:25px}
   .cards.cards-5{grid-template-columns:1fr}
   table.grid th,table.grid td{padding:7px 8px}
 }
@@ -880,6 +928,10 @@ table.grid td .quote-link{white-space:nowrap;font-size:12px}
    原生提示样式不可控、约 1 秒才出、长句子（判定说明常三四百字）没法换行对齐。 */
 [data-tip]{cursor:help}
 .chip[data-tip]:hover{border-color:#94a3b8}
+/* 纯数字也有悬停（评估页的 Q / V）：没有胶囊的边框，用一条虚下划线告诉读者
+   "这里有话要说"，否则没人会想到把鼠标停在一个数字上。 */
+.num-tip{border-bottom:1px dotted rgba(148,163,184,.95);padding-bottom:1px}
+td[data-tip]:hover .num-tip{border-bottom-color:#0f766e}
 .sv-tip{
   position:fixed;z-index:130;box-sizing:border-box;
   max-width:min(460px,calc(100vw - 24px));

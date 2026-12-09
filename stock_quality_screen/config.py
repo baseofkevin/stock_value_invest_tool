@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-VERSION = "0.9.14"   # 2.13.0 建议（改造文档）：盈利结构改名 + 垄断性标注 + 存续安全
+VERSION = "0.9.15"   # 0.9.15：股本股东改用库里全部季度、删 QFII 图（holder REVISION=2）
+                      # 0.9.14：2.13.0 建议（改造文档）：盈利结构改名 + 垄断性标注 + 存续安全
                       # 0.9.13：第二节新增「4象限企业发展趋势解读」（screen/diagnose.py）
 
 PROJECT_DIR = Path(__file__).resolve().parent      # stock_quality_screen/
@@ -214,7 +215,7 @@ DIAG_CAPEX_ALERT = 10.0          # 固定资产＋在建工程同比 >10% 视为
 QUALITY_HARD_FLOOR = 45.0
 
 # ---- 第四节：股本股东 ----------------------------------------------------
-SHAREHOLDER_QUARTERS = 12       # 四张柱状图最多展示的季度数（3 年）
+# 2026-12-09 起不再限季度数：三张图直接用库里已有的全部季度历史（QFII 图已删）。
 
 
 # ---- 数据完整度（只用于展示与估值工具的「可买」前置条件） -----------------

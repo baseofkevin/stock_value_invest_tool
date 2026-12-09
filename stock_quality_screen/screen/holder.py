@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""股本股东：把四组不同报告期的原始数据对齐成季度序列，并给一句结论。
+"""股本股东：把三组不同报告期的原始数据对齐成季度序列，并给一句结论。
 
 数据来自东财 datacenter，取数在 `stock_data_fetch.sources.eastmoney._shareholder`：
 
@@ -8,21 +8,24 @@
 | 机构持仓比例 | `RPT_F10_MAIN_ORGHOLD` | `TOTAL_SHARES_RATIO`，机构合计 / 总股本 |
 | 股东户数 | `RPT_HOLDERNUM_DET` | 披露的股东户数，图上换成万户 |
 | 北向持股比例 | `RPT_MUTUAL_HOLDSTOCKNDATE_STA` + 最新季度快照 | 北向合计 / 总股本 |
-| 境外大型基金 | `RPT_MAIN_ORGHOLDDETAIL` 的 `ORG_TYPE=02` | QFII 合计 / 总股本 |
+
+2026-12-09 按需求方要求：**不再只画最近 12 个季度**，库里有多少季度就画多少；
+「境外大型基金（QFII）持仓比例」那张图已删除（抓数仍在数据层保留，这里不再消费）。
 
 **北向有断档**：2024-08-16 后不再逐日披露，之后只有最新季度快照。本模块不插值、
 不把断档前的值复制到后面，图上直接留空；结论里也明说，避免把“没披露”看成“清零”。
-
-**机构持仓与 QFII 不是互斥口径**：QFII 是机构持仓的一个子集，两张图不要相加。
 """
 from __future__ import annotations
 
 from typing import Any
 
-import config
+REVISION = 2
+"""股本股东结果的口径版本；入 `report_src`，续跑靠它判断能不能复用旧行。
 
-QUARTERS = config.SHAREHOLDER_QUARTERS
-"""图上最多 12 个季度（3 年）；太多季度柱子会挤在一起。"""
+1 → 2（2026-12-09）：季度不再截到 12 个（用库里全部历史），删掉 QFII 那张图。
+旧行的 `shareholder` 里 version 不等于它，`stock_report._reusable()` 就按没算过
+处理，重算一次把新口径带出来。
+"""
 
 
 def _f(value) -> float | None:
@@ -141,26 +144,6 @@ def _quarter_gap(a: str, b: str) -> int:
         return 0
 
 
-def _conclusion_qfii(points: list[dict], latest: dict | None,
-                     has_qfii: bool) -> str:
-    if not has_qfii:
-        return "机构明细中没有 QFII/境外机构记录，按无持仓处理。"
-    if latest is None:
-        return "QFII 持仓数据不足，暂不判断。"
-    value = latest["value"]
-    prev = points[-2]["value"] if len(points) >= 2 else None
-    if value == 0 and (prev in (None, 0)):
-        return "最新报告期无 QFII 进入机构持仓明细。"
-    change = _delta(value, prev)
-    if change is None:
-        return f"QFII 合计持股 {value:.2f}%，缺少上期对照。"
-    if change >= 0.5:
-        return f"QFII 合计 {value:.2f}%，较上期 {_pp(change)}，境外机构增持。"
-    if change <= -0.5:
-        return f"QFII 合计 {value:.2f}%，较上期 {_pp(change)}，境外机构减持。"
-    return f"QFII 合计 {value:.2f}%，较上期 {_pp(change)}，变化不大。"
-
-
 def _chart(title: str, key: str, unit: str, color: str, series: list[dict],
            conclusion: str) -> dict[str, Any]:
     points = [{"date": p["date"], "label": p["label"], "value": p.get(key),
@@ -173,49 +156,49 @@ def _chart(title: str, key: str, unit: str, color: str, series: list[dict],
 
 
 def build_shareholder(raw: dict[str, Any] | None) -> dict[str, Any]:
-    """原始 payload → 报告/看板用的季度序列 + 四句结论。
+    """原始 payload → 报告用的季度序列 + 三句结论。
 
     返回 `available=False` 时报告只写一句“暂无数据”，不画空图。
     """
     if not isinstance(raw, dict):
-        return {"available": False, "charts": {}, "series": [], "notes": []}
+        return {"available": False, "charts": {}, "series": [], "notes": [],
+                "revision": REVISION}
     holder_rows = raw.get("holder_num") or []
     inst_rows = raw.get("institution") or []
-    qfii_rows = raw.get("qfii") or []
     north_rows = raw.get("north") or []
 
     holder_by_q = _last_by_quarter(holder_rows)
     inst_by_q = _last_by_quarter(inst_rows)
     north_by_q = _last_by_quarter(north_rows)
-    qfii_by_q: dict[str, float] = {}
-    for row in qfii_rows:
-        q = _quarter_key(str(row.get("date") or "")[:10])
-        value = _f(row.get("ratio"))
-        if q and value is not None:
-            qfii_by_q[q] = qfii_by_q.get(q, 0.0) + value
 
     # 按**季度**合并，不能按日期：股东户数会有季度内临时披露（2024-05-31 之类），
     # 和财报的 06-30 混在一起会出现两个「24Q2」柱子。
     #
-    # 季度锚点优先用机构持仓的报告期（03/06/09/12）：股东户数还会在 11-05
-    # 这类日子披露，若让它单独造出「26Q4」，图上会出现只有户数、没有机构/
-    # 财报的空季度。只有完全没有机构数据时，才退回户数日期。
+    # 季度锚点仍是机构持仓的报告期（03/06/09/12），但**不截断**：库里有多少季度
+    # 就画多少（2026-12-09 需求方要求，之前只留最近 12 季）。三个来源的历史长短
+    # 不一，取并集，各图缺的地方自然留空。
+    #
+    # 两个例外：
+    #   1. 机构持仓是主锚，晚于它最后一季的季度不收——股东户数还会在 11-05
+    #      这类日子披露，放进来会造出只有户数、没有机构/财报的「26Q4」空季度；
+    #   2. 北向若推出一条更新的季度快照（2024-08-16 断档后只有快照），单独补上。
     if inst_by_q:
-        quarters = sorted(inst_by_q)
-        if north_by_q:
-            last_north = max(north_by_q)
-            if (last_north > quarters[-1]
-                    and (north_by_q[last_north].get("kind") == "quarterly")):
-                quarters.append(last_north)
+        last_inst = max(inst_by_q)
+        quarters = sorted(
+            q for q in (set(inst_by_q) | set(holder_by_q) | set(north_by_q))
+            if q <= last_inst)
+        last_north = max(north_by_q) if north_by_q else None
+        if (last_north and last_north > last_inst
+                and (north_by_q[last_north].get("kind") == "quarterly")):
+            quarters.append(last_north)
     else:
-        quarters = sorted(set(holder_by_q) | set(qfii_by_q) | set(north_by_q))
+        quarters = sorted(set(holder_by_q) | set(north_by_q))
     if not quarters:
-        return {"available": False, "charts": {}, "series": [], "notes": []}
-    quarters = quarters[-QUARTERS:]
+        return {"available": False, "charts": {}, "series": [], "notes": [],
+                "revision": REVISION}
 
     series: list[dict[str, Any]] = []
     inst_prev = None
-    qfii_prev = None
     north_prev = None
     holder_prev = None
     for q in quarters:
@@ -226,11 +209,6 @@ def build_shareholder(raw: dict[str, Any] | None) -> dict[str, Any]:
         day = str(i.get("date") or h.get("date") or north.get("date") or "")[:10]
         holder_num = _f(h.get("holder_num"))
         inst_ratio = _f(i.get("ratio"))
-        qfii_ratio = qfii_by_q.get(q)
-        # 有 QFII 数据源但这一季没有记录 → 0；完全没有 QFII 记录 → None，
-        # 两种情况在结论里分开说，不能把“没记录”一律当 0。
-        if qfii_rows and qfii_ratio is None:
-            qfii_ratio = 0.0
         north_ratio = _f(north.get("ratio"))
         series.append({
             "date": day,
@@ -243,15 +221,11 @@ def build_shareholder(raw: dict[str, Any] | None) -> dict[str, Any]:
             "north_ratio": north_ratio,
             "north_change_pp": _delta(north_ratio, north_prev),
             "north_kind": north.get("kind") or "",
-            "qfii_ratio": qfii_ratio,
-            "qfii_change_pp": _delta(qfii_ratio, qfii_prev),
         })
         if holder_num is not None:
             holder_prev = holder_num
         if inst_ratio is not None:
             inst_prev = inst_ratio
-        if qfii_ratio is not None:
-            qfii_prev = qfii_ratio
         if north_ratio is not None:
             north_prev = north_ratio
 
@@ -263,7 +237,6 @@ def build_shareholder(raw: dict[str, Any] | None) -> dict[str, Any]:
     inst_points = points("institution_ratio")
     holder_points = points("holder_num")
     north_points = points("north_ratio")
-    qfii_points = points("qfii_ratio")
     # 给北向点标上 kind，结论才能识别“季度快照跨断档”。
     north_kind = {p["date"]: p.get("north_kind") for p in series}
     for p in north_points:
@@ -283,12 +256,8 @@ def build_shareholder(raw: dict[str, Any] | None) -> dict[str, Any]:
         charts["north"] = _chart(
             "北向资金持股比例", "north_ratio", "%", "#0f766e", series,
             _conclusion_north(north_points, north_points[-1]))
-    if qfii_points:
-        charts["qfii"] = _chart(
-            "境外大型基金（QFII）持仓比例", "qfii_ratio", "%", "#6d4c9f", series,
-            _conclusion_qfii(qfii_points, qfii_points[-1], bool(qfii_rows)))
 
-    # 四张图是固定版式：某项没有数据也留一个空面板，读者不会以为少画了一张。
+    # 三张图是固定版式：某项没有数据也留一个空面板，读者不会以为少画了一张。
     charts.setdefault("institution", _chart(
         "机构持仓比例", "institution_ratio", "%", "#1f5f8b", series,
         _conclusion_institution(inst_points, None)))
@@ -298,14 +267,12 @@ def build_shareholder(raw: dict[str, Any] | None) -> dict[str, Any]:
     charts.setdefault("north", _chart(
         "北向资金持股比例", "north_ratio", "%", "#0f766e", series,
         _conclusion_north(north_points, None)))
-    charts.setdefault("qfii", _chart(
-        "境外大型基金（QFII）持仓比例", "qfii_ratio", "%", "#6d4c9f", series,
-        _conclusion_qfii(qfii_points, None, bool(qfii_rows))))
 
     notes = [raw.get("north_note") or ""]
     notes = [x for x in notes if x]
     return {
-        "available": any([inst_points, holder_points, north_points, qfii_points]),
+        "available": any([inst_points, holder_points, north_points]),
+        "revision": REVISION,
         "as_of": series[-1]["date"] if series else (raw.get("as_of") or ""),
         "series": series,
         "charts": charts,
@@ -313,7 +280,6 @@ def build_shareholder(raw: dict[str, Any] | None) -> dict[str, Any]:
             "institution_ratio": latest.get("institution_ratio"),
             "holder_num": latest.get("holder_num"),
             "north_ratio": latest.get("north_ratio"),
-            "qfii_ratio": latest.get("qfii_ratio"),
         },
         "notes": notes,
     }

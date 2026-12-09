@@ -3,14 +3,16 @@
 
     python3 -m unittest discover -s tests -t .
 
-门槛是**否决**，所以这里钉的都是"什么情况下必须判不过"，以及三条刻意
+门槛是**否决**，所以这里钉的都是"什么情况下必须判不过"，以及两条刻意
 留出来的宽松：
 
-1. **`unknown` 不否决**。工具查不到的事不替人做决定（比如金融股没有营业成本，
-   供需永远算不出来），要是它也挡买入，整页一只都进不来。
-2. **门槛只用数据库里有的数**。没有任何手写备注能改变结论——供需就是三季
-   毛利率的方向，不看"提价""交期"这类字段库里根本没有的信息。
+1. **`unknown` 不否决**。工具查不到的事不替人做决定（比如金融股缺营业成本
+   相关的字段），要是它也挡买入，整页一只都进不来。
+2. **门槛只用数据库里有的数**。没有任何手写备注能改变结论——只看扣非、
+   归母、单季同比，不看"提价""交期"这类字段库里根本没有的信息。
 3. **扣非/归母 ≥ 80% 比"扣非为正"更关键**。靠补助转正的公司报表不亏。
+
+（原第 ③ 条「供需」2026-12-09 整条下线，判定与用例一并删掉。）
 """
 
 from __future__ import annotations
@@ -23,8 +25,7 @@ from stock_review_assess import gates
 def fin(**kw):
     """一份门槛输入，只写要验的字段；缺的当没有。"""
     base = {"period": "2026-09-30", "rev_yoy_q": None, "cut_yoy_q": None,
-            "cut_q": None, "cut_cum": None, "np_cum": None, "cut_ttm": None,
-            "gm_q": []}
+            "cut_q": None, "cut_cum": None, "np_cum": None, "cut_ttm": None}
     base.update(kw)
     return base
 
@@ -36,7 +37,8 @@ def state(gates_list, key):
 class TestProfit(unittest.TestCase):
     def test_all_unknown_without_finance(self):
         g = gates.check(None)
-        self.assertEqual([x["state"] for x in g], ["unknown"] * 3)
+        self.assertEqual([x["state"] for x in g], ["unknown"] * 2)
+        self.assertEqual([x["key"] for x in g], ["profit", "growth"])
 
     def test_losing_company_fails(self):
         g = gates.check(fin(cut_ttm=-1e8, cut_cum=-1e8, np_cum=-2e8))
@@ -60,73 +62,35 @@ class TestProfit(unittest.TestCase):
 
 
 class TestGrowth(unittest.TestCase):
-    def test_below_25_revenue_fails(self):
-        g = gates.check(fin(rev_yoy_q=12.0, cut_yoy_q=40.0))
+    def test_revenue_below_30_fails(self):
+        g = gates.check(fin(rev_yoy_q=29.9, cut_yoy_q=80.0))
         self.assertEqual(state(g, "growth"), "fail")
 
-    def test_profit_must_beat_revenue(self):
-        """营收 +30% 但扣非只 +10%：增收不增利，是铺货不是景气。"""
-        g = gates.check(fin(rev_yoy_q=30.0, cut_yoy_q=10.0))
+    def test_cut_below_30_fails(self):
+        """营收 +50% 但扣非只 +10%：增收不增利，是铺货不是景气。"""
+        g = gates.check(fin(rev_yoy_q=50.0, cut_yoy_q=10.0))
+        self.assertEqual(state(g, "growth"), "fail")
+
+    def test_both_30_pass(self):
+        """两条绝对线刚好压线也算过；不再要求扣非快于营收。"""
+        g = gates.check(fin(rev_yoy_q=30.0, cut_yoy_q=30.0))
+        self.assertEqual(state(g, "growth"), "pass")
+
+    def test_low_growth_relative_outperformance_fails(self):
+        """旧的「扣非增速 > 营收增速」会放行 +2%/+4%，新的双 30% 必须挡住。"""
+        g = gates.check(fin(rev_yoy_q=2.0, cut_yoy_q=4.0))
         self.assertEqual(state(g, "growth"), "fail")
 
     def test_the_example_passes(self):
-        """用户举的那只：营收 +33%、Q3 扣非 +161%——按 40% 总量线本来会被误杀。"""
+        """用户举的那只：营收 +33%、Q3 扣非 +161%——两条都在 30% 以上。"""
         g = gates.check(fin(rev_yoy_q=33.0, cut_yoy_q=161.0))
         self.assertEqual(state(g, "growth"), "pass")
 
-    def test_40_percent_is_not_the_total_line(self):
-        """总量线是 25%：33% 能过。想回到 40% 改 `GATE2_REV_YOY_MIN`。"""
+    def test_both_lines_are_30(self):
         from stock_review_assess import config
-        self.assertEqual(config.GATE2_REV_YOY_MIN, 25.0)
+        self.assertEqual(config.GATE2_REV_YOY_MIN, 30.0)
+        self.assertEqual(config.GATE2_CUT_YOY_MIN, 30.0)
 
-
-class TestSupply(unittest.TestCase):
-    def test_two_quarters_of_gross_margin_gain_passes(self):
-        """最近三季毛利率逐季抬高（新→旧降序）：自动判过。"""
-        g = gates.check(fin(gm_q=[31.0, 28.5, 26.0]))
-        self.assertEqual(state(g, "supply"), "pass")
-
-    def test_two_quarters_of_decline_fails(self):
-        g = gates.check(fin(gm_q=[22.0, 25.0, 28.0]))
-        self.assertEqual(state(g, "supply"), "fail")
-
-    def test_flat_margin_is_unknown(self):
-        g = gates.check(fin(gm_q=[24.0, 24.0, 24.0]))
-        self.assertEqual(state(g, "supply"), "unknown")
-
-    # ---- 第二条证据：合同负债（同比，且要占营收够重） ----
-
-    def test_contract_liability_up_alone_passes(self):
-        """毛利率没有方向，但合同负债同比 +100% 且占营收 10%：订单在变厚。"""
-        fin_ = {**fin(gm_q=[24.0, 24.0, 24.0]), "cl": 2e8, "cl_prev": 1e8,
-                "rev_q": 5e8}
-        g = gates.check(fin_)
-        self.assertEqual(state(g, "supply"), "pass")
-
-    def test_contract_liability_down_fails(self):
-        fin_ = {**fin(gm_q=[24.0, 24.0, 24.0]), "cl": 8e7, "cl_prev": 1e8,
-                "rev_q": 2e8}          # 8e7 / (2e8*4) = 10%，够重
-        g = gates.check(fin_)
-        self.assertEqual(state(g, "supply"), "fail")
-
-    def test_small_contract_liability_is_ignored(self):
-        """占比只有 2%：翻一倍也不作数（中位公司就是 2.4%）。"""
-        fin_ = {**fin(gm_q=[24.0, 24.0, 24.0]), "cl": 4e7, "cl_prev": 2e7,
-                "rev_q": 5e8}
-        g = gates.check(fin_)
-        self.assertEqual(state(g, "supply"), "unknown")
-
-    def test_conflicting_signals_are_unknown(self):
-        """毛利率在涨、合同负债在缩：可能只是原材料降价，不下结论。"""
-        fin_ = {**fin(gm_q=[31.0, 28.5, 26.0]), "cl": 8e7, "cl_prev": 1e8,
-                "rev_q": 2e8}
-        g = gates.check(fin_)
-        self.assertEqual(state(g, "supply"), "unknown")
-
-    def test_only_three_quarters_are_enough(self):
-        """只有两季数据判不了方向（要三季才能比出两次环比）。"""
-        g = gates.check(fin(gm_q=[31.0, 28.5]))
-        self.assertEqual(state(g, "supply"), "unknown")
 
 class TestIntegration(unittest.TestCase):
     def _row(self, **kw):
@@ -161,16 +125,15 @@ class TestIntegration(unittest.TestCase):
         self.assertEqual(rep["counts"]["buy"], 1)
 
     def test_unknown_gate_does_not_block_buy(self):
-        """某条算不出来（这里缺季度成本）不影响分档：未核实也不挡买入。"""
+        """某条算不出来（这里缺单季营收同比）不影响分档：未核实也不挡买入。"""
         from stock_review_assess import build
         rep = build([self._row()], {"sh600000": "独家品种"},
-                    {"sh600000": fin(rev_yoy_q=40.0, cut_yoy_q=90.0,
-                                     cut_ttm=5e8, cut_cum=5e8,
-                                     np_cum=5e8, cut_q=1e8)})
+                    {"sh600000": fin(cut_ttm=5e8, cut_cum=5e8,
+                                     np_cum=5e8, cut_q=1e8)})   # 没有 rev_yoy_q
         self.assertEqual(rep["rows"][0]["tier"], "buy")
         self.assertEqual(rep["rows"][0]["gate_state"], "unknown")
         # 未核实只出现在「门槛」列，不往「提示」列里塞——那是原有内容。
-        self.assertEqual(len(rep["rows"][0]["gates"]), 3)
+        self.assertEqual(len(rep["rows"][0]["gates"]), 2)
         self.assertNotIn("门槛", " ".join(g["label"] for g in rep["rows"][0]["notes"]))
 
     def test_no_financials_keeps_old_behaviour(self):

@@ -17,7 +17,7 @@ class TestValuationSection(unittest.TestCase):
             **extra,
         )
         html = render.render_html(data)
-        return html.split("二、估值分与结论", 1)[1].split("三、", 1)[0]
+        return html.split("二、估值分与结论", 1)[1].split("</section>", 1)[0]
 
     def test_only_v_and_conclusion_cards(self):
         section = self._section()
@@ -42,6 +42,77 @@ class TestValuationSection(unittest.TestCase):
         section = render.render_html(data).split("二、估值分与结论", 1)[1]
         self.assertNotIn("质量分或估值分无法计算", section)
         self.assertIn("估值分无法计算", section)
+
+    def test_no_tracking_section(self):
+        """2026-12-09 需求方要求删掉「三、后续跟踪」——报告只留两节。"""
+        html = render.render_html(helpers.render_data(
+            tracking=[{"metric": "PE 分位", "current": "20%",
+                       "threshold": "< 80%", "frequency": "每月"}]))
+        self.assertNotIn("后续跟踪", html)
+        self.assertEqual(html.count("<section>"), 2)
+        self.assertNotIn("PE 分位", html)
+
+
+class TestValuationOnlyConclusion(unittest.TestCase):
+    """2026-12-09 需求方确认：结论只回答「贵不贵」，不得出现质量/买卖口径。"""
+
+    CHEAP_PARTS = [
+        {"label": "PE/PB/PS 历史分位", "score": 70.0, "max": 50,
+         "raw": "PB P20 · PS P40 → 中位 P30"},
+        {"label": "机构目标价空间", "score": 100.0, "max": 10,
+         "raw": "目标价 13.00 元（+30.0%）"},
+        {"label": "3 年现金底线（市值/底线）", "score": 60.0, "max": 10,
+         "raw": "市值/底线 1.20x"},
+    ]
+
+    def _html(self, score, grade, parts=None, vscore=None, **extra):
+        if vscore is None:
+            vscore = {"score": score, "grade": grade,
+                      "parts": parts if parts is not None else self.CHEAP_PARTS,
+                      "method": "combined", "method_label": "综合口径"}
+        data = helpers.render_data(
+            valuation_score=vscore,
+            # 决策矩阵的结论仍在 data 里（要写库），但页面上不许出现
+            decision={"key": "buy", "label": "推荐买入",
+                      "reason": "质量好且估值便宜"},
+            **extra,
+        )
+        return render.render_html(data)
+
+    def test_badge_and_section_use_valuation_verdict(self):
+        html = self._html(77.7, "低估")
+        section = html.split("二、估值分与结论", 1)[1].split("</section>", 1)[0]
+        self.assertIn('<span class="badge cheap"', html)      # 页首徽章同步
+        self.assertIn("估值低估", html)
+        self.assertIn("估值结论", section)
+        self.assertIn("估值低估", section)
+
+    def test_no_quality_or_buy_words_anywhere(self):
+        html = self._html(77.7, "低估")
+        for word in ("推荐买入", "质量好", "好公司", "小仓", "回避", "质量分 Q"):
+            with self.subTest(word=word):
+                self.assertNotIn(word, html)
+
+    def test_reason_names_the_driver_and_scopes_itself(self):
+        section = self._html(77.7, "低估").split("二、估值分与结论", 1)[1]
+        self.assertIn("最便宜的一项是机构目标价空间", section)
+        self.assertIn("只看估值分，不含企业质量", section)
+
+    def test_expensive_side_names_the_worst_part(self):
+        html = self._html(30.0, "明显高估")
+        self.assertIn('<span class="badge pricey"', html)
+        self.assertIn("最贵的一项是", html)
+
+    def test_fair_band_says_it_sits_in_the_middle(self):
+        section = self._html(58.0, "合理").split("二、估值分与结论", 1)[1]
+        self.assertIn("综合落在中段", section)
+
+    def test_financial_stock_has_no_valuation_conclusion(self):
+        html = self._html(None, "金融股不适用", vscore={
+            "score": None, "grade": "金融股不适用", "parts": [],
+            "not_applicable": True, "historical": {}})
+        self.assertIn('<span class="badge unknown"', html)
+        self.assertIn("金融股不适用估值分", html)
 
 
 class TestPriceRangeSection(unittest.TestCase):
@@ -122,7 +193,7 @@ class TestCombinedSection(unittest.TestCase):
                       "reason": "质量好且估值便宜"},
         )
         html = render.render_html(data)
-        section = html.split("二、估值分与结论", 1)[1].split("三、", 1)[0]
+        section = html.split("二、估值分与结论", 1)[1].split("</section>", 1)[0]
         for text in ("估值分构成（综合口径）", "历史估值位置 50%",
                      "机构预期 30%", "现金底线 20%", "扣现金 PE 10",
                      "3 年现金底线 10：市值/底线 1x→100", "<th>权重</th>",
@@ -155,7 +226,7 @@ class TestFallbackSection(unittest.TestCase):
                       "reason": "质量通过，估值偏贵"},
         )
         html = render.render_html(data)
-        return html.split("二、估值分与结论", 1)[1].split("三、", 1)[0]
+        return html.split("二、估值分与结论", 1)[1].split("</section>", 1)[0]
 
     def test_historical_fallback_is_marked_as_used(self):
         section = self._html()

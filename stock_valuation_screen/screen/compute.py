@@ -199,7 +199,6 @@ def _quarter_series(merged: dict[str, dict[str, dict[str, Any]]],
             # 单季扣非在 weStock 的 cashflow 表里；累计扣非在 income 表里
             "deducted_q": _single(i, "cashflow", "NPDeductNonRecurringPL_Q",
                                   "income", "NPDeductNonRecurringPL"),
-            "parent_q": parent_q,
             "ocf_q": _single(i, "cashflow", "NetOperateCashFlow_Q",
                              "cashflow", "NetOperateCashFlow"),
             "ocf_ttm": num(cf.get("NetOperateCashFlowTTM")),

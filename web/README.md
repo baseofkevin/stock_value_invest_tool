@@ -320,6 +320,25 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 几个常量），留着只因为 `tests/test_web.py` 有 19 个用例写的是
 `from web import review`。**新代码请直接 `from stock_review_assess import build`。**
 
+表里有一列 **「基本面底」（在「赔率分」前面，2026-12-09 加）**：把估值页
+「4、企业的基本面底」的 `verdict_tone` 翻成**是 / 否 / —**——
+`clear`（三条观察都没再恶化）→ 是；`hit`（仍在恶化/异常）/ `watch`（方向不明、
+尚未确认）→ 否；不适用、季度不足、老行没这块明细 → —（灰）。
+悬停给三组观察与逐项读数（同比、阈值、近三季轨迹）。`review._quality()` 把它整块
+带出来（`item["fb"]`），文案在 `tips._cell_fb()`，**不在看板这层重判**。
+
+同一版把超级成长股标识的第 ③ 条「供需」**整条下线**（`GATE_KEYS` 只剩
+`profit` / `growth`）：标识列只剩两个小方块、顶部只剩两张卡、规则明细里那一行也删了。
+
+表里 **Q / V 两个数字格挂了悬停**（2026-12-09 加）：Q 说的是质量工具的结论
+（档位、质量结论与理由、Q 分项、45 分硬地板），V 说的是估值工具的结论
+（档位与口径、历史分位、六项分项与原始值、机构覆盖）。两格**各说各的**——
+V 里不出现 Q、不出现 Q×V 买卖结论，与个股估值页同一个口径。文案在
+`tips.review()` 的 `q` / `v` 两段里拼，取数跟着 `review._quality()` 走
+（`q_conclusion` / `q_groups` / `v_parts` / `v_hist` 这些字段就是为它留的），
+渲染层不重新判一次档。数字本身没有胶囊的边框，所以用一条虚下划线
+（`.num-tip`）提示"这里能停鼠标"。
+
 ### `/cycle`（周期）的合同负债
 
 比 `_page()` 多一步：给每行挂 `demand`（`_demand_suffix()`），数据来自
@@ -331,7 +350,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 
 门限：合同负债占年化营收 ≥ **2%** 才认（这批 113 只的中位数是 1.5%），同比
 ≥ `GATE3_CL_YOY_MIN` 记"回升"、≤ `GATE3_CL_YOY_FAIL` 记"走弱"，中间不给话。
-比 `/review` 那道 5% 松——那边 CL 要让"供需"判过，是门槛；这边只是一句话，
+门槛比 `/review` 当年那道 5% 松——那边是"供需"标识（2026-12-09 下线），这边只是一句话，
 严了就等于没有。措辞还跟着位置走：低位讲"能不能起来了"，高位讲"是不是还在撑着"。
 
 ### `/stock/<code>` 与 `/stock/<code>/report/<tool>`
@@ -548,7 +567,9 @@ STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 | `TestReadOnly` | 2 | **不写库** |
 | `AnnotationStateTest` | 2 | 垄断性标注降级 |
 | `TestStockHistorySections` | 1 | 去掉的"历次结果"没有回来 |
-| `TestReviewRules` | 19 | 综合评估规则本身（借 `from web import review` 引，规则在 `stock_review_assess/`） |
+| `TestReviewRules` | 26 | 综合评估规则本身（借 `from web import review` 引，规则在 `stock_review_assess/`） |
+| `TestReviewQvTips` | 1 | Q / V 两格的悬停真的挂上了（渲染层漏 `data-tip` 时页面看着一切正常） |
+| `TestReviewFundamentalBottom` | 5 | 「基本面底」列：位置、是/否/—、三组读数、供需已下线 |
 
-合计 105。每个用例在 `setUp()` 里 `tempfile.mkdtemp()` 造一个临时 `results.db`
+合计 277（`python3 -m unittest discover -s tests -t .` 跑的是 `tests/` 整个目录）。每个用例在 `setUp()` 里 `tempfile.mkdtemp()` 造一个临时 `results.db`
 并把 `STOCK_RESULTS_DB` 指过去，不碰仓库里那两份真库；`tearDown()` 复原环境变量。

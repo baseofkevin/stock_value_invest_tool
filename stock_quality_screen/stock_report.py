@@ -250,7 +250,12 @@ def _reusable(hit: dict) -> bool:
     if not isinstance(data, dict) or "shareholder" not in data:
         return False
     financials = data.get("financials") or {}
-    return "periods" in financials and "check" in financials
+    if "periods" not in financials or "check" not in financials:
+        return False
+    # 股本股东的口径也会变：2026-12-09 起季度不再截到 12 个、QFII 图删除。
+    # 旧行的 shareholder 里 revision 对不上，就按没算过处理，重算一次。
+    from screen.holder import REVISION as HOLDER_REVISION
+    return (data.get("shareholder") or {}).get("revision") == HOLDER_REVISION
 
 
 def _row_fields(payload: dict) -> dict:
