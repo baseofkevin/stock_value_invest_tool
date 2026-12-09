@@ -321,11 +321,16 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 `from web import review`。**新代码请直接 `from stock_review_assess import build`。**
 
 表里有一列 **「基本面底」（在「赔率分」前面，2026-12-09 加）**：把估值页
-「4、企业的基本面底」的 `verdict_tone` 翻成**是 / 否 / —**——
-`clear`（三条观察都没再恶化）→ 是；`hit`（仍在恶化/异常）/ `watch`（方向不明、
-尚未确认）→ 否；不适用、季度不足、老行没这块明细 → —（灰）。
-悬停给三组观察与逐项读数（同比、阈值、近三季轨迹）。`review._quality()` 把它整块
-带出来（`item["fb"]`），文案在 `tips._cell_fb()`，**不在看板这层重判**。
+「4、企业的基本面底」的 `verdict_tone` 翻成**确认 / 恶化 / 未确认 / —**——
+`clear`（至少两项确认且没再恶化）→ 确认；`hit`（仍在恶化/异常）→ 恶化；
+`watch`（方向不明）/ `unknown`（确认项不足）→ 未确认；不适用、季度不足、
+老行没这块明细 → —（灰）。悬停给三组观察与逐项读数（同比、阈值、近三季轨迹）。
+
+判据仍在估值工具，但**不再读入库时那份 `detail.fundamental_bottom`**：`/review`
+用 `db.report_src()` 取出估值渲染入参，交给 `web/fb_worker.py` 按当前代码批量
+重算（`report.fundamental_bottoms()`），没有 `report_src` 的老行才退回快照。
+所以删观察项、改聚合规则会立刻反映到这一列，不会留下旧悬停。`review._quality()`
+把整块带出来（`item["fb"]`），文案在 `tips._cell_fb()`，看板这层只翻译。
 
 同一版把超级成长股标识的第 ③ 条「供需」**整条下线**（`GATE_KEYS` 只剩
 `profit` / `growth`）：标识列只剩两个小方块、顶部只剩两张卡、规则明细里那一行也删了。
@@ -569,7 +574,7 @@ STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 | `TestStockHistorySections` | 1 | 去掉的"历次结果"没有回来 |
 | `TestReviewRules` | 26 | 综合评估规则本身（借 `from web import review` 引，规则在 `stock_review_assess/`） |
 | `TestReviewQvTips` | 1 | Q / V 两格的悬停真的挂上了（渲染层漏 `data-tip` 时页面看着一切正常） |
-| `TestReviewFundamentalBottom` | 5 | 「基本面底」列：位置、是/否/—、三组读数、供需已下线 |
+| `TestReviewFundamentalBottom` | 6 | 「基本面底」列：位置、确认/恶化/未确认、实时重算、三组读数、供需已下线 |
 
-合计 277（`python3 -m unittest discover -s tests -t .` 跑的是 `tests/` 整个目录）。每个用例在 `setUp()` 里 `tempfile.mkdtemp()` 造一个临时 `results.db`
+合计 280（`python3 -m unittest discover -s tests -t .` 跑的是 `tests/` 整个目录）。每个用例在 `setUp()` 里 `tempfile.mkdtemp()` 造一个临时 `results.db`
 并把 `STOCK_RESULTS_DB` 指过去，不碰仓库里那两份真库；`tearDown()` 复原环境变量。

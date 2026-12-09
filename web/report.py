@@ -39,6 +39,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = Path(__file__).resolve().with_name("render_worker.py")
+FB_WORKER = Path(__file__).resolve().with_name("fb_worker.py")
 
 #: 结果库的 tool 名 → 仓库里的工具目录（子进程的 sys.path[0]）
 TOOL_DIR = {
@@ -125,3 +126,33 @@ def render(tool: str, src: dict, payload: dict | None = None,
         _CACHE.clear()
     _CACHE[key] = html
     return html
+
+
+def fundamental_bottoms(srcs: list[dict]) -> list[dict]:
+    """批量重算估值「基本面底」；失败返回空列表，调用方退回入库结论。
+
+    单独起一个 worker（`fb_worker.py`）而不是 import：估值工具的顶层 `config`
+    和 web 进程里的同名模块会互相污染。`srcs` 是 `db.report_src()` 解出来的
+    估值渲染入参；返回顺序与入参一致，坏票是空 dict。
+    """
+    if not srcs:
+        return []
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(FB_WORKER)],
+            input=json.dumps({"srcs": srcs}, ensure_ascii=False).encode("utf-8"),
+            capture_output=True, timeout=TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"[web.report] 基本面底重算失败：{type(exc).__name__}: {exc}",
+              file=sys.stderr)
+        return []
+    if proc.returncode != 0:
+        why = (proc.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        print(f"[web.report] 基本面底重算退出码 {proc.returncode}："
+              f"{why[-1] if why else '无输出'}", file=sys.stderr)
+        return []
+    try:
+        data = json.loads(proc.stdout.decode("utf-8"))
+    except (TypeError, ValueError):
+        return []
+    return data if isinstance(data, list) else []

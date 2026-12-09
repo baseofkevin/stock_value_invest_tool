@@ -521,14 +521,15 @@ def _cell_fb(item: dict) -> tuple[str, str, str]:
     """「基本面底」那一格 → `(显示字, 色调, 悬停全文)`。
 
     判据是估值工具「4、企业的基本面底」的 `verdict_tone`，这里只翻译成
-    **是 / 否 / —** 三个字：
+    **确认 / 恶化 / 未确认 / —**：
 
-    * `clear`（三条观察都没有继续恶化）→ 是；
-    * `hit`（仍在恶化/异常）/ `watch`（方向不明、尚未确认）→ 否；
+    * `clear`（至少两项确认，且没有继续恶化）→ 确认；
+    * `hit`（仍在恶化/异常）→ 恶化；
+    * `watch`（方向不明）/ `unknown`（确认项不足）→ 未确认；
     * 不适用、季度不足、老行没有这块明细 → —（灰），悬停说清是哪一种。
 
-    「方向不明」也算「否」：这一列问的是"基本面底确认了吗"，没确认就不是是；
-    但要区分"确认恶化"和"还没确认"，差别写在悬停里，不靠一个字承担。
+    「未确认」不等于「确认不是底」：这一列问的是"基本面底确认了吗"，没确认
+    就单列「未确认」，不再把它和「恶化」压成同一个「否」。
     """
     fb = item.get("fb") or {}
     if not fb.get("available"):
@@ -543,9 +544,12 @@ def _cell_fb(item: dict) -> tuple[str, str, str]:
         return ("—", "muted", _join(lines))
 
     tone = str(fb.get("tone") or "")
-    label = {"clear": "是", "hit": "否", "watch": "否"}.get(tone, "—")
+    label = {"clear": "确认", "hit": "恶化",
+             "watch": "未确认", "unknown": "未确认"}.get(tone, "—")
+    chip = {"clear": "good", "hit": "bad",
+            "watch": "warn", "unknown": "muted"}.get(tone, "muted")
     head = {"clear": "确认止跌", "hit": "仍在恶化 / 有异常",
-            "watch": "尚未确认", "unknown": "数据不足"}.get(tone, "—")
+            "watch": "方向不明，未确认", "unknown": "数据不足，未确认"}.get(tone, "—")
     lines = [f"基本面底：{head}"
              + (f"　截至 {_txt(fb['as_of'])}" if fb.get("as_of") else "")]
     if fb.get("verdict"):
@@ -568,7 +572,7 @@ def _cell_fb(item: dict) -> tuple[str, str, str]:
             lines.append(bit)
     lines.append("判据来自估值页「4、企业的基本面底」，只看边际方向，"
                  "不参与赔率分，也不进 Q / V")
-    return (label, "good" if tone == "clear" else "warn", _join(lines))
+    return (label, chip, _join(lines))
 
 
 def review(item: dict, cut=None, score_max=None) -> dict:

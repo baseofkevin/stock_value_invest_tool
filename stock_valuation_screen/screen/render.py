@@ -457,8 +457,10 @@ def _fundamental_bottom_html(fb: dict[str, Any]) -> str:
     gtable = (
         '<table><thead><tr><th>观察项</th><th>判定</th><th>当前值</th>'
         f'<th>阈值</th><th>证据</th></tr></thead><tbody>{"".join(grows)}</tbody></table>'
-        '<p class="small">「应收+存货/营收(TTM)」看季度同比点差，超过阈值视为膨胀；'
-        "「长期」取近 5 年年报净现比中位数，「OCF ≥ 净利润」的目标线为 1.0。</p>"
+        '<p class="small">「应收+存货/营收(TTM)」看近 3 季至少 2 季的同比点差，'
+        "单季尖峰不算膨胀；应收只含应收账款/票据，不含应收款项融资。"
+        "「长期」取近 5 年盈利年份的净现比中位数（亏损年剔除），"
+        "「OCF ≥ 净利润」的目标线为 1.0；OCF 是合并口径、净利润是归母口径。</p>"
     )
     return (head + qtable + gtable +
             f'<p class="small"><b>小结</b>：{esc(fb.get("verdict") or "")}</p>')

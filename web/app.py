@@ -763,6 +763,21 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             # 那几个计数都是按 `rows` 现算的，滤晚了会出现"名单里没有这只票，
             # 标题却把它算进去"的错位。
             rows, _ = _drop_excluded(rows)
+            # 「基本面底」不能读估值入库时那份 detail：删观察项、改组状态后它会过期，
+            # 悬停里还会出现已经删掉的旧行。这里用 report_src 按当前代码批量重算；
+            # 没有 report_src 的老行才退回 detail 里的快照。
+            srcs, where = [], {}
+            for r in rows:
+                src = db.report_src(r.get("valuation"))
+                if src:
+                    where[r["symbol"]] = len(srcs)
+                    srcs.append(src)
+            if srcs:
+                fbs = report_lib.fundamental_bottoms(srcs)
+                for r in rows:
+                    i = where.get(r["symbol"])
+                    if i is not None and i < len(fbs) and fbs[i]:
+                        r["fb_live"] = fbs[i]
             report = review.build(
                 rows, review_load.moats(), review_load.financials([r["symbol"] for r in rows]))
             return render_template("review.html", meta=None, cur_date=date,

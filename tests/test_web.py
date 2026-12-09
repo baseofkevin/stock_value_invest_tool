@@ -871,7 +871,7 @@ class TestReviewQvTips(WebCase):
 
 
 class TestReviewFundamentalBottom(WebCase):
-    """`/review` 的「基本面底」列（2026-12-09 加）：是 / 否 / —，悬停看三组观察。
+    """`/review` 的「基本面底」列（2026-12-09 加）：确认 / 恶化 / 未确认 / —。
 
     判据只在估值工具里（`fundamental_bottom.py` 的 `verdict_tone`），看板这层
     只把它翻成一个字。这里钉三件事：列在「赔率分」前面、字跟着 tone 走、
@@ -893,6 +893,41 @@ class TestReviewFundamentalBottom(WebCase):
         self.assertIn("单季扣非净利同比 -31.0%（仍在恶化）", html)
         self.assertIn("近 3 季 -5.0%、-12.0%、-31.0%", html)
         self.assertIn("不参与赔率分", html)
+
+    def test_live_recompute_uses_current_dropped_rows(self):
+        """worker 从 report_src 重算，旧四行不会因为入库数据还在就复活。"""
+        from web import report
+
+        pts = []
+        for i in range(8):
+            y, q = 2024 + i // 4, i % 4 + 1
+            d = f"{y}-{q * 3:02d}-{31 if q in (1, 4) else 30}"
+            pts.append({
+                "date": d, "label": f"{str(y)[2:]}Q{q}",
+                "revenue_q": 10e8, "revenue_ttm": 40e8,
+                "deducted_q": 1e8 * (1 + 0.05 * i),
+                "ocf_ttm": 4e8 * (1 + 0.04 * i),
+                "np_ttm": 3e8, "roe_ttm": 12.0 + 0.1 * i,
+                "gross_q": 40.0 + 0.2 * i, "net_q": 10.0 + 0.1 * i,
+                "ar": 1.5e8, "receivable_fin": 0.0, "inventory": 2e8,
+            })
+        src = {
+            "meta": {"code": "sh600519", "name": "测试公司", "industry": "白酒"},
+            "quality": {"not_applicable": False},
+            "financials": {
+                "quarter_series": {"points": pts},
+                "annual": [{"year": 2021 + i, "ocf": 1.4e8,
+                            "net_profit": 1.2e8} for i in range(5)],
+            },
+        }
+        out = report.fundamental_bottoms([src])
+        self.assertEqual(len(out), 1)
+        labels = [c["label"] for g in out[0]["groups"] for c in g["checks"]]
+        self.assertNotIn("单季归母净利同比", labels)
+        self.assertNotIn("年报 ROE 趋势", labels)
+        self.assertNotIn("应收增速差", labels)
+        self.assertNotIn("存货增速差", labels)
+        self.assertIn("应收+存货/营收(TTM)", labels)
 
     def test_supply_gate_is_gone_from_the_page(self):
         """第 ③ 条「供需」2026-12-09 整条下线：页面上一个字都不该留。"""
@@ -918,20 +953,30 @@ class TestReviewFundamentalBottom(WebCase):
         self.assertIn("季度序列仅 4 期", tp["fb_tip"])
         self.assertIn("重跑一次 valuation", tp["fb_tip"])
 
-    def test_clear_is_yes_and_watch_is_no(self):
+    def test_clear_is_confirmed_and_watch_is_unconfirmed(self):
         from web import tips
         clear = tips.review({"tier_label": "观察", "fb": {
             "available": True, "tone": "clear", "as_of": "2026-09-30",
             "verdict": "三条观察均未见继续恶化。", "groups": []}}, 6, 10)
-        self.assertEqual((clear["fb_label"], clear["fb_tone"]), ("是", "good"))
+        self.assertEqual((clear["fb_label"], clear["fb_tone"]), ("确认", "good"))
         self.assertIn("确认止跌", clear["fb_tip"])
 
         watch = tips.review({"tier_label": "观察", "fb": {
             "available": True, "tone": "watch", "as_of": "2026-09-30",
             "verdict": "部分指标走弱或方向不明，尚未确认止跌。",
             "groups": []}}, 6, 10)
-        self.assertEqual((watch["fb_label"], watch["fb_tone"]), ("否", "warn"))
-        self.assertIn("尚未确认", watch["fb_tip"])
+        self.assertEqual((watch["fb_label"], watch["fb_tone"]), ("未确认", "warn"))
+        self.assertIn("方向不明，未确认", watch["fb_tip"])
+
+        hit = tips.review({"tier_label": "观察", "fb": {
+            "available": True, "tone": "hit", "as_of": "2026-09-30",
+            "verdict": "仍在恶化。", "groups": []}}, 6, 10)
+        self.assertEqual((hit["fb_label"], hit["fb_tone"]), ("恶化", "bad"))
+
+        unknown = tips.review({"tier_label": "观察", "fb": {
+            "available": True, "tone": "unknown", "as_of": "2026-09-30",
+            "verdict": "部分指标数据不足，基本面底无法确认。", "groups": []}}, 6, 10)
+        self.assertEqual((unknown["fb_label"], unknown["fb_tone"]), ("未确认", "muted"))
 
 
 class TestLabels(WebCase):

@@ -164,30 +164,47 @@ class TestDirection(unittest.TestCase):
     """方向判定与同比匹配。"""
 
     def test_clear_rebound_is_improving(self):
-        st, _ = fb._direction([-30.0, -10.0, 10.0], 1.0,
+        st, _ = fb._direction([-30.0, -10.0, 10.0],
                               "improving", "deteriorating")
         self.assertEqual(st, "improving")
 
     def test_narrowing_loss_is_bottomed(self):
-        st, _ = fb._direction([-30.0, -20.0, -10.0], 1.0,
+        st, _ = fb._direction([-30.0, -20.0, -10.0],
                               "improving", "deteriorating")
         self.assertEqual(st, "bottomed")
 
     def test_positive_but_slowing_is_not_improving(self):
         """+16%→+15.4%→+14.8% 是企稳，不是「边际改善」。"""
-        st, _ = fb._direction([16.0, 15.4, 14.8], 1.0,
+        st, _ = fb._direction([16.0, 15.4, 14.8],
                               "improving", "deteriorating")
         self.assertEqual(st, "bottomed")
 
+    def test_one_up_one_down_is_mixed(self):
+        """+24pct 后 -13pct：只有一季改善，不够「连续 2 季」。"""
+        st, _ = fb._direction([-35.5, -11.5, -25.1],
+                              "improving", "deteriorating")
+        self.assertEqual(st, "mixed")
+
+    def test_flat_then_up_is_not_two_consecutive(self):
+        st, _ = fb._direction([0.0, 10.0, 10.0],
+                              "improving", "deteriorating")
+        self.assertEqual(st, "mixed")
+
     def test_continuing_decline_is_deteriorating(self):
-        st, _ = fb._direction([-10.0, -20.0, -30.0], 1.0,
+        st, _ = fb._direction([-10.0, -20.0, -30.0],
                               "improving", "deteriorating")
         self.assertEqual(st, "deteriorating")
 
-    def test_too_few_points_is_unknown(self):
-        st, note = fb._direction([1.0, 2.0], 1.0, "improving", "deteriorating")
+    def test_hole_in_last_three_is_unknown(self):
+        st, note = fb._direction([1.0, 2.0, 3.0, None, 5.0],
+                                 "improving", "deteriorating")
         self.assertEqual(st, "unknown")
-        self.assertIn("不足", note)
+        self.assertIn("不完整", note)
+
+    def test_too_few_points_is_unknown(self):
+        st, note = fb._direction([1.0, 2.0], "improving", "deteriorating")
+        self.assertEqual(st, "unknown")
+        self.assertIn("不完整", note)
 
     def test_yoy_matches_same_quarter_not_i_minus_4(self):
         """缺一季时按日期找上年同季，不能错位成 i-4。"""
@@ -241,6 +258,70 @@ class TestGroups(unittest.TestCase):
         self.assertEqual(r["groups"][2]["tone"], "hit")
         self.assertEqual(r["verdict_tone"], "hit")
 
+    def test_group_needs_two_confirmed_checks(self):
+        """① 只有 2 项：一项确认、一项未知时不能显示「止跌」。"""
+        pts = _points()
+        for p in pts:
+            p["ocf_ttm"] = None
+        r = fb.build(_data(pts))
+        g = r["groups"][0]
+        self.assertEqual(g["status"], "unknown")
+        self.assertIn("仅 1 项", g["headline"])
+
+    def test_unknown_is_not_a_positive_vote(self):
+        """② ROE 稳住、但毛利率/净利率都缺 → 只算 1 项确认，仍是数据不足。"""
+        pts = _points()
+        for p in pts:
+            p["gross_q"] = None
+            p["net_q"] = None
+        r = fb.build(_data(pts))
+        self.assertEqual(r["groups"][1]["status"], "unknown")
+
+    def test_aggregate_requires_two_confirmations(self):
+        self.assertEqual(fb._aggregate(["clean", "clean"], "clean")[0], "clean")
+        st, note = fb._aggregate(["clean", "unknown"], "clean")
+        self.assertEqual(st, "unknown")
+        self.assertIn("需 ≥2 项", note)
+
+    def test_ar_inventory_requires_two_of_three_quarters(self):
+        """单季尖峰不算膨胀：最近 3 季只有 1 季超阈值时判 clean。"""
+        pts = _points()
+        # 让最后一个同比点差超阈值，前两个点差为 0（同比基数同步抬高）
+        for i, p in enumerate(pts):
+            p["revenue_ttm"] = 100.0
+            p["ar"] = 0.0
+            p["inventory"] = 0.0
+        # i=9/10/11 的同比对象是 i=5/6/7；只让 i=11 的占比跳升
+        pts[11]["ar"] = 10.0
+        r = fb.build(_data(pts))
+        self.assertEqual(r["groups"][2]["checks"][0]["status"], "clean")
+
+    def test_ratio_excludes_receivables_financing(self):
+        pts = _points(4)
+        for p in pts:
+            p["ar"] = 0.0
+            p["inventory"] = 0.0
+            p["receivable_fin"] = 1e8
+        self.assertEqual(fb._ratio_series(pts), [0.0] * 4)
+
+    def test_long_cash_ni_handles_loss_years(self):
+        data = _data(_points())
+        annual = data["financials"]["annual"]
+        annual[0]["net_profit"] = -1e8
+        annual[1]["net_profit"] = 0.0
+        annual[2]["net_profit"] = -2e8
+        r = fb.build(data)
+        check = r["groups"][2]["checks"][1]
+        self.assertEqual(check["status"], "unknown")
+        self.assertIn("亏损", check["detail"])
+        self.assertIn("需 ≥3 年", check["detail"])
+
+    def test_long_cash_ni_notes_ocf_scope(self):
+        r = fb.build(_data(_points()))
+        check = r["groups"][2]["checks"][1]
+        self.assertIn("OCF 为合并口径", check["detail"])
+        self.assertIn("目标 1", check["threshold_text"])
+
     def test_long_cash_ni_below_threshold_marks_alert(self):
         data = _data(_points())
         for y in data["financials"]["annual"]:
@@ -248,6 +329,52 @@ class TestGroups(unittest.TestCase):
             y["net_profit"] = 1.2e8
         r = fb.build(data)
         self.assertIn(r["groups"][2]["tone"], ("hit", "watch"))
+
+
+class TestVerdict(unittest.TestCase):
+    """小结必须由①②③的当前状态合成，不能另写一套旧结论。"""
+
+    @staticmethod
+    def _g(label, tone, headline=""):
+        return {"label": label, "tone": tone, "headline": headline}
+
+    def test_watch_names_the_group(self):
+        text, tone = fb._verdict([
+            self._g("① 盈利与现金流止跌", "watch", "部分指标走弱或方向不明"),
+            self._g("② ROE 与利润率稳住", "clear", "稳住"),
+            self._g("③ 应收存货与现金含量", "clear", "未见异常"),
+        ])
+        self.assertEqual(tone, "watch")
+        self.assertIn("① 盈利与现金流止跌", text)
+        self.assertIn("尚未确认止跌", text)
+
+    def test_hit_names_the_group(self):
+        text, tone = fb._verdict([
+            self._g("① 盈利与现金流止跌", "clear", "止跌"),
+            self._g("② ROE 与利润率稳住", "hit", "仍在恶化 / 有异常"),
+            self._g("③ 应收存货与现金含量", "clear", "未见异常"),
+        ])
+        self.assertEqual(tone, "hit")
+        self.assertIn("② ROE 与利润率稳住", text)
+
+    def test_partial_data_is_not_swallowed(self):
+        text, tone = fb._verdict([
+            self._g("① 盈利与现金流止跌", "clear", "部分指标数据不足"),
+            self._g("② ROE 与利润率稳住", "clear", "稳住"),
+            self._g("③ 应收存货与现金含量", "clear", "未见异常"),
+        ])
+        self.assertEqual(tone, "clear")
+        self.assertIn("① 盈利与现金流止跌", text)
+        self.assertIn("尚不能视为完全确认", text)
+
+    def test_unknown_names_the_group(self):
+        text, tone = fb._verdict([
+            self._g("① 盈利与现金流止跌", "unknown", "数据不足"),
+            self._g("② ROE 与利润率稳住", "clear", "稳住"),
+            self._g("③ 应收存货与现金含量", "clear", "未见异常"),
+        ])
+        self.assertEqual(tone, "unknown")
+        self.assertIn("① 盈利与现金流止跌", text)
 
 
 class TestIntegration(unittest.TestCase):
@@ -280,6 +407,16 @@ class TestIntegration(unittest.TestCase):
                          ("3", "用现金扣除与底线估值方式对企业进行估值"),
                          ("4", "企业的基本面底：盈利和现金流是否不再恶化")):
             self.assertIn(f"{style}>{no}、{text}</h3>", html)
+
+    def test_render_footnote_matches_current_rules(self):
+        """个股估值页脚注要写清 2/3 季、应收口径、亏损年剔除与 OCF 口径。"""
+        html = render.render_html(helpers.render_data(
+            fundamental_bottom=fb.build(_data(_points()))))
+        self.assertIn("看近 3 季至少 2 季的同比点差", html)
+        self.assertIn("单季尖峰不算膨胀", html)
+        self.assertIn("不含应收款项融资", html)
+        self.assertIn("亏损年剔除", html)
+        self.assertIn("OCF 是合并口径、净利润是归母口径", html)
 
     def test_render_without_block_is_silent(self):
         """旧 data 没有这个键时不摆空表，也不破坏原有的三节报告。"""

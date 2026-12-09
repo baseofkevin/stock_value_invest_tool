@@ -326,6 +326,7 @@ table.grid tr.dim td{opacity:.55}
 /* hot 是 warn 的下一档：量能五档里「天量」用深橙，「放量」用 warn，拉开一级。 */
 .chip.hot{color:#7c2d12;background:#ffedd5;border-color:#fdba74}
 .chip.good{color:var(--good);background:var(--good-bg);border-color:#a7f3d0}
+.chip.bad{color:#991b1b;background:#fee2e2;border-color:#fecaca}
 .chip.info{color:var(--info);background:var(--info-bg);border-color:#bfdbfe}
 .chip.muted{color:#64748b;background:var(--muted-bg);border-color:#dbe3ed}
 /* 「未走完」：不是结论，是个状态标记——虚线边框，跟灰色的「平稳」区分开。 */

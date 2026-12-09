@@ -76,17 +76,22 @@ def _num(value):
         return None
 
 
-def _fundamental_bottom(vdetail: dict) -> dict:
+def _fundamental_bottom(vdetail: dict, live: dict | None = None) -> dict:
     """估值 payload 里的「4、企业的基本面底」→ 列表那一列要的几行。
 
     2026-12-09 起 `/review` 多一列「基本面底」：判据直接用估值工具算好的
     `verdict_tone`（`clear` 才算确认），这里只搬字段、不重判一次——
     阈值和三条观察的合成规则都在 `stock_valuation_screen/screen/fundamental_bottom.py`。
 
+    `live` 是 `web.report.fundamental_bottoms()` 用当前代码从 `report_src`
+    重算的结果：优先用它，避免页面读入库时那份旧口径（删掉的观察项、旧的组状态）。
+    没有 `live` 才退回 `vdetail` 里的快照。
+
     返回 `available=False` 时页面显示「—」：老行没有这块明细、季度不足 6 期、
     金融股口径不适用，都落在这里，`reason` 说清是哪一种。
     """
-    fb = (vdetail or {}).get("fundamental_bottom") or {}
+    fb = live if isinstance(live, dict) and live else \
+        ((vdetail or {}).get("fundamental_bottom") or {})
     if not fb or not fb.get("available"):
         return {"available": False,
                 "not_applicable": bool(fb.get("not_applicable")),
@@ -203,7 +208,7 @@ def _quality(row) -> dict:
         "v_method": vd.get("method_label") or "",
         "v_coverage": vrow.get("coverage"),
         "v_not_applicable": bool(vd.get("not_applicable")),
-        "fb": _fundamental_bottom(vdetail),
+        "fb": _fundamental_bottom(vdetail, row.get("fb_live")),
     }
 
 
