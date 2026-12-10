@@ -177,8 +177,10 @@
 <section class="panel">
   <h2>全表（<span id="review-count">{{ review.rows|length }} 只</span>，按档位 + 赔率分排序）</h2>
   <p class="sub">
-    「提示」列不是判决，是研究入口：缺 V、缺周期、周期高位、趋势走弱——每一条
-    都能在个股页找到原始结论。想更宽松就把 <code>stock_review_assess/config.py</code> 的
+    「提示」列不是判决，是研究入口：缺 V、缺周期、周期高位、趋势走弱、订单走弱——每一条
+    都能在个股页找到原始结论。<b>灰掉的票（Q &lt; 45 / 致命风险 / 待补数据）也照给全套</b>，
+    只是把「为什么在这一档」放在最前面：档位是结论，提示是证据，结论不顶掉证据。
+    想更宽松就把 <code>stock_review_assess/config.py</code> 的
     <code>BUY_CUT</code> 调小，更严格就调大。
     Q、V 两个数字上停一下，能看到两个工具各自下的结论与分项；「基本面底」那一格
     停一下，能看到三条观察各自的读数。

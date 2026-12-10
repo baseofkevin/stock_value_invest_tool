@@ -1105,6 +1105,62 @@ class TestReviewRules(unittest.TestCase):
         item = review.evaluate(self._row(conclusion=None))
         self.assertEqual(item["tier"], "nodata")
 
+    # ---------------------------------------------------------- 提示列的密度
+    #
+    # 2026-12-10：灰掉的行（排除 / 待补数据）也给全套提示。以前只给一条
+    # 「Q 不足」，等于把趋势走弱、订单、离高点太近这些照样成立的证据吞掉。
+
+    def test_out_row_still_shows_other_notes(self):
+        """Q < 45：档位理由排最前，其余提示一条不省。"""
+        from web import review
+        item = review.evaluate(self._row(q=42.0, v=96.5, conclusion="回避",
+                                        trend_hit=["① 毛利率环比改善"],
+                                        pos250=-0.02))
+        labels = [g["label"] for g in item["notes"]]
+        self.assertEqual(item["tier"], "out")
+        self.assertEqual(labels[0], "Q 不足")
+        self.assertIn("趋势走弱", labels)
+        self.assertIn("离高点太近", labels)
+        self.assertGreaterEqual(len(labels), 3)
+
+    def test_out_row_drops_redundant_verdict(self):
+        """「Q 不足」与「工具判回避」是同一件事，不该并排占两格。"""
+        from web import review
+        item = review.evaluate(self._row(q=42.0, conclusion="回避",
+                                        reason="质量分 42.0 低于 45，禁止买入"))
+        self.assertNotIn("工具判回避", [g["label"] for g in item["notes"]])
+
+    def test_fatal_row_keeps_detail_and_notes(self):
+        """致命风险那一格保留命中项，后面照样接其他提示。"""
+        from web import review
+        item = review.evaluate(self._row(q=88.0, conclusion="回避",
+                                        fatal=["利息保障 < 1"],
+                                        trend_hit=["① 毛利率环比改善"]))
+        labels = [g["label"] for g in item["notes"]]
+        self.assertEqual(labels[0], "致命风险")
+        self.assertEqual(item["notes"][0]["detail"], "利息保障 < 1")
+        self.assertIn("趋势走弱", labels)
+
+    def test_nodata_row_lists_what_is_missing(self):
+        """没有质量结果时，提示列先讲缺质量，再讲还缺什么。"""
+        from web import review
+        item = review.evaluate(self._row(conclusion=None))
+        labels = [g["label"] for g in item["notes"]]
+        self.assertEqual(item["tier"], "nodata")
+        self.assertEqual(labels[0], "缺质量结论")
+        self.assertGreaterEqual(len(labels), 2)
+
+    def test_missing_valuation_is_not_duplicated(self):
+        """「缺估值结论」已经在最前面，就别再来一条「缺 V 分」。"""
+        from web import review
+        row = self._row(q=70.0)
+        row["valuation"] = {}          # 有质量行、没有估值行
+        item = review.evaluate(row)
+        labels = [g["label"] for g in item["notes"]]
+        self.assertEqual(item["tier"], "watch")
+        self.assertEqual(labels[0], "缺估值结论")
+        self.assertNotIn("缺 V 分", labels)
+
     # ---------------------------------------------------------- 宽松：软条件不否决
 
     def test_verdict_avoid_is_watch_not_out(self):

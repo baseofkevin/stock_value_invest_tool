@@ -34,6 +34,7 @@ from stock_data_fetch import finance as fin
 from stock_data_fetch.config import Config
 
 from . import config as cfg
+from . import demand
 
 FIN_PERIODS = 5
 """取最近几个报告期。门槛要"最近四季扣非"，Q3 报告下四季要跨到去年年报，
@@ -158,13 +159,13 @@ def contract_liability(symbols, db: str | Path | None = None) -> dict[str, dict]
 
     `yoy` 是同比（去年同季，不是环比——合同负债在 Q4 集中确认）；
     `share` 是占年化营收（本季营收 ×4）的比重。两者都算不出来就是 None。
+
+    算式本身在 `demand.metrics()`：`/review` 页已经拿着 `financials()` 的
+    字典，用它算同一句话，不能让两边的除法各写一遍。
     """
     out = {}
     for sym, f in financials(symbols, db).items():
-        cl, prev, rev = f.get("cl"), f.get("cl_prev"), f.get("rev_q")
-        yoy = cl / prev - 1.0 if (cl is not None and prev and prev > 0) else None
-        share = cl / (rev * 4.0) if (cl is not None and rev and rev > 0) else None
-        out[sym] = {"value": cl, "prev": prev, "yoy": yoy, "share": share}
+        out[sym] = demand.metrics(f.get("cl"), f.get("cl_prev"), f.get("rev_q"))
     return out
 
 

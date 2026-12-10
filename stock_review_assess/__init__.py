@@ -6,6 +6,7 @@
     stock_review_assess.config   全部阈值（改一个数刷新页面就生效）
     stock_review_assess.gates    四条硬门槛（纯函数）
     stock_review_assess.review   赔率分 + 分档 + build()
+    stock_review_assess.demand   合同负债 → 订单方向（提示用，与 /cycle 共用）
 
 数据从哪来：`web/db.py` 读好 `results.db` 的合并行、`shared.db` 的财务与
 `annotation`，再交给 `build()`。这一层只吃字典、不碰文件，所以能单测。

@@ -57,6 +57,9 @@ from stock_review_assess import config as review_config
 # 评估页的外部输入（财务派生 / 垄断性标注）由评估包自己的取数层负责，
 # `web` 只把 symbols 递过去——取数逻辑不能住在展示层（见 ARCHITECTURE.md §2）。
 from stock_review_assess import load as review_load
+# 合同负债 → 订单方向：判定与措辞只有一份，`/cycle` 的位置限定语和 `/review`
+# 的「提示」列共用，免得同一只票在两页各说一套（见 stock_review_assess/demand.py）
+from stock_review_assess import demand as review_demand
 # 旁证表的"一句话解读"和工具的报告页共用同一份阈值逻辑，避免两处口径漂移
 from stock_judge_top.extras import plain_reads
 # 周期页三张指标图的解读同理：阈值取 cycle 工具的 config（该文件只依赖 os，
@@ -162,39 +165,22 @@ def _demand_suffix(label: str | None, info: dict | None) -> dict | None:
     工具里已有的 `capacity_direction`（扩产中 / 产能在退）完全一样：
     **只加限定语，不改标签**。
 
-    门限：占比 ≥ 2%（这批 113 只的中位数是 1.5%，压在略高一点的位置）才认，
-    同比 ≥ +20% 记回升、≤ −10% 记走弱。门槛比 `/review` 当年那道 5% 松——
-    那边是「供需」标识（2026-12-09 已下线），这边只是一句话，严了就等于没有。
-    """
-    if not info:
-        return None
-    yoy, share = info.get("yoy"), info.get("share")
-    if yoy is None or share is None or share < 0.02:
-        return None
-    if yoy >= review_config.GATE3_CL_YOY_MIN:
-        direction, tone = "up", "good"
-    elif yoy <= review_config.GATE3_CL_YOY_FAIL:
-        direction, tone = "down", "warn"
-    else:
-        return None
+    **判定不在这里**：门限（同比 ≥ +20% / ≤ −10%、占营收 ≥ 2%）和措辞都
+    在 `stock_review_assess.demand.judge()`，`/review` 的「提示」列用的是
+    同一个函数——这里只负责拼 `cycle.html` 要的 {text, tone, tip} 三个键。
 
-    # 措辞跟着位置走：低位讲"能不能起来了"，高位讲"是不是还在撑着"
-    text = {
-        ("low", "up"): "订单回升",
-        ("low", "down"): "订单仍弱",
-        ("neutral", "up"): "订单回升",
-        ("neutral", "down"): "订单走弱",
-        ("high", "up"): "订单仍强",
-        ("high", "down"): "需求转弱",
-    }.get((label, direction))
-    if text is None:
+    没有位置标签（非周期股）就不加这句：`/cycle` 页的位置列本来就只有
+    周期股有，凭空给一句"订单回升"会让人以为它也是周期股。
+    """
+    if not label:
         return None
-    tip = (f"合同负债 {_fmt_yi(info['value'], 1)} 亿（去年同季 "
-           f"{_fmt_yi(info.get('prev') or 0, 1)} 亿），同比 {yoy:+.0%}，"
-           f"占年化营收 {share:.1%}。\n"
+    d = review_demand.judge(info, label)
+    if not d:
+        return None
+    tip = (f"{d['detail']}。\n"
            f"这是需求端的方向，只给「位置」加一句限定语，"
            f"不改变分位和标签（位置仍由产能周转率分位决定）。")
-    return {"text": text, "tone": tone, "tip": tip}
+    return {"text": d["label"], "tone": d["tone"], "tip": tip}
 
 
 def _quote_url(symbol):

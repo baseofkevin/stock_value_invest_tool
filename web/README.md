@@ -57,7 +57,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/quality` | 质量 | `quality_result` | Q 分布 + 纯质量结论分布 |
 | `/valuation` | 估值 | `valuation_result` | V 分档分布（点柱子按档筛明细）+ 结论分布 |
 | `/top` | 顶部 | `top_result` | 距 250 日高点的横条 + 四因子状态矩阵 |
-| `/review` | 评估 | `db.merged()` + `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算 |
+| `/review` | 评估 | `db.merged()` + `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算；「提示」列的订单那条复用 `finance` 里的合同负债 |
 | `/extreme` | 冷热极点 | `shared.db` 的 `price` / `index_price` + `results.db.price_stat` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
 | `/trend` | A股大势 | `results.db.market_regime` + `shared.db.market_index_week` / `market_index_day` | 全量历史表 + 量能曲线（周/日两个视图，各自可翻历史区间） |
 | `/trend/week.json` | 同上 | `shared.db.market_index_week` | 周视图翻页/换跨度/跳日期时按需取的一段（JSON） |
@@ -357,6 +357,12 @@ V 里不出现 Q、不出现 Q×V 买卖结论，与个股估值页同一个口�
 ≥ `GATE3_CL_YOY_MIN` 记"回升"、≤ `GATE3_CL_YOY_FAIL` 记"走弱"，中间不给话。
 门槛比 `/review` 当年那道 5% 松——那边是"供需"标识（2026-12-09 下线），这边只是一句话，
 严了就等于没有。措辞还跟着位置走：低位讲"能不能起来了"，高位讲"是不是还在撑着"。
+
+**判定不在这条路由里**：2026-12-10 起门限与措辞搬进
+`stock_review_assess/demand.py`（`judge()`），`_demand_suffix()` 只负责拼
+`cycle.html` 要的 `{text, tone, tip}` 三个键。原因是 `/review` 的「提示」列也要
+这条结论，两页各写一份的话，同一只票的说法迟早会分叉。位置标签为空（非周期股）
+时这里仍然不加这句——`/cycle` 的位置列只有周期股有。
 
 ### `/stock/<code>` 与 `/stock/<code>/report/<tool>`
 

@@ -41,6 +41,7 @@ from .config import (
 )
 from . import gates as _gates
 from .gates import summary as _gate_summary
+from . import demand as _demand
 
 
 def _inner(row: dict) -> dict:
@@ -326,12 +327,40 @@ def _score(qua: dict, cyc: dict, sel: dict, moat: str) -> dict:
 
 # ---------------------------------------------------------------- 提示
 
+def _with_reason(reason: dict, extras: list[dict]) -> list[dict]:
+    """「为什么在这一档」那条放最前，后面接这只票**其余全部**提示。
+
+    2026-12-10 之前，灰色行（排除 / 待补数据）的提示列只有一条：
+    「Q 不足」或「致命风险」。结果是 Q < 45 的票，趋势走弱、订单还在掉、
+    离高点太近这些**照样成立**的证据全被那一格吞掉了——档位是结论，
+    提示是证据，结论不该把证据顶掉。现在两样都给，只是排好顺序：
+    先讲"为什么在这档"，再讲"还有哪些值得看的地方"。
+
+    同 key 的只留前面那条：「缺估值结论」与「缺 V 分」说的是同一件事。
+    另外，**已经因为质量被排除**的票（`out` / `q`）不再挂「工具判回避」：
+    那句说的就是刚说过的那件事，两条并排只是把格子挤长。
+    """
+    out = [reason]
+    for n in extras:
+        if n["key"] == reason["key"]:
+            continue
+        if n["key"] == "verdict" and reason["key"] in ("out", "q"):
+            continue
+        out.append(n)
+    return out
+
+
 def _notes(qua: dict, cyc: dict, top: dict, sel: dict,
-           no_v_count: int | None = None) -> list[dict]:
+           no_v_count: int | None = None,
+           order: dict | None = None) -> list[dict]:
     """研究时的提示（**不影响分档**）。每条 {key,label,text,tone}。
 
     label 是表里那个短胶囊，text 是完整一句话（悬停看）。全部可解释——
     这里出的每一句，用户在个股页都能找到对应的原始结论。
+
+    `order` 是 `demand.judge()` 判好的合同负债方向（订单回升 / 走弱…）。
+    它只占「提示」列的一条，和 `/cycle` 页那句限定语同源，
+    **不参与赔率分、不改变分档**——这页的排序仍然只看五项。
     """
     out: list[dict] = []
     concl = qua["conclusion"]
@@ -376,6 +405,15 @@ def _notes(qua: dict, cyc: dict, top: dict, sel: dict,
                         "text": f"营业利润对营收的敏感度 "
                                 f"{f'{ratio:.1f}×' if ratio is not None else '不到 2×'}"
                                 "：营收起来了利润跟不上"})
+
+    # 订单方向（合同负债同比）：放在周期/弹性后面，因为它讲的也是"需求这端
+    # 有没有动"。措辞和 `/cycle` 页同一套（`demand.py`），只是这里没位置可并，
+    # 单独占一条胶囊，明细放悬停。
+    if order:
+        out.append({"key": "order", "label": order["label"], "tone": order["tone"],
+                    "text": f"{order['detail']}。\n"
+                            "这是需求端的方向（预收款先于收入确认），只做提示："
+                            "不参与赔率分、不改变分档——订单厚了不等于当期收入已经兑现"})
 
     if not top["has_top"]:
         out.append({"key": "top", "label": "缺顶部判断", "tone": "muted",
@@ -437,7 +475,8 @@ def _highlights(qua: dict, cyc: dict, top: dict, sel: dict, moat: str) -> list[d
 
 
 def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None,
-             no_v_count: int | None = None) -> dict:
+             no_v_count: int | None = None,
+             fin: dict | None = None) -> dict:
     """一只票的综合评估结果（纯函数：只吃数据，不碰数据库）。
 
     `moat` 是这只票的垄断性标注（`shared.db` 的 `annotation`），由 `build()`
@@ -446,11 +485,19 @@ def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None,
     `gates` 是 `gates.check()` 算好的两条硬门槛。它**只做标识**：
     写进 `gates` / `gate_state` 供页面显示，**不改变分档，也不改变排序**。
     这一页原来的名次一动都不动——门槛是给人看的，不是替人下结论的。
+
+    `fin` 是这只票的财务字典（`load.financials()` 的每一项）。这里只用它的
+    `cl / cl_prev / rev_q` 算合同负债同比，给「提示」列出一条订单方向——
+    和门槛共用一个字典，**不额外查库**。不传就退回原来的行为（没有订单那条）。
     """
     qua, cyc, top, sel = (_quality(row), _cycle(row), _top(row), _select(row))
     scored = _score(qua, cyc, sel, moat)
     gates = list(gates or [])
     gsum = _gate_summary(gates) if gates else None
+    # 合同负债 → 订单方向。非周期股没有位置，按 neutral 措辞（订单回升/走弱）。
+    order = _demand.judge(
+        _demand.metrics(fin.get("cl"), fin.get("cl_prev"), fin.get("rev_q")),
+        cyc["position"] or "neutral") if fin else None
 
     item = {
         "symbol": row["symbol"], "name": row.get("name") or "",
@@ -488,33 +535,41 @@ def evaluate(row: dict, moat: str = "", gates: list[dict] | None = None,
 
     if not qua["has_quality"]:
         tier = "nodata"
-        item["notes"] = [{"key": "q", "label": "缺质量结论", "tone": "muted",
-                          "text": "这一批没有质量结果（工具没跑或这只票失败）"}]
+        item["notes"] = _with_reason(
+            {"key": "q", "label": "缺质量结论", "tone": "muted",
+             "text": "这一批没有质量结果（工具没跑或这只票失败）"},
+            _notes(qua, cyc, top, sel, no_v_count, order))
     elif not qua["has_valuation"]:
         tier = "watch"
-        item["notes"] = [{"key": "v", "label": "缺估值结论", "tone": "muted",
-                          "text": "这一批没有估值结果（工具没跑或这只票失败）；"
-                                  "先跑 ./run.py valuation 再评估"}]
+        item["notes"] = _with_reason(
+            {"key": "v", "label": "缺估值结论", "tone": "muted",
+             "text": "这一批没有估值结果（工具没跑或这只票失败）；"
+                     "先跑 ./run.py valuation 再评估"},
+            _notes(qua, cyc, top, sel, no_v_count, order))
     elif qua["fatal"]:
         tier = "out"
         names = "；".join(qua["fatal"][:3])
-        item["notes"] = [{"key": "out", "label": "致命风险", "tone": "warn",
-                          "detail": names, "text": f"命中致命风险：{names}"}]
+        item["notes"] = _with_reason(
+            {"key": "out", "label": "致命风险", "tone": "warn",
+             "detail": names, "text": f"命中致命风险：{names}"},
+            _notes(qua, cyc, top, sel, no_v_count, order))
     elif qua["q"] is not None and qua["q"] < Q_HARD:
         tier = "out"
-        item["notes"] = [{"key": "out", "label": "Q 不足", "tone": "warn",
-                          "detail": f"{qua['q']:.1f} < {Q_HARD:.0f}",
-                          "text": f"质量分 {qua['q']:.1f} 低于 {Q_HARD:.0f}，禁止买入"}]
+        item["notes"] = _with_reason(
+            {"key": "out", "label": "Q 不足", "tone": "warn",
+             "detail": f"{qua['q']:.1f} < {Q_HARD:.0f}",
+             "text": f"质量分 {qua['q']:.1f} 低于 {Q_HARD:.0f}，禁止买入"},
+            _notes(qua, cyc, top, sel, no_v_count, order))
     elif qua["conclusion"].startswith("回避"):
         # 工具判回避但 Q 没有低于硬线、也没有致命项：降为观察而不是排除。
         # 用户会在个股页看到回避的理由，自己判断它是否已经过去。
         tier = "watch"
-        item["notes"] = _notes(qua, cyc, top, sel, no_v_count)
+        item["notes"] = _notes(qua, cyc, top, sel, no_v_count, order)
     elif qua["conclusion"].startswith("数据不足"):
         tier = "watch"
-        item["notes"] = _notes(qua, cyc, top, sel, no_v_count)
+        item["notes"] = _notes(qua, cyc, top, sel, no_v_count, order)
     else:
-        item["notes"] = _notes(qua, cyc, top, sel, no_v_count)
+        item["notes"] = _notes(qua, cyc, top, sel, no_v_count, order)
         # 未核实**不挡**买入：工具查不到的事不该替人否决（否则第 3 条
         # 永远是 unknown，整页一只都进不来）。核实过、并明确不过的才挡。
         if (item["score"] >= BUY_CUT
@@ -557,7 +612,8 @@ def build(rows: list[dict], moats: dict[str, str] | None = None,
     for r in rows:
         sym = str(r.get("symbol") or "").lower()
         gs = _gates.check(fins.get(sym)) if fins is not None else None
-        items.append(evaluate(r, known.get(sym, ""), gs, no_v_count))
+        items.append(evaluate(r, known.get(sym, ""), gs, no_v_count,
+                              fins.get(sym) if fins is not None else None))
 
     def key(it):
         tier = TIERS[it["tier"]]["order"]
