@@ -62,34 +62,59 @@ class TestProfit(unittest.TestCase):
 
 
 class TestGrowth(unittest.TestCase):
-    def test_revenue_below_30_fails(self):
-        g = gates.check(fin(rev_yoy_q=29.9, cut_yoy_q=80.0))
-        self.assertEqual(state(g, "growth"), "fail")
+    """② 增速：单季营收同比 ≥40% **或** 单季扣非同比 ≥40%（2026-12-10 起是「或」）。"""
 
-    def test_cut_below_30_fails(self):
-        """营收 +50% 但扣非只 +10%：增收不增利，是铺货不是景气。"""
-        g = gates.check(fin(rev_yoy_q=50.0, cut_yoy_q=10.0))
+    def test_both_below_40_fails(self):
+        """两条都不到 40%：量（营收）和利润（扣非）都没跑到超级成长的速度。"""
+        g = gates.check(fin(rev_yoy_q=39.9, cut_yoy_q=39.9))
         self.assertEqual(state(g, "growth"), "fail")
+        self.assertIn("都不到", next(x for x in g if x["key"] == "growth")["note"])
 
-    def test_both_30_pass(self):
-        """两条绝对线刚好压线也算过；不再要求扣非快于营收。"""
-        g = gates.check(fin(rev_yoy_q=30.0, cut_yoy_q=30.0))
+    def test_revenue_alone_passes(self):
+        """营收 +45%、扣非只 +10%：营收一条够就过，不再要求扣非跟上。"""
+        g = gates.check(fin(rev_yoy_q=45.0, cut_yoy_q=10.0))
+        self.assertEqual(state(g, "growth"), "pass")
+
+    def test_cut_alone_passes(self):
+        """营收 +10%、扣非 +45%：单腿利润极强也算过（利润率跃迁）。"""
+        g = gates.check(fin(rev_yoy_q=10.0, cut_yoy_q=45.0))
+        self.assertEqual(state(g, "growth"), "pass")
+
+    def test_boundary_40_passes(self):
+        """刚好压 40% 的线也算过（判据是 ≥）。"""
+        g = gates.check(fin(rev_yoy_q=40.0, cut_yoy_q=0.0))
+        self.assertEqual(state(g, "growth"), "pass")
+        g = gates.check(fin(rev_yoy_q=0.0, cut_yoy_q=40.0))
         self.assertEqual(state(g, "growth"), "pass")
 
     def test_low_growth_relative_outperformance_fails(self):
-        """旧的「扣非增速 > 营收增速」会放行 +2%/+4%，新的双 30% 必须挡住。"""
+        """旧的「扣非增速 > 营收增速」会放行 +2%/+4%，现在两条都不到 40%，必须挡住。"""
         g = gates.check(fin(rev_yoy_q=2.0, cut_yoy_q=4.0))
         self.assertEqual(state(g, "growth"), "fail")
 
     def test_the_example_passes(self):
-        """用户举的那只：营收 +33%、Q3 扣非 +161%——两条都在 30% 以上。"""
+        """用户举的那只：营收 +33%、Q3 扣非 +161%——扣非那条单独过线。"""
         g = gates.check(fin(rev_yoy_q=33.0, cut_yoy_q=161.0))
         self.assertEqual(state(g, "growth"), "pass")
 
-    def test_both_lines_are_30(self):
+    def test_one_missing_other_passing_passes(self):
+        """缺营收、扣非 +45%：「或」已经满足，缺的那条不影响结论。"""
+        g = gates.check(fin(rev_yoy_q=None, cut_yoy_q=45.0))
+        self.assertEqual(state(g, "growth"), "pass")
+
+    def test_one_missing_other_below_is_unknown(self):
+        """扣非 +30% 不到线、营收缺失：另一条万一很高结论就反转 → 未核实。"""
+        g = gates.check(fin(rev_yoy_q=None, cut_yoy_q=30.0))
+        self.assertEqual(state(g, "growth"), "unknown")
+
+    def test_both_missing_is_unknown(self):
+        g = gates.check(fin(rev_yoy_q=None, cut_yoy_q=None))
+        self.assertEqual(state(g, "growth"), "unknown")
+
+    def test_both_lines_are_40(self):
         from stock_review_assess import config
-        self.assertEqual(config.GATE2_REV_YOY_MIN, 30.0)
-        self.assertEqual(config.GATE2_CUT_YOY_MIN, 30.0)
+        self.assertEqual(config.GATE2_REV_YOY_MIN, 40.0)
+        self.assertEqual(config.GATE2_CUT_YOY_MIN, 40.0)
 
 
 class TestIntegration(unittest.TestCase):

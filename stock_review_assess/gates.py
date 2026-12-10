@@ -7,7 +7,7 @@
 现成的数**，不看任何手写备注：
 
     ① 不亏损    `shared.db.finance` 里的扣非与归母。
-    ② 增速      单季营收同比、单季扣非同比（finance 的 raw_json），两条都要 ≥30%。
+    ② 增速      单季营收同比 **或** 单季扣非同比（finance 的 raw_json），有一条 ≥40% 即可。
 
 原第 ③ 条「供需」（毛利率环比连升两季 / 合同负债同比变厚）2026-12-09 整条下线，
 判定代码与三条阈值一并删掉，只剩 `/cycle` 页还在用合同负债做「订单回升」的限定语。
@@ -111,31 +111,50 @@ def gate_profit(fin: dict) -> dict:
 # ---------------------------------------------------------------- 第 2 条
 
 def gate_growth(fin: dict) -> dict:
-    """增速：收入和扣非利润**各自**都要跑到 30% 以上。
+    """增速：收入**或**扣非利润，有一条跑到 40% 以上就算过。
 
-    两条都是绝对线，缺一不可——只看营收会选到"增收不增利"的铺货型公司，
-    只看利润会被低基数和一次性收益骗（+161% 可能去年同季在亏损）。
-    不用"扣非增速 > 营收增速"这种相对比较：低基数下它会放行
-    "营收 +2%、扣非 +4%"的双低增长。
+    2026-12-10 起是**或**的关系（此前是"两条都要 ≥ 30%"）：门槛抬到 40%，
+    但去掉"缺一不可"——营收 +12% 而扣非 +150% 这种单腿极强（量价结构或
+    利润率跃迁）的公司，不该被营收那条挡住；扣非 +45% 而营收走平的同样放行。
+    40% 这条绝对线本身已足够挡住"营收 +2%、扣非 +4%"这类双低增长——那正是
+    旧的"扣非增速 > 营收增速"相对比较会误放的。
+
+    缺数时按"或"的本义推：
+      * 有一条有数且 ≥40% → 过（条件已满足，缺的那条不影响结论）；
+      * 两条都有数但都不到线 → 不过；
+      * 只剩一条有数、且不到线 → 未核实（另一条万一很高，结论会反转）。
     """
     rev = _num(fin.get("rev_yoy_q"))
     cut = _num(fin.get("cut_yoy_q"))
-    if rev is None or cut is None:
+    if rev is None and cut is None:
         return _gate("growth", "unknown", note="缺单季营收/扣非同比，算不了")
 
     value = f"营收 {_pct(rev)}｜扣非 {_pct(cut)}"
-    if rev < config.GATE2_REV_YOY_MIN:
-        return _gate("growth", "fail", value=value,
-                     note=f"单季营收同比 {rev:+.1f}%，低于 "
-                          f"{config.GATE2_REV_YOY_MIN:.0f}% 的底线：量没起来")
-    if cut < config.GATE2_CUT_YOY_MIN:
-        return _gate("growth", "fail", value=value,
-                     note=f"单季扣非同比 {cut:+.1f}%，低于 "
-                          f"{config.GATE2_CUT_YOY_MIN:.0f}% 的底线："
-                          "利润没跟上收入（增收不增利，或基数/一次性收益虚高）")
-    return _gate("growth", "pass", value=value,
-                 note=f"营收 {rev:+.1f}%、扣非 {cut:+.1f}%，都过 "
-                      f"{config.GATE2_REV_YOY_MIN:.0f}% 的线——量价或结构在改善")
+    rev_ok = rev is not None and rev >= config.GATE2_REV_YOY_MIN
+    cut_ok = cut is not None and cut >= config.GATE2_CUT_YOY_MIN
+    if rev_ok or cut_ok:
+        hits = []
+        if rev_ok:
+            hits.append(f"营收 {rev:+.1f}%")
+        if cut_ok:
+            hits.append(f"扣非 {cut:+.1f}%")
+        return _gate("growth", "pass", value=value,
+                     note=f"{'、'.join(hits)} 过了 "
+                          f"{config.GATE2_REV_YOY_MIN:.0f}% 的线——营收或扣非，"
+                          "有一条够就算（量价/结构在改善，或利润率在跃迁）")
+
+    if rev is None or cut is None:
+        known = (f"营收 {rev:+.1f}%" if rev is not None
+                 else f"扣非 {cut:+.1f}%")
+        missing = "扣非" if cut is None else "营收"
+        return _gate("growth", "unknown", value=value,
+                     note=f"{known} 不到 {config.GATE2_REV_YOY_MIN:.0f}% 的线，"
+                          f"而{missing}同比缺失——另一条没数，判不了")
+
+    return _gate("growth", "fail", value=value,
+                 note=f"营收 {rev:+.1f}%、扣非 {cut:+.1f}%，都不到 "
+                      f"{config.GATE2_REV_YOY_MIN:.0f}% 的线：量和利润都没有"
+                      "跑到超级成长的速度（不是增收不增利，是双低增长）")
 
 
 # ---------------------------------------------------------------- 汇总
