@@ -542,9 +542,12 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 **为什么只取 6 期**（`finance.LIGHT_PERIODS`）：判定只要最新一行的两个同比字段，
 6 期是顺带算四季单季扣非用的。代价对比：6 期 ≈ 150 MB / 15~20 分钟
 （`data_finance` 单次只吃 10 只，40 只一次会被服务端 2 秒超时截断），
-43 期 ≈ 1 GB / 15~30 分钟。这**不会毒害别的工具**——`coverage.hit()` 是
-`cov.n >= need.min_points`，本包按实际深度记 `n=6`，质量（20 期）/周期（40 期）
-命中不了会自己补。数据层为此只开了一个口子 `finance.warm_market()`，
+43 期 ≈ 1 GB / 15~30 分钟。这**不会毒害别的工具**——本包按实际深度记 `n=6`，
+而质量/估值/周期的 `finance.pull()` 看到 `n<=LIGHT_PERIODS` 的浅覆盖、且这只票
+上市已满 3 年时，会删掉覆盖记录按 43 期重取一次（2026-12-11 加：各工具都传
+`min_points=1`，光靠 `coverage.hit()` 判不出"6 期够不够"，浅扫会一直命中，
+老股于是拿着 1 个年报被「本地财报不足 3 期」跳过）。次新股不触发——上游能给的
+本来就只有那几期。数据层为此只开了一个口子 `finance.warm_market()`，
 `rounds=1`（不重试、不冷却），理由见 `stock_super_growth/README.md` §2。
 
 池子是 `shared.db.stock` 的沪深全 A（约 4900 只），**剔 ST/退市整理**（靠巨潮

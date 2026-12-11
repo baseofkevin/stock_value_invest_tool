@@ -803,6 +803,16 @@ class TestBatches(WebCase):
         self.assertIn("不能补跑顶部判断", html)
         self.assertNotIn("./run.py select --date 2026-10-02", html)
 
+    def test_skip_is_not_shown_as_failure(self):
+        """跳过不是失败：格子写「跳过 2」，不能写「失败 2」（2026-12-11 的事）。"""
+        client = self.client(with_data=False)
+        results_db.save("quality", [{"symbol": "sz000001", "name": "平安银行"}],
+                        "2026-11-13", argv="test", db=self.db_path,
+                        n_fail=0, n_skip=2)
+        html = client.get("/batches").get_data(as_text=True)
+        self.assertIn("跳过 2", html)
+        self.assertNotIn("失败 2", html)
+
     def test_single_run_does_not_join_batch(self):
         """单只跑（kind=single）不进批次统计，也不覆盖批量那一次。"""
         client = self.client()                     # 先有一批 2026-11-13

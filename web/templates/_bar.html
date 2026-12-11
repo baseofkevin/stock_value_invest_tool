@@ -15,7 +15,7 @@
   {% if meta %}
   <span class="pick-meta">
     <span class="chip {{ 'good' if meta.kind == 'batch' else 'info' }}">{{ meta.kind_label }}</span>
-    第 #{{ meta.id }} 次运行 · {{ meta.started_at|clock }} · 成功 {{ meta.n_ok }}{% if meta.n_fail %} · 失败 {{ meta.n_fail }}{% endif %}
+    第 #{{ meta.id }} 次运行 · {{ meta.started_at|clock }} · 成功 {{ meta.n_ok }}{% if meta.n_skip %} · 跳过 {{ meta.n_skip }}{% endif %}{% if meta.n_fail %} · 失败 {{ meta.n_fail }}{% endif %}
   </span>
   {% elif cur_date %}
   <span class="pick-meta">基准日 {{ cur_date }}</span>

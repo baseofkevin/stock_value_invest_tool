@@ -43,7 +43,7 @@ from screen.validate import ScreenError, SkipStock, validate
 from screen.detail import build_detail  # noqa: E402
 from screen.render import render_html  # noqa: E402
 
-SKIP_SCORE_TEXT = f"跳过：上市不足 {config.MIN_ANNUAL_YEARS} 年"
+SKIP_SCORE_TEXT = f"跳过：本地财报不足 {config.MIN_ANNUAL_YEARS} 期"
 
 
 # ---------------------------------------------------------------------------
@@ -306,13 +306,16 @@ def _save_results(results: dict[str, ReportResult], target_date: str | None,
             continue
         rows.append({"symbol": code, "name": result.name, **fields,
                      "payload": payload})
-    if not rows:
+    # 主动跳过的（本地财报不足 3 期）单独记 n_skip——它不是失败；
+    # 剩下的"有结果但拿不到 payload"才算失败。整批全跳过时也要留台账。
+    skipped = sum(1 for r in results.values() if r.skipped)
+    if not rows and not skipped:
         return
-    # 有结果、但拿不到 payload 的（数据缺口太大）如实记成失败。
     results_db.save("quality", rows,
                     target_date or market_today().isoformat(),
                     argv="stock_quality_screen", kind=kind,
-                    n_fail=len(results) - len(rows))
+                    n_fail=max(0, len(results) - len(rows) - skipped),
+                    n_skip=skipped)
 
 
 # ---------------------------------------------------------------------------
@@ -326,7 +329,7 @@ def _run_single(args: argparse.Namespace) -> int:
                            timeout=args.timeout, name_override=args.name,
                            retries=args.retries, retry_wait=args.retry_wait)
     except SkipStock as exc:
-        # 不是错误：不满足处理条件（上市不足 3 年），不入库，退出码 0
+        # 不是错误：不满足处理条件（本地年报不足 3 期），不入库，退出码 0
         print(f"跳过  {args.stock_code}：{exc}")
         return 0
     except (DataError, ScreenError, ValueError) as exc:

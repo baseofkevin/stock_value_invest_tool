@@ -453,11 +453,16 @@ def run_step(tee: Tee, title: str, argv: list[str], cwd: Path, *,
 
     tail = [f"{spent:.1f}s"]
     if tool and day and code in (0, 1):
-        n_ok, n_fail = step_stats(tool, day)
+        n_ok, n_fail, n_skip = step_stats(tool, day)
+        parts = []
         if n_ok >= 0:
-            tail.insert(0, f"{n_ok} 只")
+            parts.append(f"{n_ok} 只")
+        if n_skip > 0:
+            # 跳过不是失败（本地财报不足 3 期这类硬门槛），分开说。
+            parts.append(f"跳过 {n_skip} 只")
         if n_fail > 0:
-            tail.insert(1, f"失败 {n_fail} 只")
+            parts.append(f"失败 {n_fail} 只")
+        tail = parts + tail
     mark = "✅" if code == 0 else ("⚠️" if code == 1 else "❌")
     if code not in (0, 1):
         tail.insert(0, f"退出码 {code}")
@@ -492,14 +497,15 @@ def select_count(day: str) -> int:
         return -1
 
 
-def step_stats(tool: str, day: str) -> tuple[int, int]:
-    """该批次最新一次运行的 (成功, 失败)；读不到给 (-1, -1)。"""
+def step_stats(tool: str, day: str) -> tuple[int, int, int]:
+    """该批次最新一次运行的 (成功, 失败, 跳过)；读不到给 (-1, -1, -1)。"""
     try:
         from stock_data_fetch import results as results_db
         info = results_db.run_stats(tool, day, kind="batch")
     except Exception:                              # noqa: BLE001
-        return -1, -1
-    return int(info.get("n_ok", -1)), int(info.get("n_fail", -1))
+        return -1, -1, -1
+    return (int(info.get("n_ok", -1)), int(info.get("n_fail", -1)),
+            int(info.get("n_skip", 0)))
 
 
 def judge_step(tee: Tee, title: str, tool: str, day: str, rc: int,
@@ -516,12 +522,13 @@ def judge_step(tee: Tee, title: str, tool: str, day: str, rc: int,
     """
     if rc == 0:
         return True
-    n_ok, n_fail = step_stats(tool, day)
+    n_ok, n_fail, n_skip = step_stats(tool, day)
     if strict or n_ok <= 0:
         return False
     # 屏幕上这一行已经由进度条收尾（"⚠️ 35 只 · 失败 3 只"）说清了，
     # 这里只把"为什么可以继续"记进日志，免得又铺三行解释。
-    tee.line(f"（{title} 有 {n_fail} 只失败，但已写入 {n_ok} 只 → 继续往下跑；"
+    extra = f"、跳过 {n_skip} 只" if n_skip > 0 else ""
+    tee.line(f"（{title} 有 {n_fail} 只失败{extra}，但已写入 {n_ok} 只 → 继续往下跑；"
              "失败的多数是上游缺数据，看板里留空）")
     return True
 

@@ -637,6 +637,7 @@ def summary(conn, date: str | None = None) -> list[dict]:
             "started_at": row["started_at"] if row else None,
             "n_ok": row["n_ok"] if row else 0,
             "n_fail": row["n_fail"] if row else 0,
+            "n_skip": row["n_skip"] if row else 0,
         }
         out.append(item)
     return out
@@ -930,7 +931,7 @@ def batches(conn, limit: int = 52) -> list[dict]:
     库那边由 `run.py` 在看板启停时清掉（`results.prune_test_batches`）。
     """
     rows = conn.execute(
-        f"select r.id, r.tool, r.target_date, r.started_at, r.n_ok, r.n_fail, "
+        f"select r.id, r.tool, r.target_date, r.started_at, r.n_ok, r.n_fail, r.n_skip, "
         f"{_kind_expr(conn)} as kind from run r "
         f"where {_kind_expr(conn)}=? order by r.id desc", (KIND_BATCH,)).fetchall()
 

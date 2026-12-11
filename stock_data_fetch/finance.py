@@ -38,9 +38,16 @@
 
 **为什么这样不会掉进本文开头那个坑**：`coverage.hit()` 判的是
 `cov.n >= need.min_points`——拿**库里的深度**跟**消费者自己声明的门槛**比。
-所以浅库存只会让质量（20 期）/周期（40 期）判 miss、自己去补到 43 期，
-绝不会像"quality 先跑只有 20 期"那样被当成够用。这条依赖写在
-`coverage.hit` 里，改那边之前先回来看这段。
+
+但光靠 `min_points` 不够：各工具为了"期数不够也照常出报告"，一律传
+`min_points=1`，于是 `n=6` 的浅库存对所有消费者都算命中，深取永远不发生。
+2026-12-11 的事故就是这么来的：同仁堂/保利发展被市场级浅扫记成 `n=6`，
+质量与估值只看到 1 个年报，双双以「上市不足 3 年」硬门槛跳过。
+
+所以 `pull()` / `warm()` 自己再判一道：**浅扫留下的覆盖不算命中**。
+`n <= LIGHT_PERIODS` 且不残缺的 finance 覆盖，遇到要更深的调用（老股，
+上市 ≥ `SHALLOW_LISTED_YEARS`）就删掉覆盖记录、强制重取一次。
+次新股不在此列——上游能给的本来就只有那几期，重取一次也多不出来。
 
 **2. 空表必须有明确结局。**
 
@@ -56,6 +63,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 import sys
 import time
 
@@ -116,6 +124,65 @@ def market_need(target: str, periods: int = LIGHT_PERIODS) -> N.Need:
     return N.want.finance(target, periods=p, min_points=p)
 
 
+SHALLOW_LISTED_YEARS = 3
+"""浅库存（`n <= LIGHT_PERIODS`）只对**老股**强制深取。
+
+上市不足 3 年的票，上游能给的全历史可能就 6 期；把它也判成"浅"会让每次运行
+都白打一次请求。3 年同时也是质量/估值的硬门槛（`MIN_ANNUAL_YEARS`），
+更年轻的票本来就会被跳过，不值得为它多打一次上游。
+"""
+
+
+def shallow_coverage(conn, symbol: str, fp: str) -> bool:
+    """这条 finance 覆盖是不是"市场级浅扫"留下的（点数少且不是残缺记录）。
+
+    `partial` 不参与：那是"缺表/被限频截断"，由 `coverage.hit` 的另一条路径管，
+    这里只识别"上游其实给得出 43 期，但我们只要过 6 期"的那一类。
+    """
+    if conn is None:                      # 假 hub（测试）/ 尚未建库：没有账本可查
+        return False
+    try:
+        row = conn.execute(
+            "SELECT n, partial FROM coverage "
+            "WHERE domain='finance' AND symbol=? AND fp=?",
+            (symbol, fp)).fetchone()
+    except sqlite3.Error:
+        # 老库 / 测试里的简化 schema 没有 coverage 那几列：当作"不是浅库存"，
+        # 维持原来的命中判定，别把一次结构差异升级成取数失败。
+        return False
+    if not row:
+        return False
+    n, partial = row[0], row[1]
+    return not partial and int(n or 0) <= LIGHT_PERIODS
+
+
+def _listed_before(conn, symbol: str, cutoff: str) -> bool:
+    """上市日早于 `cutoff`（YYYY-MM-DD）。查不到上市日就**不**深取——宁可不折腾。"""
+    if conn is None:
+        return False
+    try:
+        row = conn.execute("SELECT list_date FROM stock WHERE symbol=?",
+                           (symbol,)).fetchone()
+    except sqlite3.Error:
+        return False
+    if not row or not row[0]:
+        return False
+    return str(row[0])[:10] <= cutoff
+
+
+def _years_before(day: str, years: int) -> str:
+    """`2026-12-11` 往前推 N 年；只改年份，尾串（-MM-DD）原样保留。"""
+    return f"{int(str(day)[:4]) - years}{str(day)[4:]}"
+
+
+def _needs_deep_refetch(hub, symbol: str, nd: N.Need, target: str) -> bool:
+    """这次要的比浅扫深、库里却只有浅扫那几期，且是老股 → 该重取。"""
+    return (nd.points > LIGHT_PERIODS
+            and shallow_coverage(hub.conn, symbol, nd.fp)
+            and _listed_before(hub.conn, symbol,
+                               _years_before(target, SHALLOW_LISTED_YEARS)))
+
+
 def pull(hub, symbol: str, *, periods: int | None = None, min_points: int = 1,
          tries: int = TRIES, wait: float | None = WAIT, force: bool = False,
          quiet: bool = False, target: str | None = None) -> dict[str, list[dict]]:
@@ -132,14 +199,27 @@ def pull(hub, symbol: str, *, periods: int | None = None, min_points: int = 1,
       **再判一次命中**"，命中就直接返回库里的旧数据，对"我要重新拉一遍"等于什么
       都没做（`ensure_scan` 早就踩过同一个坑，见那里的注释）。`judge --refresh`
       靠它把历史遗留的浅库存（早期 `RAW_JSON_KEEP` 只有 20 期）补齐到 43 期；
+    - **浅扫覆盖自动按 `force` 处理**（2026-12-11 加）：库里只有 `n<=6` 的
+      finance 覆盖（市场级浅扫留下的）、而要的比 6 期深、且是老股时，直接重取。
+      不加这一道，各工具传的 `min_points=1` 会让 6 期永远"够用"，
+      老股拿着一两个年报被质量/估值跳过（见模块头）。
     - `quiet=True` 不打"↻ 重试"那行（`--quiet` / `run.py all` 的进度噪音）；
     - 利润表为空 → 抛 `EmptyResult`（重试已用尽），不返回空列表。
 
     **不打上游以外的任何特权**：走 `api.ensure()`，所以锁、覆盖、节流、盘中闸
     全部照旧；一只票取过之后，其它三个工具都直接命中库。
     """
-    nd = need(target or hub.target, periods, min_points=min_points)
+    tgt = target or hub.target
+    nd = need(tgt, periods, min_points=min_points)
     total = max(1, int(tries))
+
+    if not force and _needs_deep_refetch(hub, symbol, nd, tgt):
+        log.info("%s 的 finance 只有 %d 期（市场级浅扫留下的），要 %d 期 → 重取",
+                 symbol, LIGHT_PERIODS, nd.points)
+        if not quiet:
+            sys.stderr.write(f"      ↻ {symbol} 的 finance 只有 {LIGHT_PERIODS} 期"
+                             f"（市场级浅扫留下的），按 {nd.points} 期重取\n")
+        force = True
 
     if force:
         with db.tx(hub.conn):
@@ -242,9 +322,27 @@ def warm(hub, symbols, *, periods: int | None = None,
     批量把 `coverage` 垫上，之后 ② 逐只取时全部命中，一条网络请求都不发。
 
     **失败不抛**：返回 `Batch`，`failed` 里的票由调用方决定（② 自己还有一层逐只重试）。
+
+    **浅扫覆盖先清掉**（2026-12-11 加）：名单里若有人只有市场级浅扫的 6 期，
+    `ensure_bulk()` 会按覆盖命中直接跳过它，于是 ② 之后又变成逐只深取。
+    这里先删掉这些人的 finance 覆盖，让这一批就按 43 期取回来。
     """
-    nd = need(target or hub.target, periods, min_points=min_points)
-    return api.ensure_bulk(hub, "finance", list(symbols), nd)
+    tgt = target or hub.target
+    nd = need(tgt, periods, min_points=min_points)
+    syms = list(symbols)
+    shallow = [s for s in syms
+               if shallow_coverage(hub.conn, s, nd.fp)
+               and _listed_before(hub.conn, s,
+                                  _years_before(tgt, SHALLOW_LISTED_YEARS))]
+    if shallow:
+        log.info("批量预热：%d 只的 finance 只有 %d 期（市场级浅扫留下的），一并重取",
+                 len(shallow), LIGHT_PERIODS)
+        marks = ",".join("?" * len(shallow))
+        with db.tx(hub.conn):
+            hub.conn.execute(
+                f"DELETE FROM coverage WHERE domain='finance' AND fp=? "
+                f"AND symbol IN ({marks})", (nd.fp, *shallow))
+    return api.ensure_bulk(hub, "finance", syms, nd)
 
 
 def warm_market(hub, symbols, *, periods: int = LIGHT_PERIODS,

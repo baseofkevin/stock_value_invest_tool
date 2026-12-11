@@ -238,8 +238,78 @@ class TestForceAndWarm:
         check("warm 返回 Batch", isinstance(batch, FakeBatch))
 
 
+class TestShallowCoverage:
+    """浅扫留下的 6 期不算命中（2026-12-11：同仁堂/保利发展只有 1 个年报）。
+
+    市场级浅扫按 `LIGHT_PERIODS=6` 记覆盖，而各工具为了"期数不够也出报告"
+    一律传 `min_points=1`——6 >= 1 命中，深取永远不发生。所以由 `pull()` /
+    `warm()` 自己判：老股的浅覆盖直接删掉重取，次新股不动。
+    """
+
+    @staticmethod
+    def _conn(n: int, list_date: str) -> sqlite3.Connection:
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE coverage(domain TEXT NOT NULL, symbol TEXT NOT NULL,"
+                     " fp TEXT NOT NULL DEFAULT '', n INTEGER NOT NULL DEFAULT 0,"
+                     " partial INTEGER NOT NULL DEFAULT 0,"
+                     " PRIMARY KEY(domain, symbol, fp))")
+        conn.execute("CREATE TABLE stock(symbol TEXT PRIMARY KEY, list_date TEXT)")
+        conn.execute("INSERT INTO stock(symbol,list_date) VALUES('sh600085',?)",
+                     (list_date,))
+        conn.execute("INSERT INTO coverage(domain,symbol,fp,n,partial)"
+                     " VALUES('finance','sh600085',?,?,0)",
+                     (fin.need("2026-12-11").fp, n))
+        conn.commit()
+        return conn
+
+    def run(self) -> None:
+        print("\n浅扫的 6 期不算命中：老股重取、次新股不折腾")
+        conn = self._conn(6, "1997-06-25")
+        h = FakeHub(conn=conn, target="2026-12-11")
+        fin.pull(h, "sh600085", periods=20, wait=0)
+        left = conn.execute("SELECT COUNT(*) FROM coverage").fetchone()[0]
+        check("老股 + n=6 → 删掉浅覆盖、按 43 期重取", left == 0, str(left))
+        check("重取仍然走 ensure（不是绕开数据层）",
+              h.ensure_calls and h.ensure_calls[-1][2].extra.get("periods") == 43,
+              str(h.ensure_calls[-1][2].extra.get("periods")) if h.ensure_calls else "no call")
+
+        young = self._conn(6, "2025-01-01")
+        hy = FakeHub(conn=young, target="2026-12-11")
+        fin.pull(hy, "sh600085", periods=20, wait=0)
+        kept = young.execute("SELECT COUNT(*) FROM coverage").fetchone()[0]
+        check("次新股 + n=6 → 不动覆盖（上游给不出更多，别每跑一次白打一次）",
+              kept == 1, str(kept))
+
+        deep = self._conn(43, "1997-06-25")
+        hd = FakeHub(conn=deep, target="2026-12-11")
+        fin.pull(hd, "sh600085", periods=20, wait=0)
+        kept_deep = deep.execute("SELECT COUNT(*) FROM coverage").fetchone()[0]
+        check("深库存（n=43）照旧命中", kept_deep == 1, str(kept_deep))
+
+        conn2 = self._conn(6, "1997-06-25")
+        h2 = FakeHub(conn=conn2, target="2026-12-11")
+        calls = {}
+
+        def fake_bulk(hub, domain, syms, need):
+            calls.update(domain=domain, syms=list(syms))
+            return FakeBatch()
+
+        orig = fin.api.ensure_bulk
+        fin.api.ensure_bulk = fake_bulk
+        try:
+            fin.warm(h2, ["sh600085"], target="2026-12-11")
+        finally:
+            fin.api.ensure_bulk = orig
+        left2 = conn2.execute("SELECT COUNT(*) FROM coverage").fetchone()[0]
+        check("warm 也先清掉浅覆盖（否则批量阶段又把它当命中跳过）",
+              left2 == 0, str(left2))
+        check("清完仍把整份名单交给批量通道",
+              calls.get("syms") == ["sh600085"], str(calls))
+
+
 def main() -> int:
-    for case in (TestNeedDepth(), TestRows(), TestRetry(), TestForceAndWarm()):
+    for case in (TestNeedDepth(), TestRows(), TestRetry(), TestForceAndWarm(),
+                 TestShallowCoverage()):
         case.run()
     print("\n" + "=" * 50)
     print(f"通过 {PASS} 项，失败 {len(FAIL)} 项")

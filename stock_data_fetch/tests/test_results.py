@@ -153,6 +153,32 @@ class KindTest(unittest.TestCase):
             conn.close()
         self.assertEqual((n_ok, n_fail), (1, 1))
 
+    def test_skip_count_is_separate_from_failures(self):
+        """跳过不是失败：「本地财报不足 3 期」跳过 2 只，看板不该说失败 2 只。"""
+        results.save("select", [{"symbol": "600519"}], "2026-11-13",
+                     db=self.db, n_fail=1, n_skip=2)
+        conn = results.connect(self.db)
+        try:
+            n_ok, n_fail, n_skip = conn.execute(
+                "select n_ok, n_fail, n_skip from run order by id desc limit 1"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual((n_ok, n_fail, n_skip), (1, 1, 2))
+
+    def test_all_skipped_still_leaves_a_run(self):
+        """整批都被跳过（一行结果都没有）也要留台账，否则那天看板上等于没跑。"""
+        run_id = results.save("quality", [], "2026-11-13", db=self.db, n_skip=2)
+        self.assertNotEqual(run_id, 0)
+        conn = results.connect(self.db)
+        try:
+            n_ok, n_fail, n_skip = conn.execute(
+                "select n_ok, n_fail, n_skip from run where id=?", (run_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual((n_ok, n_fail, n_skip), (0, 0, 2))
+
     def test_old_db_gets_the_column(self):
         """schema v1 的库要能原地升级：老行按 batch 算，不逼人删库。"""
         import sqlite3
@@ -176,6 +202,8 @@ class KindTest(unittest.TestCase):
         conn = sqlite3.connect(self.db)
         self.assertEqual(conn.execute("pragma user_version").fetchone()[0],
                          results.SCHEMA_VERSION)
+        self.assertEqual(conn.execute("select n_skip from run").fetchone()[0], 0,
+                         "老行没有跳过记录，按 0 算")
         conn.close()
 
     def _kinds(self):

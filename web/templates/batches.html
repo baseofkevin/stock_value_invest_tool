@@ -194,7 +194,7 @@
             {% if run %}
             <a class="cellrun" href="{{ TOOLS[t][3] }}?date={{ b.date }}">
               {{ run.n_ok }} 只
-              <small>{{ run.started_at|clock }}{% if run.n_fail %} · 失败 {{ run.n_fail }}{% endif %}</small>
+              <small>{{ run.started_at|clock }}{% if run.n_skip %} · 跳过 {{ run.n_skip }}{% endif %}{% if run.n_fail %} · 失败 {{ run.n_fail }}{% endif %}</small>
             </a>
             {% else %}
             {% set info = b.miss[t] %}

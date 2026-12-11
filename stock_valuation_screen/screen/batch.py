@@ -20,8 +20,8 @@ from typing import Any
 
 import config
 
-#: 跳过文案（硬门槛：上市不足 3 年）
-SKIP_SCORE_TEXT = f"跳过：上市不足 {config.MIN_ANNUAL_YEARS} 年"
+#: 跳过文案（硬门槛：本地财报年报不足 3 期）
+SKIP_SCORE_TEXT = f"跳过：本地财报不足 {config.MIN_ANNUAL_YEARS} 期"
 
 
 CODE_COLUMN_CANDIDATES = {

@@ -13,7 +13,7 @@ class ScreenError(RuntimeError):
 
 
 class SkipStock(ScreenError):
-    """不满足处理条件（如上市不足 3 年），跳过而不算失败。"""
+    """不满足处理条件（如本地年报不足 3 期），跳过而不算失败。"""
 
 
 def _finite(value: Any) -> bool:
@@ -31,7 +31,9 @@ def validate(data: dict[str, Any]) -> None:
     if not annual:
         raise ScreenError("没有可用年报，无法做估值")
     if len(annual) < config.MIN_ANNUAL_YEARS:
-        raise SkipStock(f"上市不足 {config.MIN_ANNUAL_YEARS} 年（仅 {len(annual)} 个年报），本工具不处理")
+        raise SkipStock(
+            f"本地财报不足 {config.MIN_ANNUAL_YEARS} 期（仅 {len(annual)} 个年报），"
+            "先补齐财报再算")
     v = data.get("valuation_score") or {}
     # V 允许为空：无机构覆盖或缺少估值/增速时，报告应显示“数据不足”，而不是直接失败。
     if not _finite(v.get("score")):

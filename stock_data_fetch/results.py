@@ -74,6 +74,7 @@ create table if not exists run(
     kind        text not null default 'batch',
     n_ok        integer not null default 0,
     n_fail      integer not null default 0,
+    n_skip      integer not null default 0,
     note        text
 );
 create index if not exists run_tool_date on run(tool, target_date, started_at);
@@ -198,7 +199,7 @@ def connect(db: str | Path | None = None) -> sqlite3.Connection:
 
 
 #: 结果库当前 schema 版本。与 shared.db 的 user_version 是两套编号，互不相干。
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _migrate(conn) -> None:
@@ -207,14 +208,20 @@ def _migrate(conn) -> None:
     v1 → v2：`run` 加 `kind`（批量/单只）。这个库可以整库删掉重跑，
     但"删库"不该是升级的默认要求——手上正好有一批想对比的历史时，
     让人为了看板丢掉它不合适。加列是 additive 的，老行按 'batch' 算。
+
+    v2 → v3：`run` 加 `n_skip`（跳过只数）。跳过不是失败——质量/估值对
+    "本地财报不足 3 期"的票本来就该跳过、不该记成失败——但原来的 `n_fail`
+    是"没能入库的只数"，把跳过一起算进去了，看板上就成了假失败。老行一律
+    按 0 算：那几次确实没分开记，编不出来。
     """
     ver = conn.execute("pragma user_version").fetchone()[0]
     if ver >= SCHEMA_VERSION:
         return
-    if ver < 2:
-        cols = {r[1] for r in conn.execute("pragma table_info(run)")}
-        if "kind" not in cols:
-            conn.execute("alter table run add column kind text not null default 'batch'")
+    cols = {r[1] for r in conn.execute("pragma table_info(run)")}
+    if ver < 2 and "kind" not in cols:
+        conn.execute("alter table run add column kind text not null default 'batch'")
+    if ver < 3 and "n_skip" not in cols:
+        conn.execute("alter table run add column n_skip integer not null default 0")
     conn.execute(f"pragma user_version={SCHEMA_VERSION}")
     conn.commit()
 
@@ -275,10 +282,10 @@ def start_run(conn, tool: str, target_date: str, argv: str | None = None,
     return int(cur.lastrowid)
 
 
-def finish_run(conn, run_id: int, n_ok: int, n_fail: int) -> None:
-    conn.execute("update run set finished_at=?, n_ok=?, n_fail=? where id=?",
+def finish_run(conn, run_id: int, n_ok: int, n_fail: int, n_skip: int = 0) -> None:
+    conn.execute("update run set finished_at=?, n_ok=?, n_fail=?, n_skip=? where id=?",
                  (market_now().isoformat(timespec="seconds"),
-                  n_ok, n_fail, run_id))
+                  n_ok, n_fail, int(n_skip), run_id))
     conn.commit()
 
 
@@ -397,12 +404,16 @@ _MAPPER = {"select": _select_row, "cycle": _cycle_row,
 
 def save(tool: str, rows: list[dict], target_date: str, *, argv: str | None = None,
          db: str | Path | None = None, note: str | None = None,
-         kind: str = "batch", n_fail: int = 0) -> int:
+         kind: str = "batch", n_fail: int = 0, n_skip: int = 0) -> int:
     """把一次运行的结果写进结果库，返回 run_id。
 
     `n_fail` 是**调用方知道、但没能入库**的只数（利润表为空、取数失败）。
     必须由调用方给：只按 `len(rows)` 反推会把失败记成 0，看板上"38 只全成功"
     就成了一句假话。
+
+    `n_skip` 是**主动跳过**的只数（本地财报不足 3 期这类硬门槛）。跳过不是失败：
+    它说明这只票不在工具的处理范围内，而不是"这次没跑成"。分开记，看板才不会
+    把「跳过 2 只」显示成「失败 2 只」（2026-12-11 的事）。
 
     **不抛异常**：任何失败都只在 stderr 留一行，主流程照常结束。
     """
@@ -412,7 +423,9 @@ def save(tool: str, rows: list[dict], target_date: str, *, argv: str | None = No
     # 别被下面那个 `except Exception: warn` 吞掉，否则全库都变成 batch。
     if kind not in KINDS:
         raise ValueError(f"未知 kind {kind!r}，只支持 {KINDS}")
-    if not rows:
+    if not rows and not n_skip:
+        # 一只都没跳过的空批次照旧不记账（当次没有任何可记的事实）；
+        # 但"整批都被跳过"必须留一条台账，否则看板上这一天等于没跑。
         return 0
     try:
         conn = connect(db)
@@ -439,7 +452,8 @@ def save(tool: str, rows: list[dict], target_date: str, *, argv: str | None = No
                 n_ok += 1
             except Exception as e:              # noqa: BLE001
                 _warn(f"写入一行失败（{r.get('symbol') or r.get('code')}）：{e}")
-        finish_run(conn, run_id, n_ok, max(0, n_fail) + (len(rows) - n_ok))
+        finish_run(conn, run_id, n_ok, max(0, n_fail) + (len(rows) - n_ok),
+                   max(0, n_skip))
         return run_id
     except Exception as e:                      # noqa: BLE001
         _warn(f"结果落库失败：{e}")
@@ -626,13 +640,14 @@ def summary(db: str | Path | None = None) -> list[dict]:
         out = []
         for tool in TOOLS:
             row = conn.execute(
-                "select id, target_date, started_at, finished_at, n_ok, n_fail "
+                "select id, target_date, started_at, finished_at, n_ok, n_fail, n_skip "
                 "from run where tool=? order by id desc limit 1", (tool,)).fetchone()
             out.append({"tool": tool, "run_id": row[0] if row else None,
                         "target_date": row[1] if row else None,
                         "started_at": row[2] if row else None,
                         "n_ok": row[4] if row else 0,
-                        "n_fail": row[5] if row else 0})
+                        "n_fail": row[5] if row else 0,
+                        "n_skip": row[6] if row else 0})
         return out
     finally:
         conn.close()

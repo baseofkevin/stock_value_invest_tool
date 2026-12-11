@@ -186,6 +186,9 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
    当主词，会让人看着「跑在 11-23、数据截至 11-20」以为面板停在上一行；
 2. **批次卡片列表** — `db.batches(conn, limit=52)`，每个基准日一条，显示
    `n_tools/4 步`、跑过几次（`runs`）、缺哪几步（`missing` + `miss` 里的补跑命令）。
+   每个格子写"成功 `n_ok` 只"，后面按需追加"跳过 `n_skip` 只""失败 `n_fail` 只"——
+   **跳过不是失败**：那是工具主动不处理（如本地财报不足 3 期），
+   记在 `run.n_skip`（schema v3）里，别再把它算进 `n_fail`；
    **只列周五的正式批次**（见上一节），试跑批次由 `run.py` 在看板启停时清掉；
 3. **汇总 / 计数** — `db.summary()` / `db.counts()`。
 

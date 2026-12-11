@@ -232,7 +232,7 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 | 表 | 谁写 | 装什么 |
 |---|---|---|
 | `select_result` / `cycle_result` / `quality_result` / `valuation_result` / `top_result` | 各工具 | 每批每只一行；`payload` 是完整 JSON（质量/估值/顶部还压着整份报告） |
-| `run` | 各工具 | 运行台账：`tool` / `target_date` / `kind`（`batch` / `single`）/ 起止时间 / 只数与失败数 |
+| `run` | 各工具 | 运行台账：`tool` / `target_date` / `kind`（`batch` / `single`）/ 起止时间 / 成功 `n_ok` / 失败 `n_fail` / 跳过 `n_skip`（v3 加：跳过是主动不处理，不是失败） |
 | `market_regime` | `stock_market_trend` | A股大势周记，一周一行 |
 | `price_stat` | `stock_extreme_point` | 全市场每日摘要（涨跌家数、涨跌停、PE/PB/PS 中位数） |
 | `excluded` | **看板**（唯一一处） | 人在页面上点的「排除」勾；一次 UPSERT、写完就关，不碰工具写的任何表 |
@@ -1243,6 +1243,7 @@ hub = preflight()
 | `kline` | `want.kline(cal, end, bars=750, min_bars=71)` | 要 750 根（库保留 800） | kline-screen（71）、judge-top（30） |
 | `finance` | `(periods=44)` | 44 期（上游实际最多回 43 期） | cycle（44）、quality（20）、judge（60） |
 | `finance`（浅口径） | `market_need(want.finance, periods=6)` | **6 期**（`LIGHT_PERIODS`） | 只有 `stock_super_growth`（`warm_market()`） |
+
 | `dividend` | `(since = kline 起点 − 1 年)` | 覆盖 K 线全程 | judge-top |
 | `valuation` | `(years=10, min_weeks=430)` | **430 周 ≈ 8.3 年**（上游上限 454 周） | quality-screen |
 | `quote` | `(target_date)` | 当期 | kline-screen / quality / judge |
@@ -1286,10 +1287,22 @@ hub = preflight()
 `shared.db` 增 1 GB 的量。但「营收与扣非同比都 ≥40%」只用得上**最新一期那一行**，
 于是新增两个函数：
 
-| 函数 | 干什么 | 为什么不会毒害别人 |
+| 函数 | 干什么 | 怎么不毒害别人 |
 |---|---|---|
-| `finance.market_need(target, periods=6)` | 造一个 `min_points=periods` 的浅 need | `coverage.hit()` 判的是 `cov.n >= need.min_points`——消费 20 期 / 40 期的工具拿它命中不了，会自己补到 43 期 |
+| `finance.market_need(target, periods=6)` | 造一个 `min_points=periods` 的浅 need | 浅覆盖（`n<=LIGHT_PERIODS`）在 `pull()` / `warm()` 里**不算命中**：老股删掉覆盖、按 43 期重取一次 |
 | `finance.warm_market(hub, symbols, periods=6)` | `ensure_bulk(..., rounds=1, tries=2)` | 不补轮→不做 30 秒级别的冷却重试；一批只打两次（一次瞬断重发） |
+
+**为什么光靠 `coverage.hit()` 挡不住（2026-12-11 的事故）。** 各工具为了"期数不够也
+照常出报告"，`pull()` 一律传 `min_points=1`：`cov.n=6 >= 1` → 命中，深取永远不发生。
+于是市场级浅扫扫过的老股，质量/估值只看到 6 期（1 个年报），双双以「本地财报不足
+3 期」跳过——同仁堂、保利发展就是这么消失的。现在的规则：
+
+* `pull()` / `warm()` 先看覆盖：`n <= LIGHT_PERIODS`（6）且不是残缺记录；
+* 且这只票上市已满 `SHALLOW_LISTED_YEARS`（3 年）→ 删掉覆盖记录，强制按 43 期重取；
+* 次新股不触发：上游能给的本来就只有这几期，重取也变不出更多，只会每跑一次白打一次请求；
+* 深取之后覆盖按实际深度记（通常是 43），下一次就正常命中。
+
+判"上市满 3 年"读 `stock.list_date`；查不到上市日时**不**深取（宁可按现状用）。
 
 `data_finance` 每批只带 **10 只**（`westock.FIN_BATCH`）：40 只 × 6 期在服务端约
 2 秒硬超时里回不全，实测 40 只只回 7 只；10 只稳定。所以 `warm_market()` 全市场
