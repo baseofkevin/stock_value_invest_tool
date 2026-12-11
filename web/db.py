@@ -13,7 +13,8 @@
    连 schema 升级（`results.py` 的 `_migrate`）也不在这里做——老库缺 `kind`
    列时这里退化成"全按批量算"，页面照常开，升级交给下一次跑工具。
    **唯一的写**是几张人工表（`excluded` 排除名单、`growth_note` 读财报笔记、
-   `batch_note` 每批的行业重点）：那是人在页面上点的、敲的，不落盘就白写了。
+   `batch_note` 每批的行业重点、`researched` 已研究标记）：那是人在页面上点的、敲的，
+   不落盘就白写了。
    写只走 `connect_rw()`，一次 UPSERT / DELETE、写完就关，
    而且不碰工具写的任何表——工具在跑的时候点一下排除，也不会卡住它。
    **`shared.db` 一个字都不写**（它是原件库，见 `ARCHITECTURE.md` 原则一/四）。
@@ -122,7 +123,8 @@ EXCLUDED_TABLE = "excluded"
 
 
 def connect_rw(db: str | Path | None = None) -> sqlite3.Connection:
-    """可写连接，**只给人工表用**（`set_excluded()` / `set_batch_note()`）。
+    """可写连接，**只给人工表用**（`set_excluded()` / `set_batch_note()` /
+    `set_researched()`）。
 
     模块开头那条"取数一律只读"的规矩不为它破例：页面读数据仍然全走
     `mode=ro`；这里开的是**短命**读写连接，一次 UPSERT / DELETE，用完立刻关。
@@ -268,6 +270,96 @@ def set_batch_note(date: str, body: str,
     finally:
         conn.close()
     return {"date": day, "body": text, "updated_at": now if text else None}
+
+
+# ------------------------------------------------------- 已研究标记（人工表）
+
+RESEARCHED_TABLE = "researched"
+"""`/growth` 与 `/review` 全表共用的「这只票研究过了」标记。
+
+按**股票代码**存，不按财报季或批次：研究状态属于这只票，换一季、换一批
+都该还在。和 `excluded` 一样，取消标记就是删行——表里只回答"现在哪些
+票研究过了"。
+"""
+
+
+def researched(conn) -> dict[str, dict]:
+    """`{symbol: {"name":…, "created_at":…}}`；表没建时给空 dict。"""
+    if conn is None or not _has(conn, RESEARCHED_TABLE):
+        return {}
+    try:
+        rows = conn.execute(
+            f"select symbol, name, created_at from {RESEARCHED_TABLE}").fetchall()
+    except sqlite3.Error:
+        return {}
+    return {r["symbol"]: {"name": r["name"], "created_at": r["created_at"]}
+            for r in rows}
+
+
+def researched_map(db: str | Path | None = None) -> dict[str, dict]:
+    """自己开只读连接读一遍再关：`/growth` 那条路没有现成结果库连接。"""
+    try:
+        conn = connect(db)
+    except (FileNotFoundError, sqlite3.Error):
+        return {}
+    try:
+        return researched(conn)
+    finally:
+        conn.close()
+
+
+def symbol_known(symbol: str, db: str | Path | None = None) -> bool:
+    """这个代码在 `shared.db.stock` 里存在吗？只给写标记前的校验用。
+
+    原件库/`stock` 表打不开时返回 True：那种情况下页面本来就该能开，
+    不该因为"校验不了"把人工标记也一起锁死（宁可多记一个键，不误伤正常操作）。
+    """
+    conn = _price_conn(db)
+    if conn is None:
+        return True
+    try:
+        if not _has(conn, "stock"):
+            return True
+        return conn.execute("select 1 from stock where symbol=? limit 1",
+                            (str(symbol).strip(),)).fetchone() is not None
+    except sqlite3.Error:
+        return True
+    finally:
+        conn.close()
+
+
+def set_researched(symbol: str, on: bool = True, name: str | None = None,
+                   db: str | Path | None = None) -> dict:
+    """标记 / 取消"已研究"，返回操作后的状态。
+
+    `on=False` 走 DELETE；重复标记不会冲掉 `created_at`（它记的是
+    "我什么时候开始研究这只票"，比最后一次点击有意义）。
+    """
+    sym = str(symbol or "").strip()
+    if not sym:
+        raise ValueError("symbol 不能为空")
+    conn = connect_rw(db)
+    try:
+        with conn:                            # 只管提交/回滚，不关连接
+            conn.execute(
+                f"create table if not exists {RESEARCHED_TABLE} ("
+                "  symbol     text primary key,"
+                "  name       text,"
+                "  created_at text not null)")
+            if on:
+                conn.execute(
+                    f"insert into {RESEARCHED_TABLE}(symbol, name, created_at)"
+                    " values(?,?,?)"
+                    " on conflict(symbol) do update set name=coalesce(?, name)",
+                    (sym, (name or "").strip() or None,
+                     market_now().isoformat(timespec="seconds"),
+                     (name or "").strip() or None))
+            else:
+                conn.execute(
+                    f"delete from {RESEARCHED_TABLE} where symbol=?", (sym,))
+    finally:
+        conn.close()
+    return {"symbol": sym, "researched": bool(on)}
 
 
 # ---------------------------------------------------------------- 冷热极点（价格在 shared、摘要在 results）
@@ -1282,6 +1374,55 @@ def merged(conn, date: str | None = None) -> list[dict]:
     return out
 
 
+def latest_review_dates(symbols, db: str | Path | None = None) -> dict[str, str]:
+    """`symbol → 最近一个出现在 /review 全表里的正式批次日期`。
+
+    `/growth` 的名单按财报季走，和周五批次不同频；同一只票可能只在**历史**
+    某一批里出现过。这里把五张结果表都翻一遍，取最新那个正式周五批次，
+    页面据此决定股票名能不能点、点了去哪个 `?date=`。
+
+    只认 `run.kind='batch'` 且基准日是周五的批次（与 `batches()` 同一口径），
+    并且**只看每个工具在该日期的最新一次 run**——`merged()` 就是这么取行的，
+    老 run 里残留的票不能算"还在全表里"。
+    """
+    wanted = sorted({str(s).strip().lower() for s in (symbols or []) if s})
+    if not wanted:
+        return {}
+    conn = connect(db)
+    try:
+        kind = _kind_expr(conn)
+        latest: dict[tuple[str, str], int] = {}
+        for tool, date, rid in conn.execute(
+                f"select r.tool, r.target_date, max(r.id) from run r "
+                f"where {kind}=? group by r.tool, r.target_date",
+                (KIND_BATCH,)).fetchall():
+            if date and is_official_batch(date):
+                latest[(tool, date)] = int(rid)
+        if not latest:
+            return {}
+        best: dict[str, str] = {}
+        for tool in ORDER:
+            run_ids = {rid: date for (t, date), rid in latest.items() if t == tool}
+            table = TOOLS[tool][0]
+            ids = list(run_ids)
+            for i in range(0, len(ids), 400):
+                chunk = ids[i:i + 400]
+                id_marks = ",".join("?" * len(chunk))
+                sym_marks = ",".join("?" * len(wanted))
+                rows = conn.execute(
+                    f"select distinct s.symbol, s.run_id from {table} s "
+                    f"where s.run_id in ({id_marks}) "
+                    f"  and s.symbol in ({sym_marks})",
+                    (*chunk, *wanted)).fetchall()
+                for sym, rid in rows:
+                    date = run_ids.get(int(rid))
+                    if date and date > best.get(sym, ""):
+                        best[sym] = date
+        return best
+    finally:
+        conn.close()
+
+
 def counts(conn, date: str | None = None) -> dict:
     """批次内每个工具的行数（页面标题与图例用）。"""
     date = date or batch_date(conn)
@@ -1373,10 +1514,10 @@ def union_symbols(conn, date: str | None = None) -> list[dict]:
 
 # ---------------------------------------------------------------- 超级成长
 
-#: 这三张表归 `stock_super_growth` 所有，读法（连同"哪几列、怎么联表"）也写在那边。
+#: 这两张表归 `stock_super_growth` 所有，读法（连同"哪几列、怎么联表"）也写在那边。
 #: 这里只做一层薄壳：路由不写 SQL，模块不知道看板存在——依赖方向还是 web → 模块。
-#: 唯一的例外是 `growth_save_note()`：它是看板**第二张**会写的表（第一张是
-#: `excluded`），见 `ARCHITECTURE.md` §6。
+#: 唯一的例外是 `growth_save_note()`：它写的是看板的人工表（与 `excluded` 同一笔
+#: 例外），见 `ARCHITECTURE.md` §6。
 
 def growth_connect(db: str | Path | None = None, *, create: bool = False):
     """开一个 `results.db` 连接（行工厂 = `sqlite3.Row`，`store` 那套查询要用）。
@@ -1399,7 +1540,7 @@ def _growth_read(fn, empty, *args, db: str | Path | None = None):
     """跑一个只读查询；表不存在（还没跑过 getfinancial）时给 `empty`。
 
     判的是 `OperationalError` 而不是 `sqlite3.OperationalError` 的 message：
-    老库缺 `growth_*` 三张表就是 "no such table"，其余 OperationalError
+    老库缺 `growth_*` 两张表就是 "no such table"，其余 OperationalError
     （锁超时等）也是同一类"这会儿读不了"，一律按空处理比 500 页体面。
     """
     from stock_super_growth import store as growth_store
@@ -1413,7 +1554,7 @@ def _growth_read(fn, empty, *args, db: str | Path | None = None):
 
 
 def growth_seasons(db: str | Path | None = None) -> list[dict]:
-    """导航用的财报季列表（新→旧），每项带命中数 / 已下 PDF 数 / 已写笔记数。"""
+    """导航用的财报季列表（新→旧），每项带命中数 / 已写笔记数。"""
     from stock_super_growth import store as growth_store
     return _growth_read(growth_store.seasons, [], db=db)
 
@@ -1425,15 +1566,9 @@ def growth_season(period: str, db: str | Path | None = None):
 
 
 def growth_rows(period: str, db: str | Path | None = None) -> list[dict]:
-    """一季的全部命中行（含两份 PDF 的指针、笔记字数；正文另取）。"""
+    """一季的全部命中行（含笔记字数；正文另取）。"""
     from stock_super_growth import store as growth_store
     return _growth_read(growth_store.rows, [], period, db=db)
-
-
-def growth_report(rid: int, db: str | Path | None = None):
-    """一条 PDF 索引。`/growth/pdf/<id>` 拿它决定端哪个文件。"""
-    from stock_super_growth import store as growth_store
-    return _growth_read(growth_store.report, None, rid, db=db)
 
 
 def growth_note(period: str, symbol: str, db: str | Path | None = None) -> dict:

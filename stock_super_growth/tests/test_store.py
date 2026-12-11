@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""结果库三张表：建表幂等、整期替换、笔记 UPSERT、联表读法。
+"""结果库两张表：建表幂等、整期替换、笔记 UPSERT、联表读法。
 
 最值得钉的两条：
 
@@ -42,7 +42,7 @@ class TestSchema(StoreCase):
                 "select name from sqlite_master where type='table'")}
         finally:
             c2.close()
-        self.assertTrue({"growth_result", "growth_report", "growth_note"} <= tables)
+        self.assertTrue({"growth_result", "growth_note"} <= tables)
 
     def test_empty_before_anything(self):
         self.assertEqual(store.seasons(self.conn), [])
@@ -63,55 +63,18 @@ class TestSeason(StoreCase):
                          ["2026-09-30", "2026-06-30"])
         self.assertEqual(store.latest_period(self.conn), "2026-09-30")
 
+    def test_season_counts_hits_and_notes(self):
+        store.replace_season(self.conn, "2026-09-30", [_row("a"), _row("b")])
+        store.save_note(self.conn, "2026-09-30", "b", "读完了")
+        stat = store.season_stat(self.conn, "2026-09-30")
+        self.assertEqual((stat["n"], stat["n_note"]), (2, 1))
+        self.assertIsNone(store.season_stat(self.conn, "2026-06-30"))
+
     def test_note_survives_replace(self):
         store.replace_season(self.conn, "2026-09-30", [_row("a")])
         store.save_note(self.conn, "2026-09-30", "a", "写了一半")
         store.replace_season(self.conn, "2026-09-30", [_row("b")])
         self.assertEqual(store.note(self.conn, "2026-09-30", "a")["body"], "写了一半")
-
-
-class TestReport(StoreCase):
-    def test_join_shape(self):
-        store.replace_season(self.conn, "2026-09-30", [_row("a")])
-        store.save_reports(self.conn, [
-            {"period": "2026-09-30", "symbol": "a", "role": "base", "kind": "三季报",
-             "title": "t1", "ann_id": "1", "url": "u1", "path": "/tmp/a.pdf", "bytes": 10},
-            {"period": "2026-09-30", "symbol": "a", "role": "prior", "kind": "三季报",
-             "title": "t2", "ann_id": "2", "url": "u2", "path": "/tmp/b.pdf", "bytes": 20},
-        ])
-        row = store.rows(self.conn, "2026-09-30")[0]
-        self.assertEqual(row["base"]["kind"], "三季报")
-        self.assertEqual(row["prior"]["bytes"], 20)
-        self.assertEqual(row["note"]["chars"], 0)
-
-    def test_upsert_same_role(self):
-        store.replace_season(self.conn, "2026-09-30", [_row("a")])
-        for n in (10, 20):
-            store.save_reports(self.conn, [
-                {"period": "2026-09-30", "symbol": "a", "role": "base", "kind": "三季报",
-                 "title": "t", "ann_id": "1", "url": "u", "path": "/tmp/a.pdf", "bytes": n}])
-        rows = store.rows(self.conn, "2026-09-30")
-        self.assertEqual(rows[0]["base"]["bytes"], 20)     # 覆盖，不是追加
-        self.assertEqual(self.conn.execute(
-            "select count(*) from growth_report").fetchone()[0], 1)
-
-    def test_report_by_id(self):
-        store.replace_season(self.conn, "2026-09-30", [_row("a")])
-        store.save_reports(self.conn, [
-            {"period": "2026-09-30", "symbol": "a", "role": "base", "kind": "三季报",
-             "title": "t", "ann_id": "1", "url": "u", "path": "/tmp/a.pdf", "bytes": 10}])
-        rid = store.rows(self.conn, "2026-09-30")[0]["base"]["id"]
-        self.assertEqual(store.report(self.conn, rid)["path"], "/tmp/a.pdf")
-        self.assertIsNone(store.report(self.conn, 9999))
-
-    def test_season_counts(self):
-        store.replace_season(self.conn, "2026-09-30", [_row("a"), _row("b")])
-        store.save_reports(self.conn, [
-            {"period": "2026-09-30", "symbol": "a", "role": "base", "kind": "三季报",
-             "title": "t", "ann_id": "1", "url": "u", "path": "/tmp/a.pdf", "bytes": 10}])
-        store.save_note(self.conn, "2026-09-30", "b", "读完了")
-        stat = store.season_stat(self.conn, "2026-09-30")
-        self.assertEqual((stat["n"], stat["n_pdf"], stat["n_note"]), (2, 1, 1))
 
 
 class TestNote(StoreCase):

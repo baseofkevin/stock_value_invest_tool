@@ -131,35 +131,19 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 | `UA` 必须像真浏览器 | 旧的 `Mozilla/5.0 (stock_data_fetch.market)` 被乐咕判成机器人直接 403；换 Chrome UA 后**同一个 URL、同一个 token** 立刻 200。**看到 403 先别怀疑 token** |
 | `RETRY=3` + `RETRY_WAIT=(0.8s, 2.0s)` | 原来是 2 次**零等待**：撞在同一个限流窗口里等于没重试。4xx 仍然不重试——那是"问错了"，重试一百次也是同一个 4xx |
 
-### 2.5 第三个入口：`cninfo.py`（按**报告期**取公告 PDF）
+### 2.5 第三个入口：`cninfo.py`（只取巨潮**简称清单**）
 
-个股走 `Hub`、市场走 `market.py`，公告走 `cninfo.py`——三者形状互不兼容，
-硬套任意一个都是把方的塞进圆的：
+个股走 `Hub`、市场走 `market.py`，而"带 ST 前缀的简称"只在巨潮那份静态清单里。
+2026-12-12 起 `cninfo.py` **只保留 `market_list()`**：拉 `szse_stock.json` +
+`bj_stock.json`，取 `code` / `zwjc` / `orgId`，给超级成长做 ST/退市过滤。
+**不再检索公告、不再下载任何财报 PDF。**
 
-| | `Hub` / `ensure` | `market.py` | `cninfo.py` |
-|---|---|---|---|
-| 键是什么 | 股票 + 域 | 某一天 / 某一周 | **股票 + 报告期** |
-| 回来什么 | 结构化行（写库） | 结构化行（不写库） | **二进制 PDF**（落磁盘） |
-| 有覆盖表吗 | 有 | 没有 | **没有**：幂等靠"文件在不在"（`reports.ensure()` 判） |
-| 谁调它 | 各工具 | 大势 / 冷热极点 | `stock_super_growth` |
-| 打哪个站 | 东财 / 腾讯 / westock | 乐咕 / 中证 / 东财 | **巨潮 `cninfo`** |
+为什么要单独一个入口：`Hub` 的键是"股票 + 域"，`market.py` 的键是"某一天 / 某一周"，
+这份清单的键是"全市场一次性名单"，形状不同；而且它**不写库、不落盘**，
+调用方只拿内存里的 `{code, name}`。`orgId` 已无用途，保留字段只是不改上游解析。
 
-三件事都是它一个人做，**不写库、不落盘**（落盘与记账由调用方决定）：
-
-1. `org_id(symbol)`：巨潮的 `topSearch/query` 要的是 `orgId`，按 **6 位代码**缓存；
-2. `reports(symbol, period)`：`hisAnnouncement/query` 按 `category_ndbg_szsh`（年报）/
-   `bndbg` / `yijdbg` / `sjdbg`（季报）检索，披露窗口 = 报告期 ~ +150 天；
-3. `download(url, dest)`：先写 `.part` 再 `os.replace`，校验 `%PDF` 头（防止
-   存下一张 HTML 错误页当地财报）。
-
-`pick()` 的四条规则值得记一下：排除摘要 / 英文版 / "已取消"，优先"标题带年份 + 类型"
-的，**首发优先于更正版**——财报更正后巨潮会多一条 `修订版`，读第一版的人反而
-拿到的是原始的（要更正版得自己改 `pick()`）。
-
-还有一份额外收获：`market_list()` 拉巨潮的 `szse_stock.json` + `bj_stock.json`
-（6271 + 610 条），**带 `zwjc` 简称**——库里 `stock.name` / `price.name` / `scan.name`
-三个来源都把 ST 前缀剥掉了（5031 只里带 `ST` 的 0 只），只有这份清单能判 ST。
-`seed_org()` 顺手把 `orgId` 种进缓存，省掉每只票一次检索请求。
+ST 过滤的必要性：库里 `stock.name` / `price.name` / `scan.name` 三个来源都把
+ST 前缀剥掉了（5031 只里带 `ST` 的 0 只），只有这份 `zwjc` 能判"是不是 ST/退市整理"。
 
 ---
 
@@ -747,7 +731,7 @@ westock 把一次请求**内部按 10 只一组**拆开独立判定，失败组�
 |---|---|
 | `akshare`（东财/新浪/乐咕） | 一度列入可选依赖，最终没接：`sources/` 里没有这个模块，`grep akshare` 零命中。§5.5 第③条那条「可选依赖」纪律是对**将来**接开源库的约束，不是现状 |
 | `efinance` | 同上。它和东财同上游，接进来也只能做"假校验"（§5.5 第②条） |
-| `cninfo`（巨潮） | 只做过接口探测（见下面那张实测表），**没有代码**。它的用处是人工核对公告原文，不是数据源 |
+| `cninfo`（巨潮） | 只有 `cninfo.py` 的**全市场简称清单**（给 ST 过滤）；不取公告、不下载 PDF，不是数据源 |
 | `szse`（深交所） | **不是 `SourceSpec`**，而是 `build_calendar.py` 里的一条独立"权威腿"（`--source szse`）。只服务交易日历这一个域 |
 
 **域 × 源**（主 = `PREFERRED` 或默认排序里排第一；备 = 主源不可用时整段切换；— = 这个源不声明该域）
@@ -784,7 +768,7 @@ westock 把一次请求**内部按 10 只一组**拆开独立判定，失败组�
 | `szse.cn/api/market/ssjjhq/getTimeData?marketId=1&code=000001` | ✅ 200 JSON | **当日快照**（开高低收、成交量），只有当天 |
 | `www.szse.cn` 历史日线 | ❌ 无此接口 | — |
 | `cninfo.com.cn/new/data/szse_stock.json` | ✅ 200 JSON | 全市场 `code` / `orgId` / 简称 |
-| `cninfo.com.cn/new/hisAnnouncement/query` | ✅ 200 JSON | 公告全文检索（含 `announcementId`、`adjunctUrl`） |
+| `cninfo.com.cn/new/hisAnnouncement/query` | ✅ 200 JSON | 公告全文检索；2026-12-12 起本仓库不再调用 |
 | `cninfo.com.cn/data20/...` | ❌ 404 | 路径随改版变，不稳定 |
 | `query.sse.com.cn/*` | ❌ 502（本机网络） | 换网络再验 |
 

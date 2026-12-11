@@ -67,7 +67,7 @@ ROOT = Path(__file__).resolve().parent
 #: 于是把目录本身删掉、日志直接落在仓库根的 `logs/`（文件名带时间戳，好翻）。
 LOG_DIR = ROOT / "logs"
 DATA_DIR = ROOT / "data"
-"""所有 SQLite 库与财报 PDF 都在这里（2026-12-12 从项目根移入）。"""
+"""所有 SQLite 库、备份与运行产物都在这里（2026-12-12 从项目根移入）。"""
 DB_PATH = DATA_DIR / "results.db"
 """派生结果库：各工具的结论落在这里，看板也读它。"""
 
@@ -764,15 +764,14 @@ def step_top(tee: Tee, day: str, codes: list[str], extra: list[str],
 
 
 def step_growth(tee: Tee, extra: list[str]) -> int:
-    """超级成长：按财报季扫全市场，把"营收与扣非同比都 ≥ 40%、市值 ≤ 300 亿"的票和它们当期
-    的原始财报 PDF 一起收回来。
+    """超级成长：按财报季扫全市场，把"营收与扣非同比都 ≥ 40%、市值 ≤ 300 亿"的票收回来。
 
     **不跟基准日走**：它的坐标是"财报季"（`--period 2026Q3`），不是"这一周哪一批"。
     所以这一步不进 `all`、不读 any 批次名单、也不数"入库几只"——`run.py all` 是
     周五盘后那条链，这里是一季一次的动作（`USAGE.md` 写了为什么）。
 
     真正的活在 `stock_super_growth/cli.py`：圈池子 → 拉财报（数据层 6 期浅拉）
-    → 判定 → 下 PDF → 写 `results.db`。
+    → 判定 → 写 `results.db`。2026-12-12 起不再下载财报 PDF。
     """
     argv = py_module("stock_super_growth") + list(extra)
     rc, _ = run_step(tee, "超级成长 stock_super_growth（按财报季扫全市场）",
@@ -1475,7 +1474,7 @@ def build_parser() -> argparse.ArgumentParser:
   ./run.py top     600519                 # 顶部判断
   ./run.py getextreme --date 2026-11-17    # 冷热极点快照（价 + PE + PB + PS）
   ./run.py getextreme --code 002096 --date 2026-11-03  # 只补这一只
-  ./run.py getfinancial --period 2026Q3   # 超级成长：按财报季扫全市场 + 拉原始财报 PDF
+  ./run.py getfinancial --period 2026Q3   # 超级成长：按财报季扫全市场
   ./run.py runweb                            # 只打开看板（读 results.db，只读）
   ./run.py backup                         # 备份数据库（VACUUM INTO + 保留 7 份）
   ./run.py all --web                      # 全流程跑完顺便起看板（默认不起）
@@ -1672,22 +1671,21 @@ price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）—�
 
     sp = sub.add_parser("getfinancial", aliases=["growth"],
                         help="超级成长：按财报季扫全市场，挑「单季营收与扣非同比都 ≥40%%、"
-                             "市值 ≤300 亿」的票，并把它们的原始财报 PDF 拉回本地",
+                             "市值 ≤300 亿」的票",
                         formatter_class=argparse.RawDescriptionHelpFormatter,
                         epilog="""示例：
   ./run.py getfinancial                    # 最新已披露财报季（全市场）
   ./run.py getfinancial --period 2026Q3    # 指定财报季
   ./run.py getfinancial --skip-fetch       # 不联网取财报，只用库里现成的
-  ./run.py getfinancial --no-pdf           # 只筛名单，不下载 PDF
   ./run.py getfinancial --limit 20         # 只跑前 20 只（调参）
-  ./run.py getfinancial --force            # 财报重取、PDF 重下
+  ./run.py getfinancial --force            # 财报重取（默认有缓存就跳过）
 
 它**不进 all**：`all` 是"周五盘后那一批"的链，而这一步按财报季走、一季一次。
 跑完看名单：./run.py runweb → 导航「超级成长」。""")
     sp.add_argument("--period", default=None,
                     help="报告期：2026-09-30 或 2026Q3；默认按法定披露期限推最新一期")
     sp.add_argument("extra", nargs="*", default=[],
-                    help="透传给 stock_super_growth 的参数（--no-pdf / --limit …）")
+                    help="透传给 stock_super_growth 的参数（--limit / --skip-fetch …）")
 
     sp = sub.add_parser("backup", help="备份 shared.db / results.db 到 data/backup/（VACUUM INTO）")
     sp.add_argument("--dir", default=None,

@@ -1117,7 +1117,7 @@ class TestReviewRules(unittest.TestCase):
 
     # ---------------------------------------------------------- 提示列的密度
     #
-    # 2026-12-10：灰掉的行（排除 / 待补数据）也给全套提示。以前只给一条
+    # 2026-12-10：排除 / 待补数据的行也给全套提示。以前只给一条
     # 「Q 不足」，等于把趋势走弱、订单、离高点太近这些照样成立的证据吞掉。
 
     def test_out_row_still_shows_other_notes(self):
@@ -1444,6 +1444,36 @@ class TestReviewPage(WebCase):
         self.assertEqual(resp.status_code, 200)
         self.assertIn("./run.py all", resp.get_data(as_text=True))
 
+    def test_excluded_row_is_not_greyed(self):
+        """「排除」只由评级胶囊表达，行文字颜色与其它档一致（2026-12-12 反馈）。"""
+        date = "2026-11-20"
+        results_db.save("select", [
+            {"symbol": "sz000002", "name": "排除样本", "market_cap_yi": 100.0},
+        ], date, argv="test", db=self.db_path)
+        results_db.save("quality", [
+            {"symbol": "sz000002", "name": "排除样本", "q": 30.0,
+             "q_grade": "差", "conclusion": "排除"},
+        ], date, argv="test", db=self.db_path)
+        # 没有估值结果会先落到「观察」，轮不到 Q<45 的排除分支
+        results_db.save("valuation", [
+            {"symbol": "sz000002", "name": "排除样本", "v": 40.0},
+        ], date, argv="test", db=self.db_path)
+        html = self.client().get("/review").get_data(as_text=True)
+        self.assertIn('data-tier="out"', html)
+        self.assertNotRegex(
+            html, r'<tr class="stock-row dim"[^>]*data-tier="out"')
+
+    def test_symbol_focuses_the_full_table_row(self):
+        """从 `/growth` 点名字过来：只在这一批全表里真有这只票时才定位。"""
+        client = self.client()
+        html = client.get(
+            "/review?date=2026-11-13&symbol=sh600019").get_data(as_text=True)
+        self.assertIn('data-focus-symbol="sh600019"', html)
+
+        html = client.get(
+            "/review?date=2026-11-13&symbol=sh999999").get_data(as_text=True)
+        self.assertNotIn("data-focus-symbol", html)
+
     def test_demo_row_is_not_buy(self):
         """演示数据 Q54.4/V67 + 周期高位：只能进「观察」，不能进「优先研究」。"""
         client = self.client()
@@ -1464,7 +1494,7 @@ class TestNavAndLinks(WebCase):
         html = self.client().get("/review").get_data(as_text=True)
         self.assertEqual(self.nav_labels(html),
                          ["首页", "选股", "周期", "质量", "估值", "顶部", "评估",
-                          "超级成长", "A股大势", "冷热极点", "原书学习"])
+                          "A股大势", "超级成长", "冷热极点", "原书学习"])
         self.assertNotIn("运行记录", html)
 
     def test_book_page_is_served_whole_with_back_home(self):
@@ -2695,32 +2725,17 @@ class TestBatchFollow(WebCase):
 
 
 class TestGrowthPage(WebCase):
-    """超级成长页（2026-12-11 加）：按财报季导航、PDF 出流、笔记实时保存。
+    """超级成长页（2026-12-11 加）：按财报季导航、名单渲染、笔记实时保存。
 
-    这一页是看板**第二处会写库**的地方（第一处是 `/exclude`），所以除了正常渲染，
-    还要守住五条边界：名单外的票不能写、超长正文 413、脏参数 404、
-    读页面不建表、`path` 跑出报告目录时不许出流（那是任意文件读取）。
+    2026-12-12 起不再下载财报 PDF，页面也没有「当期财报」列与 `/growth/pdf`
+    路由。这里守住：名单外的票不能写、超长正文 413、脏参数 404、读页面不建表。
     """
 
     PERIOD = "2026-09-30"
     SYMBOL = "sz000762"
 
-    def setUp(self):
-        super().setUp()
-        self._old_dir = os.environ.get("STOCK_REPORT_DIR")
-        self.report_root = Path(self.tmp) / "reports"
-        self.report_root.mkdir(exist_ok=True)
-        os.environ["STOCK_REPORT_DIR"] = str(self.report_root)
-
-    def tearDown(self):
-        if self._old_dir is None:
-            os.environ.pop("STOCK_REPORT_DIR", None)
-        else:
-            os.environ["STOCK_REPORT_DIR"] = self._old_dir
-        super().tearDown()
-
-    def _seed(self, *, pdf: bool = True) -> int:
-        """一季两只票：一只带当期 PDF，一只没有（"还没下 / 巨潮没给"）。"""
+    def _seed(self) -> None:
+        """一季两只票。"""
         from stock_super_growth import store as grow
         conn = grow.connect(self.db_path)
         try:
@@ -2734,18 +2749,6 @@ class TestGrowthPage(WebCase):
                  "rev_q": 4.1e10, "cut_q": 2.0e10, "cut_ttm": 8.9e10,
                  "mv_yi": 18200.0, "close": 1453.9},
             ])
-            if not pdf:
-                return 0
-            path = self.report_root / "2026-09-30" / "sz000762_西藏矿业_2026年三季报.pdf"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"%PDF-1.4\n% test\n")
-            grow.save_reports(conn, [{
-                "period": self.PERIOD, "symbol": self.SYMBOL, "role": "base",
-                "kind": "三季报", "title": "2026年第三季度报告",
-                "ann_id": "1223456789", "url": "http://static.cninfo.com.cn/x.PDF",
-                "path": str(path), "bytes": path.stat().st_size}])
-            row = conn.execute("select id from growth_report").fetchone()
-            return int(row[0])
         finally:
             conn.close()
 
@@ -2772,8 +2775,8 @@ class TestGrowthPage(WebCase):
         self.assertIn("2026年三季报", html)
         self.assertIn("西藏矿业", html)
 
-    def test_growth_page_deadline_and_link_policy(self):
-        """① 每个财报季写明法定披露截止日；③ 名称不跳转、财报列才开 PDF。"""
+    def test_growth_page_deadline_and_column_policy(self):
+        """每个财报季写明法定披露截止日；名称不链个股页，也不再展示当期财报。"""
         self._seed()
         html = self.client().get("/growth").get_data(as_text=True)
         # 四季的截止日都写在 hero 里，当前季的截止日单独一行
@@ -2782,10 +2785,10 @@ class TestGrowthPage(WebCase):
             self.assertIn(text, html)
         # 名称不再是指向个股页的链接
         self.assertNotIn(f'href="/stock/{self.SYMBOL}"', html)
-        # 有 PDF 的那只，财报列链到页内 PDF 路由
-        self.assertIn(f'/growth/pdf/', html)
-        # 没有 PDF 的那只仍显示"未下载"，不伪造链接
-        self.assertIn("未下载", html)
+        # 2026-12-12 起不下财报：这一列与出流路由一起删了
+        self.assertNotIn("当期财报", html)
+        self.assertNotIn("/growth/pdf/", html)
+        self.assertNotIn("未下载", html)
 
     def test_season_page_renders_rows_and_gate(self):
         self._seed()
@@ -2793,10 +2796,26 @@ class TestGrowthPage(WebCase):
         self.assertIn("2026年三季报", html)                  # 与文件名同一句
         self.assertIn("西藏矿业", html)
         self.assertIn("贵州茅台", html)
-        self.assertIn("两条都要 ≥ 40%", html)                 # 与 /review 的「或」分开写明
+        self.assertIn("两条都要 ≥ 40%", html)                 # 与 /review 的「且」同一口径
         self.assertIn("128.4", html)                          # 扣非同比
-        # 没有 PDF 的那只也要在表里（名单是判定出来的，不是下载出来的）
-        self.assertIn("—", html)
+        self.assertNotIn("当期财报", html)
+
+    def test_name_links_to_latest_review_batch_only_if_present(self):
+        """名字只在评估全表里出现过才可点；历史多批时取最新那批。"""
+        self._seed()
+        html = self.client().get("/growth").get_data(as_text=True)
+        self.assertNotIn("/review?date=", html)
+
+        for date in ("2026-11-13", "2026-11-20"):
+            results_db.save("select", [
+                {"symbol": self.SYMBOL, "name": "西藏矿业",
+                 "market_cap_yi": 180.3},
+            ], date, argv="test", db=self.db_path)
+
+        html = self.client().get("/growth").get_data(as_text=True)
+        self.assertEqual(html.count("/review?date="), 1)
+        self.assertIn('/review?date=2026-11-20&amp;symbol=sz000762', html)
+        self.assertIn("#review-all-table", html)
 
     def test_unknown_period_and_bad_params_are_404(self):
         self._seed()
@@ -2804,8 +2823,8 @@ class TestGrowthPage(WebCase):
         for url in ("/growth/2026-06-30",      # 合法写法、这一季没跑
                     "/growth/2026-09-29",      # 不是报告期末
                     "/growth/2026Q3",          # 写法不对
-                    "/growth/pdf",             # 少一段
-                    "/growth/pdf/99"):         # 没这条索引
+                    "/growth/pdf",             # 已删除的旧路由
+                    ):
             with self.subTest(url=url):
                 self.assertEqual(client.get(url).status_code, 404)
 
@@ -2851,41 +2870,6 @@ class TestGrowthPage(WebCase):
         self.assertEqual(resp.status_code, 413)
         self.assertFalse(resp.get_json()["ok"])
 
-    # ---------------------------------------------------------------- PDF
-
-    def test_pdf_is_served_for_the_browser_reader(self):
-        rid = self._seed()
-        resp = self.client().get(f"/growth/pdf/{rid}")
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.headers["Content-Type"], "application/pdf")
-        self.assertTrue(resp.get_data().startswith(b"%PDF"))
-        resp.close()
-
-    def test_pdf_missing_on_disk_is_404(self):
-        """库里有索引、磁盘上那份没了（删了 / 换了机器）：404，不是 500。
-
-        页面提示拿不到——`error.html` 只有 `code` + 一句固定文案（见
-        `web/README.md` 的"已知边界"），`abort(description=...)` 那条只有日志有用。
-        """
-        rid = self._seed()
-        (self.report_root / "2026-09-30"
-         / "sz000762_西藏矿业_2026年三季报.pdf").unlink()
-        self.assertEqual(self.client().get(f"/growth/pdf/{rid}").status_code, 404)
-
-    def test_pdf_outside_report_root_is_refused(self):
-        """库里 `path` 被改成报告目录之外的文件：不许出流（任意文件读取）。"""
-        from stock_super_growth import store as grow
-        outside = Path(self.tmp) / "secret.pdf"
-        outside.write_bytes(b"%PDF-1.4\n")
-        rid = self._seed()
-        conn = grow.connect(self.db_path)
-        try:
-            conn.execute("update growth_report set path=? where id=?", (str(outside), rid))
-            conn.commit()
-        finally:
-            conn.close()
-        self.assertEqual(self.client().get(f"/growth/pdf/{rid}").status_code, 404)
-
     # ---------------------------------------------------------------- 只读
 
     def test_reading_pages_does_not_create_tables(self):
@@ -2904,7 +2888,7 @@ class TestGrowthPage(WebCase):
                 "select name from sqlite_master where type='table'")}
         finally:
             conn.close()
-        self.assertFalse({"growth_result", "growth_report", "growth_note"} & names)
+        self.assertFalse({"growth_result", "growth_note"} & names)
 
 
 class TestBatchNotes(WebCase):
@@ -2988,6 +2972,106 @@ class TestBatchNotes(WebCase):
         finally:
             conn.close()
         self.assertNotIn("batch_note", names)
+
+
+class TestResearched(WebCase):
+    """`/growth` 与 `/review` 全表的「研究」标记（2026-12-12 加）。
+
+    标记按**股票**存（`results.db.researched`），不跟财报季/批次走。这里钉：
+
+    1. 两页都渲染同一个按钮；
+    2. 点一下写库、两页一起变「已研究」；
+    3. 再点一下删行（反向标记）；
+    4. 非 `shared.db.stock` 里的代码被拒；
+    5. 只读页面不建表。
+    """
+
+    PERIOD = "2026-09-30"
+    SYMBOL = "sh600019"
+
+    def _seed_growth(self) -> None:
+        from stock_super_growth import store as grow
+        conn = grow.connect(self.db_path)
+        try:
+            grow.replace_season(conn, self.PERIOD, [
+                {"symbol": self.SYMBOL, "name": "宝钢股份", "rev_yoy_q": 55.0,
+                 "cut_yoy_q": 60.0, "rev_q": 1e9, "cut_q": 1e8, "mv_yi": 1346.0}])
+        finally:
+            conn.close()
+
+    def test_both_pages_render_marker(self):
+        self._seed_growth()
+        client = self.client()
+        for url in ("/review", f"/growth/{self.PERIOD}"):
+            with self.subTest(url=url):
+                html = client.get(url).get_data(as_text=True)
+                self.assertIn('<th class="research-head">研究</th>', html)
+                self.assertIn('class="research-btn"', html)
+                self.assertIn(f'data-symbol="{self.SYMBOL}"', html)
+                self.assertIn('data-on="0"', html)
+                self.assertIn('aria-pressed="false"', html)
+
+    def test_mark_and_unmark_roundtrip(self):
+        self._seed_growth()
+        client = self.client()
+        resp = client.post("/researched", json={
+            "symbol": self.SYMBOL, "name": "宝钢股份", "on": 1})
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.get_json()["researched"])
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+
+        for url in ("/review", f"/growth/{self.PERIOD}"):
+            with self.subTest(url=url):
+                html = client.get(url).get_data(as_text=True)
+                self.assertIn('class="research-btn on"', html)
+                self.assertIn('data-on="1"', html)
+                self.assertIn('aria-pressed="true"', html)
+                self.assertIn("已研究", html)
+
+        resp = client.post("/researched", json={
+            "symbol": self.SYMBOL, "on": 0})
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.get_json()["researched"])
+        import sqlite3
+        conn = sqlite3.connect(self.db_path)
+        try:
+            n = conn.execute("select count(*) from researched").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(n, 0)
+        html = client.get("/review").get_data(as_text=True)
+        self.assertIn('data-on="0"', html)
+        self.assertNotIn('class="research-btn on"', html)
+
+    def test_bad_or_unknown_symbol_is_refused(self):
+        import sqlite3
+        client = self.client()
+        self.assertEqual(client.post(
+            "/researched", json={"symbol": "600019", "on": 1}).status_code, 400)
+        # 造一个只有表头、没有行的 stock：symbol_known() 会真的去查
+        conn = sqlite3.connect(self.shared_path)
+        try:
+            conn.execute("create table stock(symbol text primary key)")
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(client.post(
+            "/researched", json={"symbol": "sh999999", "on": 1}).status_code, 404)
+
+    def test_reading_pages_does_not_create_table(self):
+        self._seed_growth()
+        client = self.client()
+        for url in ("/review", f"/growth/{self.PERIOD}"):
+            with self.subTest(url=url):
+                self.assertEqual(client.get(url).status_code, 200)
+        import sqlite3
+        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        try:
+            names = {r[0] for r in conn.execute(
+                "select name from sqlite_master where type='table'")}
+        finally:
+            conn.close()
+        self.assertNotIn("researched", names)
 
 
 class TestReviewNotes(WebCase):

@@ -48,7 +48,7 @@ a:hover{text-decoration:underline}
   color:var(--teal);background:var(--ok-bg);border:1px solid #9fe1cb;
   border-radius:999px;padding:3px 10px;white-space:nowrap;
 }
-/* 纪律胶囊之后的三原则：首选龙头 · 做好估值 · 重视预期。
+/* 纪律胶囊之后的三原则：深研财报 · 做好估值 · 重视预期。
    用衬线体（宋体一类）配更开的字距，读起来像一句铭文；前面一道细竖线
    把它和胶囊分开，避免四个徽标连成一条看不完的横带。
    先给实色兜底，再叠渐变——与字标同一套色，只是更淡。 */
@@ -275,6 +275,10 @@ a:hover{text-decoration:underline}
   scrollbar-width:thin;-webkit-overflow-scrolling:touch}
 .stock-scroll table.grid thead th{position:sticky;top:0;z-index:2;background:#f8fafc}
 .stock-scroll table.grid tbody tr.jump-hit td{background:#fff7d6;transition:background .35s}
+/* /review 全表：固定露出 7 行（35px sticky 表头 + 7 × 64.6px 行），
+   不随 62vh 走——用户要的是"一眼七只"，小屏上 62vh 只够四五行。 */
+#review-all-table{max-height:488px}
+
 .stock-jump{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px}
 .stock-jump label{font-size:12px;font-weight:600;color:var(--muted)}
 .stock-jump select{
@@ -494,6 +498,22 @@ table.grid .cellrun:hover{color:#0f766e}
 .batch-note-status{color:var(--muted);font-size:11px;white-space:nowrap}
 .batch-note-status.warn{color:#b45309}
 .batch-note-status.bad{color:#b91c1c}
+/* /growth 与 /review 全表的「研究」标记：一个可按的小胶囊，不占宽度但看得见状态 */
+.research-head{width:74px}
+.research-cell{white-space:nowrap;padding-left:6px;padding-right:6px}
+.research-btn{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;
+  border:1px solid var(--line);border-radius:999px;background:#fff;
+  color:var(--muted);font-size:11.5px;line-height:1.6;cursor:pointer;
+  transition:all .15s ease}
+.research-btn:hover{border-color:#99f6e4;color:var(--teal);background:var(--ok-bg)}
+.research-btn:disabled{cursor:default;opacity:.7}
+.research-dot{width:10px;height:10px;border:1.5px solid #cbd5e1;border-radius:50%;
+  box-sizing:border-box;flex:none}
+.research-btn.on{background:var(--ok-bg);border-color:#99f6e4;color:var(--teal);
+  font-weight:600}
+.research-btn.on .research-dot{background:var(--teal);border-color:var(--teal);
+  box-shadow:inset 0 0 0 2px #fff}
+.research-btn.err{border-color:#fecaca;color:#b91c1c;background:#fff1f2}
 table.grid .miss{display:flex;flex-direction:column;align-items:flex-start;gap:4px;max-width:340px}
 table.grid .miss-code{font:600 11.5px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;
   color:#64748b;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:5px;
@@ -1014,30 +1034,6 @@ table.grid.growth td.hot{
 table.grid.growth td small{color:var(--muted);font-size:11px;font-weight:400}
 table.grid.growth td.muted,table.grid.growth span.muted{color:var(--muted);font-size:12px}
 
-/* 财报列：链接 + 一颗"复制路径"。为什么还要复制路径——页内路由只能用浏览器
-   内置阅读器看，想用本机 PDF 软件（Okular / Adobe / 预览）就得有真实路径。 */
-.pdf-cell{white-space:nowrap}
-/* 财报列是这一页唯一的"行动点"（名称已不做跳转）：给成有边界的按钮，
-   点到哪儿都能开，而不是一处带虚下划线的小字。 */
-.pdf-link{
-  display:inline-flex;align-items:center;gap:4px;
-  font-size:12.5px;font-weight:600;color:var(--teal);
-  padding:4px 9px;border-radius:8px;border:1px solid #99f6e4;
-  background:var(--ok-bg);text-decoration:none;
-  transition:background .15s ease,border-color .15s ease,box-shadow .15s ease;
-}
-.pdf-link:hover{
-  text-decoration:none;border-color:var(--teal);
-  box-shadow:0 4px 12px rgba(15,118,110,.12);
-}
-.pdf-copy{
-  margin-left:6px;padding:1px 5px;border-radius:6px;cursor:pointer;
-  border:1px solid var(--line);background:#fff;color:var(--muted);
-  font-size:11px;line-height:1.7;transition:all .15s ease;
-}
-.pdf-copy:hover{border-color:#99f6e4;color:var(--teal);background:var(--ok-bg)}
-.pdf-copy.done{border-color:var(--good-line);color:var(--good);background:var(--good-bg)}
-
 /* 笔记按钮：没写过是描边、写过是实底——一眼看出哪几份已经读过 */
 .note-btn{
   padding:4px 10px;border-radius:999px;cursor:pointer;font-size:12px;
@@ -1054,7 +1050,7 @@ table.grid.growth td.muted,table.grid.growth span.muted{color:var(--muted);font-
 .note-period{display:block;margin-top:3px;color:var(--muted);font-size:11px}
 .note-cell{white-space:nowrap}
 
-/* 笔记抽屉：右侧 fixed。为什么不是弹窗居中——读财报时 PDF 在另一个窗口，
+/* 笔记抽屉：右侧 fixed。为什么不是弹窗居中——读财报时原文在另一个窗口，
    抽屉贴右边缘时不遮住正文表格的左侧（代码/名称/同比那几列还能对着看）。 */
 body.note-open{overflow:hidden}
 .note-drawer{
@@ -1111,7 +1107,6 @@ body.note-open{overflow:hidden}
   border-radius:999px;padding:3px 12px;font-size:11.5px;cursor:pointer;
 }
 .note-foot button:hover{border-color:#99f6e4;color:var(--teal);background:var(--ok-bg)}
-.note-foot #note-copy{margin-left:0}
 
 /* 空状态里的命令块：与顶栏的等宽块同一套（这是唯一一处"让人抄命令"的地方） */
 .note-cmd{

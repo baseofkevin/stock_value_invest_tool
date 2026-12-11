@@ -207,12 +207,12 @@ HUB_ROOT = PKG.parent
 """
 
 DATA_DIR = HUB_ROOT / "data"
-"""所有 SQLite 库与财报 PDF 都收在这一层（2026-12-12 从项目根移入）。
+"""所有 SQLite 库与运行产物都收在这一层（2026-12-12 从项目根移入）。
 
 放包内的话 `pip install` 会把库带进 site-packages，一份代码配一份库；
 放项目根又会让 `ls` 一眼看到三个几百 MB 的 `*.db`（外加 `-wal` / `-shm`），
 分不清哪个是原件、哪个能删。现在根目录只留代码与文档，
-`data/shared.db`（原件）、`data/results.db`（派生）、`data/reports/`（PDF）各归其位，
+`data/shared.db`（原件）、`data/results.db`（派生）各归其位，
 整个 `data/` 也在 `.gitignore` 里——备份、搬家、换机器都是搬一个目录。
 """
 

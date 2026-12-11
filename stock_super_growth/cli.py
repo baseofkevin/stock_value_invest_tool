@@ -1,19 +1,17 @@
 """CLI：`python -m stock_super_growth`（`run.py getfinancial` 调的就是它）。
 
-一轮的动作是固定的五步，顺序不能换：
+一轮的动作是固定的四步，顺序不能换：
 
     ① 圈池子（shared.db.stock + 最新一日 price 的行情名）
     ② 拉财报（数据层 warm_market，只取最近 6 期）
     ③ 判定（screen，复用 review 的解析口径）
-    ④ 下 PDF（cninfo → data/reports/）
-    ⑤ 落库（results.db 三张表）
+    ④ 落库（results.db 的 growth_result）
 
 **② 失败不拦 ③**：库里已经有的财报照样能判出这一季的名单，只是缺的票落到
 「未核实」。把"上游抽风"升级成"整轮不出名单"是净损失——这跟 `run.py all`
 里各步 `--keep-going` 的取舍一致。
 
-**④ 失败不拦 ⑤**：PDF 下不下来不影响"这一季筛出了谁"。页面会把缺文件的
-那一行标出来（"未下载"），而不是假装它不存在。
+2026-12-12 起不再下载财报 PDF：这一步只出名单，页面只读名单、写笔记。
 """
 
 from __future__ import annotations
@@ -30,7 +28,7 @@ from stock_data_fetch import need as N
 from stock_data_fetch.clock import market_today_iso
 from stock_review_assess import load as review_load
 
-from . import config, pool, reports, screen, store
+from . import config, pool, screen, store
 
 __all__ = ["main", "parse_period"]
 
@@ -38,6 +36,13 @@ RETRY_PAUSE = 20.0
 """第二轮补取前等多久（秒）。上游降级是成批出现的，隔二十秒往往就恢复。"""
 
 _QUARTER_END = {"1": "03-31", "2": "06-30", "3": "09-30", "4": "12-31"}
+_KIND_LABEL = {"03-31": "一季报", "06-30": "半年报",
+               "09-30": "三季报", "12-31": "年报"}
+
+
+def _label_of(period: str) -> str:
+    """`2026-09-30` → `2026年三季报`。与页面 `_season_label()` 同一句，别两处各拼一套。"""
+    return f"{str(period)[:4]}年{_KIND_LABEL[str(period)[5:10]]}"
 
 
 def parse_period(text: str | None, *, today: str | None = None) -> str:
@@ -163,45 +168,30 @@ def _fetch_finance(symbols: list[str], *, target: str, force: bool,
             "aborted": bool(batch.aborted)}
 
 
-def _human(n: float | None) -> str:
-    if not n:
-        return "0"
-    if n >= 1 << 30:
-        return f"{n / (1 << 30):.2f} GB"
-    if n >= 1 << 20:
-        return f"{n / (1 << 20):.1f} MB"
-    return f"{n / 1024:.0f} KB"
-
-
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="python -m stock_super_growth",
         description="按财报季扫全市场：单季营收与扣非同比**都** ≥ 40%、"
-                    "且总市值 ≤ 300 亿的票，连同它们的原始财报 PDF。",
+                    "且总市值 ≤ 300 亿的票。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
   python -m stock_super_growth                    # 最新已披露财报季，全市场
   python -m stock_super_growth --period 2026Q2    # 指定财报季
   python -m stock_super_growth --skip-fetch       # 不联网取财报，只用库里现成的
-  python -m stock_super_growth --no-pdf           # 只筛名单，不下载 PDF
   python -m stock_super_growth --limit 20         # 只跑前 20 只（调参用）
-  python -m stock_super_growth --force            # 重取财报 + 重下 PDF
+  python -m stock_super_growth --force            # 重取财报（默认有缓存就跳过）
 """)
     ap.add_argument("--period", default=None,
                     help="报告期：2026-09-30 或 2026Q3；默认按法定披露期限推最新一期")
     ap.add_argument("--limit", type=int, default=0, help="只跑池子里前 N 只（默认全市场）")
     ap.add_argument("--skip-fetch", action="store_true",
                     help="不调用数据层取数（库里没有的票按未核实）")
-    ap.add_argument("--no-pdf", action="store_true", help="不下载 PDF")
     ap.add_argument("--force", action="store_true",
-                    help="财报重取、PDF 重下（默认命中覆盖/文件存在就跳过）")
-    ap.add_argument("--prior", action=argparse.BooleanOptionalAction, default=None,
-                    help="连上年同期那份一起下（默认不下：同比数字已在当期行里）")
+                    help="财报重取（默认有缓存就跳过）")
     ap.add_argument("--no-retry", action="store_true",
                     help="第一轮大面积失败时不要隔 20 秒再补一轮")
     ap.add_argument("--dry-run", action="store_true",
-                    help="只打印统计，不写 results.db、不下 PDF")
-    ap.add_argument("--pdf-dir", default=None, help="PDF 根目录（默认 data/reports）")
+                    help="只打印统计，不写 results.db")
     ap.add_argument("--results-db", default=None, help="results.db 路径（调试用）")
     ap.add_argument("--shared-db", default=None, help="shared.db 路径（调试用）")
     return ap
@@ -210,17 +200,15 @@ def build_parser() -> argparse.ArgumentParser:
 def _official_names() -> tuple[dict[str, str], str | None]:
     """`({6位代码: 巨潮简称}, 提示语或 None)`。
 
-    一次 650 KB 的静态清单，办两件事：拿到**带 ST 前缀**的简称（库里所有名称来源
-    都把前缀剥了），顺手把 `orgId` 灌进 `cninfo` 的缓存（一季省几百次检索请求）。
-
-    取不到不拦：退回用库里的名字，并把"ST 过滤这一层等于没有"说出来。
+    一次 650 KB 的静态清单，只办一件事：拿到**带 ST 前缀**的简称（库里所有名称来源
+    都把前缀剥了）。取不到不拦：退回用库里的名字，并把"ST 过滤这一层等于没有"
+    说出来。
     """
     try:
         rows = cninfo.market_list()
     except Exception as exc:                    # noqa: BLE001 - 清单挂了不拦整轮
         return {}, (f"巨潮全市场清单没取到（{exc}）；ST/退市过滤退回库里的名字，"
                     "而库里所有名称来源都不带 ST 前缀")
-    cninfo.seed_org(rows)
     return {r["code"]: r["name"] for r in rows}, None
 
 
@@ -253,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     syms = [r["symbol"] for r in kept]
     pool_map = {r["symbol"]: r for r in kept}
 
-    _say(f"▸ 财报季 {period}（{reports.label_of(period)}）")
+    _say(f"▸ 财报季 {period}（{_label_of(period)}）")
     _say(f"▸ 池子：stock {len(raw_pool)} 只"
          + "".join(f" − {store_label(k)} {v} 只" for k, v in sorted(dropped.items()))
          + f" → {len(syms)} 只")
@@ -293,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
              "按「未核实」处理、不进名单；跑 ./run.py getextreme 补上 price 后重跑即可")
 
     if args.dry_run:
-        _say("▸ --dry-run：不写库、不下 PDF")
+        _say("▸ --dry-run：不写库")
         _show_hits(hits, limit=15)
         return 0
 
@@ -301,24 +289,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         n = store.replace_season(conn, period, hits)
         _say(f"▸ 写入 growth_result：{n} 行")
-
-        if not args.no_pdf and hits:
-            root = args.pdf_dir or config.report_root()
-            _say(f"▸ 下 PDF → {root}")
-            out = reports.ensure_season(hits, period, root=root, force=args.force,
-                                        prior=args.prior, say=_say)
-            st = out["stat"]
-            size = sum((r.get("bytes") or 0) for r in out["rows"])
-            _say(f"  · 下载 {st.get('downloaded', 0)} 份（{_human(size)}）"
-                 f"｜已有 {st.get('cached', 0)}｜巨潮没有 {st.get('absent', 0)}"
-                 f"｜失败 {st.get('failed', 0)}")
-            if out["rows"]:
-                store.save_reports(conn, out["rows"])
-                _say(f"▸ 写入 growth_report：{len(out['rows'])} 行")
-            for who, why in out["errors"]:
-                _say(f"  ! {who}：{why}")
-            if out["n_errors"] > len(out["errors"]):
-                _say(f"  … 另有 {out['n_errors'] - len(out['errors'])} 条同类问题未列出")
     finally:
         conn.close()
 

@@ -517,15 +517,15 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 ### 超级成长（命令 `getfinancial`，别名 `growth`，独立包 `stock_super_growth`）
 
 财报季动作，**不在 `all` 里**：判全是**单季营收同比与单季扣非同比两条都 ≥ 40%、
-且总市值 ≤ 300 亿**（`config.MV_YI_MAX`），筛完全市场后把当期原始财报 PDF 拉到本地，
-看板 `/growth` 按季读、逐只写笔记；`/review` 全表的「读财报的笔记」是同一张表，
-挂每只票各自的最新报告期。改了这三个阈值要重跑一次
-`./run.py getfinancial --skip-fetch --no-pdf`，名单才会按新口径重算。
+且总市值 ≤ 300 亿**（`config.MV_YI_MAX`），筛完全市场后在 `/growth` 按季列出名单、
+逐只写笔记（2026-12-12 起不再下载财报 PDF）；`/review` 全表的「读财报的笔记」是同一张表，
+挂每只票各自的最新报告期。两页第一列都有「研究」标记（点一下已研究、再点取消），
+按股票存进 `results.db.researched`，不跟财报季走。改了这三个阈值要重跑一次
+`./run.py getfinancial --skip-fetch`，名单才会按新口径重算。
 
 ```bash
 ./run.py getfinancial                    # 最新已披露的财报季（按今天推：4/8/10 月底为限）
 ./run.py getfinancial --period 2026Q3    # 指定财报季（也认 2026-09-30）
-./run.py getfinancial --no-pdf           # 只出名单，不下 PDF
 ./run.py getfinancial --skip-fetch       # 不联网，只用库里现成的财报
 ./run.py growth --period 2026Q3          # 同一个命令的别名写法，二选一
 ```
@@ -536,11 +536,10 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 |---|---|---|
 | `--period X` | 推出来的最新季 | `2026Q3` / `2026-09-30` 都认；不在两份之外就退 2 |
 | `--limit N` | 全池 | 只跑池子里前 N 只，调参用 |
-| `--skip-fetch` | 关 | 跳过取数，只重算 + 下 PDF（库里有数据时最快） |
-| `--no-pdf` | 关 | 跳过下载 |
-| `--force` | 关 | 财报重取、PDF 重下（默认文件在就完全不碰巨潮） |
-| `--prior` / `--no-retry` / `--dry-run` | — | 连上年同期一起下（默认不下）/ 关掉补一轮 / 只打印不写库 |
-| `--pdf-dir` / `--results-db` / `--shared-db` | `data/reports` … | 换目录（等价的环境变量 `STOCK_REPORT_DIR` 等） |
+| `--skip-fetch` | 关 | 跳过取数，只重算名单（库里有数据时最快） |
+| `--force` | 关 | 财报重取（默认有缓存就跳过） |
+| `--no-retry` / `--dry-run` | — | 关掉补一轮 / 只打印不写库 |
+| `--results-db` / `--shared-db` | `data/*.db` | 换库路径（调试用） |
 
 **为什么只取 6 期**（`finance.LIGHT_PERIODS`）：判定只要最新一行的两个同比字段，
 6 期是顺带算四季单季扣非用的。代价对比：6 期 ≈ 150 MB / 15~20 分钟
@@ -565,8 +564,7 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 3 次 × 30 秒冷却，实测 29 分钟只走 20 批、一条数据没进（2026-12-11）。
 
 跑挂了先看 `logs/run-*.log`：上游降级（`data_finance` 只回一两张表）会让那一季
-「未核实」变多，重跑一次就补上（覆盖命中的跳过）。名单是**整期替换**，
-PDF 幂等，一季跑三遍只有第一遍有流量。
+「未核实」变多，重跑一次就补上（覆盖命中的跳过）。名单是**整期替换**。
 
 ### 冷热极点（命令 `extreme`，独立工具 `stock_extreme_point`）
 
@@ -592,12 +590,12 @@ PDF 幂等，一季跑三遍只有第一遍有流量。
 
 ### `/dataflow`：代码执行流程那页（由脚本生成）
 
-看板一共有 **23 条路由**，其中 **11 项在导航里**（首页 / 选股 / 周期 / 质量 / 估值 / 顶部 /
-综合评估 / **超级成长** / A股大势 / 冷热极点 / **`/book` 原书学习**），`/dataflow` 和
+看板一共有 **24 条路由**，其中 **11 项在导航里**（首页 / 选股 / 周期 / 质量 / 估值 / 顶部 /
+综合评估 / A股大势 / **超级成长** / 冷热极点 / **`/book` 原书学习**），`/dataflow` 和
 `/stock/<代码>`（从表格里点名称进去）**不在导航里**；另有 `/exclude`（排除一只票）、
-`/mvcap`（市值区间开关）、`/batch/note`（首页批次表的行业重点）、`/trend/{week,day}.json`
+`/mvcap`（市值区间开关）、`/batch/note`（首页批次表的行业重点）、`/researched`（已研究标记）、`/trend/{week,day}.json`
 两个 JSON 路由，以及超级成长那三个
-（`/growth/<季>` 选季、`/growth/pdf/<id>` 出 PDF、`/growth/note` 读写笔记——
+（`/growth/<季>` 选季、`/growth/note` 读写笔记——
 `/growth` 与 `/review` 的笔记列共用这一条）。
 
 `/dataflow` 是那份「数据从哪来、落哪张表、被哪条阈值筛」的说明书，首页 hero

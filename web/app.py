@@ -38,8 +38,8 @@
 
 工具页都接受两个参数：`?date=YYYY-MM-DD` 看指定批次，`?run=<id>` 看那一次运行；
 不给就停在最新批次。页面之间靠股票代码串联，没有登录；**写操作只有人工内容**
-——`/exclude`（排除名单）、`/growth/note`（读财报笔记）、`/batch/note`（每批的行业重点），
-都写进 `results.db` 自己的表，随时能改、能清空。
+——`/exclude`（排除名单）、`/growth/note`（读财报笔记）、`/batch/note`（每批的行业重点）、
+`/researched`（已研究标记），都写进 `results.db` 自己的表，随时能改、能清空。
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from flask import (Flask, Response, abort, current_app, g, jsonify,
-                   redirect, render_template, request, send_file, url_for)
+                   redirect, render_template, request, url_for)
 
 from . import db, report as report_lib, review, tips
 from stock_review_assess import config as review_config
@@ -71,9 +71,8 @@ from stock_cycle_elastic.cycle import readings as _cycle_readings
 # 量能曲线（周/日两条序列 + 三条档位线）是 trend 的派生结果，看板只负责画：
 # 口径必须与 rules 判定一致，所以算法只存在 `series.py` 一处（见 ARCHITECTURE.md §2）。
 from stock_market_trend import series as trend_series
-# 超级成长的 PDF 目录属于那个包：看板只问它"文件该在哪"，不在路由里重写一遍路径规则。
+# 超级成长的市值阈值属于那个包：看板不重写一遍判定口径。
 from stock_super_growth import config as growth_config
-from stock_super_growth import reports as growth_reports
 
 
 def _cycle_reads(detail):
@@ -542,33 +541,6 @@ def _note_target_exists(period: str, symbol: str) -> bool:
     return fin.get("period") == period
 
 
-def _inside(path: Path, root: Path) -> bool:
-    """`path` 是否真的在 `root` 底下（挡 `..` 与符号链接逃逸）。
-
-    `growth_report.path` 是库里的一列，库被人改过就成了一次任意文件读取。
-    解析符号链接后再比一次，两个口子一起堵。
-    """
-    try:
-        p = path.resolve()
-        p.relative_to(root)
-    except (OSError, ValueError):
-        return False
-    return True
-
-
-def _fmt_bytes(n, digits: int = 0):
-    """PDF 体积。财报从 200 KB 的季报到 8 MB 的年报都有，统一换成能读的单位。"""
-    try:
-        v = float(n)
-    except (TypeError, ValueError):
-        return "—"
-    if v >= 1 << 20:
-        return f"{v / (1 << 20):.1f} MB"
-    if v >= 1024:
-        return f"{v / 1024:.0f} KB"
-    return f"{v:.0f} B"
-
-
 #: 法定披露截止日：一季报 4/30、半年报 8/31、三季报 10/31、年报次年 4/30
 #: （《上市公司信息披露管理办法》口径；年报与一季报同一天，实际常错峰）。
 _SEASON_DEADLINE = {"03-31": (4, 30), "06-30": (8, 31),
@@ -593,13 +565,18 @@ def _season_deadline(period):
     return f"{year:04d}-{month:02d}-{day:02d}"
 
 
+_SEASON_KIND = {"03-31": "一季报", "06-30": "半年报",
+                "09-30": "三季报", "12-31": "年报"}
+
+
 def _season_label(period):
-    """`2026-09-30` → `2026年三季报`。**与命令行、文件名同一句**（`reports.label_of`），
-    页面自己再拼一遍就会出现"文件叫三季报、页面叫第三季度"这种小事。"""
+    """`2026-09-30` → `2026年三季报`。**与命令行同一句**（`cli._label_of`），
+    页面自己再拼一遍就会出现"这季叫三季报、那季叫第三季度"这种小事。"""
+    s = str(period or "")
     try:
-        return growth_reports.label_of(str(period))
-    except (KeyError, ValueError):
-        return str(period)
+        return f"{s[:4]}年{_SEASON_KIND[s[5:10]]}"
+    except KeyError:
+        return s
 
 
 def _with_back_home(html: str, snippet: str = BACK_HOME) -> str:
@@ -651,8 +628,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                  poslabel=_poslabel, cycle_state=_cycle_state,
                                  detail=_detail, hasreport=_has_report,
                                  cyclereads=_cycle_reads, season=_season_label,
-                                 deadline=_season_deadline,
-                                 filesize=_fmt_bytes)
+                                 deadline=_season_deadline)
     app.jinja_env.globals.update(TOOLS=db.TOOLS, ORDER=db.ORDER, TODAY=dt.date.today,
                                  KIND_LABEL=db.KIND_LABEL, tips=tips)
 
@@ -710,7 +686,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         return {"nav": [
             ("/batches", "首页"), ("/select", "选股"),
             ("/cycle", "周期"), ("/quality", "质量"), ("/valuation", "估值"), ("/top", "顶部"),
-            ("/review", "评估"), ("/growth", "超级成长"), ("/trend", "A股大势"),
+            ("/review", "评估"), ("/trend", "A股大势"), ("/growth", "超级成长"),
             ("/extreme", "冷热极点"), ("/book", "原书学习"),
         ], "excluded": getattr(g, "excluded", {}) or {}}
 
@@ -880,6 +856,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                         r["fb_live"] = fbs[i]
             fins = review_load.financials([r["symbol"] for r in rows],
                                           db=db.SHARED_DB)
+            marks = db.researched(c)
             report = review.build(
                 rows, review_load.moats(db=db.SHARED_DB), fins)
             # 「读财报的笔记」这一列与 /growth 共用 growth_note（股票 × 报告期）。
@@ -896,11 +873,21 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 n = meta.get((it["note_period"], it["symbol"])) or {}
                 it["note"] = {"chars": n.get("chars") or 0,
                               "updated_at": n.get("updated_at")}
+                # 研究标记按股票存（不按报告期）：两页看到的是同一个状态
+                it["researched"] = it["symbol"] in marks
+            # `/growth` 的名字点过来时带 `?symbol=`：只在这一批的全表里真有
+            # 这只票时才定位，避免市值过滤/排除/旧链接把它藏了还硬滚。
+            focus = str(request.args.get("symbol") or "").strip().lower()
+            if not _SYMBOL_RE.match(focus):
+                focus = ""
+            if focus and not any(it["symbol"] == focus for it in report["rows"]):
+                focus = ""
             return render_template("review.html", meta=None, cur_date=date,
                                    batches=db.batches(c), review=report,
                                    summary=db.summary(c, date),
                                    counts=db.counts(c, date),
-                                   mv=mv, mv_hidden=hidden)
+                                   mv=mv, mv_hidden=hidden,
+                                   focus_symbol=focus or None)
 
     # ------------------------------------------------------------ 超级成长
 
@@ -910,6 +897,19 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             abort(404, description=f"没有 {period} 这一季的扫描结果（先跑 "
                                    f"./run.py getfinancial --period {period}）")
         rows = db.growth_rows(period, app.config["DB_PATH"])
+        marks = db.researched_map(app.config["DB_PATH"])
+        # 名字能不能点：同一只票在评估全表（含历史批次）里出现过才给链接。
+        # 排除名单是全局的，评估页会滤掉；这里跟着滤，免得点过去找不到行。
+        try:
+            review_dates = db.latest_review_dates(
+                [r["symbol"] for r in rows], app.config["DB_PATH"])
+        except Exception:                          # noqa: BLE001 - 链接是附加功能
+            review_dates = {}
+        excl = getattr(g, "excluded", None) or {}
+        for r in rows:
+            r["researched"] = r["symbol"] in marks
+            r["review_date"] = (None if r["symbol"] in excl
+                                else review_dates.get(r["symbol"]))
         return render_template("growth.html", seasons=seasons, period=period,
                                stat=stat, rows=rows, note_max=NOTE_MAX,
                                mv_max=growth_config.MV_YI_MAX)
@@ -933,37 +933,12 @@ def create_app(db_path: str | Path | None = None) -> Flask:
 
     @app.route("/growth/<period>")
     def growth_season(period: str):
-        """指定一季的名单（历史入口）：命中行 + 两份 PDF + 笔记入口。
+        """指定一季的名单（历史入口）：命中行 + 笔记入口。
 
-        `period` 只认报告期末。`/growth/pdf`（少一段）会落到这里，校验直接 404——
-        比给它一个"参数错误"页面省事，也避免和 `/growth/pdf/<id>` 抢路由。
+        `period` 只认报告期末；其它路径落到这里一律 404。
         """
         period = _growth_period(period)
         return _growth_page(period, db.growth_seasons(app.config["DB_PATH"]))
-
-    @app.route("/growth/pdf/<int:rid>")
-    def growth_pdf(rid: int):
-        """把本地那份 PDF 端给浏览器（内置阅读器直接翻，`conditional` 支持拖进度条）。
-
-        为什么不给 `file://` 链接：http 页面里点 `file://` 会被 Chrome/Edge/Firefox
-        一起拦掉（`Not allowed to load local resource`），那是浏览器安全策略，
-        没有开关可关。所以"点开就能看"只能走这条路；想用本机阅读器，页面另给了
-        「复制路径」。
-
-        **必须确认文件在报告目录里**：`path` 是库里的一列，库被人改过就成了一次
-        任意文件读取。`_inside()` 挡掉 `../`。
-        """
-        row = db.growth_report(rid, app.config["DB_PATH"])
-        if not row:
-            abort(404)
-        path = Path(str(row.get("path") or ""))
-        root = Path(growth_config.report_root()).resolve()
-        if not path.is_file() or not _inside(path, root):
-            abort(404, description="这份财报的本地文件不在了（删了？换机器了？）"
-                                   "——重跑 ./run.py getfinancial 会补回来")
-        return send_file(path, mimetype="application/pdf", as_attachment=False,
-                         download_name=path.name, conditional=True,
-                         max_age=0)
 
     @app.route("/growth/note", methods=["GET", "POST"])
     def growth_note():
@@ -1230,6 +1205,35 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                 "error": "没有这个周五正式批次"}), 404
         try:
             saved = db.set_batch_note(date, body, app.config["DB_PATH"])
+        except (ValueError, sqlite3.Error, OSError) as exc:
+            return jsonify({"ok": False, "error": f"保存失败：{exc}"}), 500
+        resp = jsonify({"ok": True, **saved})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.route("/researched", methods=["POST"])
+    def researched():
+        """标记 / 取消「这只票研究过了」：`/growth` 与 `/review` 全表共用。
+
+        `POST {symbol, on}` → `{ok, symbol, researched}`。按**股票**存，
+        不跟财报季/批次走；`on=0` 走 DELETE（反向标记），不是写个 false。
+        只认 `shared.db.stock` 里存在的代码（原件库打不开时不拦），
+        不让接口变成任意键值存储。
+        """
+        data = request.get_json(silent=True) or {}
+        symbol = str(data.get("symbol") or "").strip().lower()
+        if not _SYMBOL_RE.match(symbol):
+            return jsonify({"ok": False,
+                            "error": f"股票代码写法不对：{symbol!r}"}), 400
+        on = str(data.get("on", "1")).strip().lower() not in (
+            "0", "false", "off", "no")
+        if not db.symbol_known(symbol, db.SHARED_DB):
+            return jsonify({"ok": False,
+                            "error": f"没有这个股票代码：{symbol}"}), 404
+        name = str(data.get("name") or "").strip() or None
+        try:
+            saved = db.set_researched(symbol, on=on, name=name,
+                                      db=app.config["DB_PATH"])
         except (ValueError, sqlite3.Error, OSError) as exc:
             return jsonify({"ok": False, "error": f"保存失败：{exc}"}), 500
         resp = jsonify({"ok": True, **saved})

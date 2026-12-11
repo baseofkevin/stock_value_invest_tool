@@ -2,7 +2,7 @@
  *
  * 为什么是"自动保存"而不是"保存按钮"
  * ----------------------------------
- * 读财报是一边翻 PDF 一边写的过程，中途断网、切窗口、笔记本没电都发生过。
+ * 读财报是一边分析一边写的过程，中途断网、切窗口、笔记本没电都发生过。
  * 让人每写一段就点一次保存，一定会丢东西；所以这里做三层：
  *
  *   1. 输入停 1.5 秒 → POST 落库（正常路径，肉眼看不到延迟）；
@@ -34,8 +34,6 @@
   var meta = $('#note-meta');
   var nameEl = $('#note-name');
   var restore = $('#note-restore');
-  var pdfLink = $('#note-pdf');
-  var copyBtn = $('#note-copy');
 
   var cur = null;             /* {period, symbol, name} —— 抽屉此刻在写谁 */
   var serverBody = '';        /* 服务端最后一次确认的正文（用来判断草稿是否有差异） */
@@ -166,7 +164,7 @@
 
   /* ---------------------------------------------------------------- 抽屉 */
 
-  function open(period, symbol, name, pdfUrl, path) {
+  function open(period, symbol, name) {
     if (cur && (cur.period !== period || cur.symbol !== symbol) && dirty) {
       clearTimeout(saveTimer);
       saveNow();                        /* 换人之前把上一位的存掉 */
@@ -181,10 +179,6 @@
     meta.textContent = '报告期末 ' + period;
     restore.hidden = true;
     setStatus('读取中…', 'busy');
-    if (pdfUrl) { pdfLink.href = pdfUrl; pdfLink.hidden = false; }
-    else { pdfLink.hidden = true; }
-    copyBtn.hidden = !path;
-    copyBtn.dataset.path = path || '';
 
     fetch('/growth/note?period=' + encodeURIComponent(period) +
           '&symbol=' + encodeURIComponent(symbol))
@@ -226,14 +220,7 @@
     var btn = e.target.closest && e.target.closest('.note-btn');
     if (btn) {
       var row = btn.closest('tr');
-      open(row.dataset.period, row.dataset.symbol, row.dataset.name,
-           btn.dataset.pdf || '', btn.dataset.path || '');
-      return;
-    }
-
-    var copy = e.target.closest && e.target.closest('.pdf-copy');
-    if (copy) {
-      copyPath(copy.dataset.path, copy);
+      open(row.dataset.period, row.dataset.symbol, row.dataset.name);
       return;
     }
   });
@@ -245,7 +232,7 @@
     scheduleSave();
   });
 
-  /* 光标离开输入框就立刻存一次：读财报时人常常"写完一段就去翻 PDF"，
+  /* 光标离开输入框就立刻存一次：读财报时人常常"写完一段就去翻别处"，
      这 1.5 秒的窗口里断网的概率不高，但没必要赌。 */
   body.addEventListener('blur', function () {
     if (dirty) {
@@ -259,8 +246,6 @@
     clearTimeout(saveTimer);
     saveNow();
   });
-  copyBtn.addEventListener('click', function () { copyPath(copyBtn.dataset.path, copyBtn); });
-
   $('#note-restore-yes').addEventListener('click', function () {
     if (!cur) { return; }
     var draft = readDraft(cur.period, cur.symbol) || '';
@@ -298,33 +283,4 @@
     return e.returnValue;
   });
 
-  function copyPath(path, btn) {
-    if (!path) { return; }
-    var done = function () {
-      var old = btn.textContent;
-      btn.textContent = '已复制';
-      btn.classList.add('done');
-      setTimeout(function () {
-        btn.textContent = old;
-        btn.classList.remove('done');
-      }, 1200);
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(path).then(done, function () { fallback(path, done); });
-    } else {
-      fallback(path, done);
-    }
-  }
-
-  function fallback(path, done) {
-    /* 非 https / 老浏览器没有 clipboard API：一个临时 textarea 也能复制 */
-    var ta = document.createElement('textarea');
-    ta.value = path;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    try { document.execCommand('copy'); done(); } catch (e) { /* 复制不了就算了 */ }
-    document.body.removeChild(ta);
-  }
 })();

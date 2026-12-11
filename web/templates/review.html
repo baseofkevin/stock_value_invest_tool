@@ -178,7 +178,7 @@
   <h2>全表（<span id="review-count">{{ review.rows|length }} 只</span>，按档位 + 赔率分排序）</h2>
   <p class="sub">
     「提示」列不是判决，是研究入口：缺 V、缺周期、周期高位、趋势走弱、订单走弱——每一条
-    都能在个股页找到原始结论。<b>灰掉的票（Q &lt; 45 / 致命风险 / 待补数据）也照给全套</b>，
+    都能在个股页找到原始结论。<b>「排除」（Q &lt; 45 / 致命风险）与「待补数据」的票也照给全套</b>，
     只是把「为什么在这一档」放在最前面：档位是结论，提示是证据，结论不顶掉证据。
     想更宽松就把 <code>stock_review_assess/config.py</code> 的
     <code>BUY_CUT</code> 调小，更严格就调大。
@@ -195,9 +195,11 @@
     <button type="button" id="review-filter-clear">显示全部</button>
   </div>
   {{ stock_jump(review.rows, "review-all-table") }}
-  <div class="scroll stock-scroll" id="review-all-table">
+  <div class="scroll stock-scroll" id="review-all-table"
+       {% if focus_symbol %}data-focus-symbol="{{ focus_symbol }}"{% endif %}>
     <table class="grid">
       <thead><tr>
+        <th class="research-head">研究</th>
         <th class="n">#</th><th>代码</th><th>名称</th><th>东财</th><th>评级</th><th>超级成长股标识</th>
         <th class="n">基本面底</th><th class="n">赔率分</th><th class="n">市值</th>
         <th class="n">Q</th><th class="n">V</th>
@@ -206,10 +208,19 @@
       <tbody>
         {% for r in review.rows %}
         {% set tp = tips.review(r, review.cut, review.score_max) %}
-        <tr class="stock-row {{ 'dim' if r.tier in ('out', 'nodata') }}"
+        <tr class="stock-row{{ ' dim' if r.tier == 'nodata' else '' }}"
             data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
             data-period="{{ r.note_period or '' }}"
             data-tier="{{ r.tier }}">
+          <td class="research-cell">
+            <button class="research-btn{{ ' on' if r.researched }}" type="button"
+                    data-symbol="{{ r.symbol }}" data-name="{{ r.name or '' }}"
+                    data-on="{{ 1 if r.researched else 0 }}"
+                    aria-pressed="{{ 'true' if r.researched else 'false' }}"
+                    title="{{ '已研究，点一下取消' if r.researched else '点一下标记为已研究' }}">
+              <span class="research-dot"></span><span class="research-text">{{ '已研究' if r.researched else '标记' }}</span>
+            </button>
+          </td>
           <td class="n">{{ r.rank }}</td>
           <td class="code">{{ r.symbol }}</td>
           <td class="name"><a href="/stock/{{ r.symbol }}">{{ r.name or '—' }}</a></td>
@@ -242,7 +253,6 @@
           <td class="note-cell">
             {% if r.note_period %}
             <button class="note-btn{{ ' has' if r.note.chars }}" type="button"
-                    data-pdf="" data-path=""
                     data-chars="{{ r.note.chars }}"
                     title="报告期末 {{ r.note_period }}{% if r.note.updated_at %} · 上次保存：{{ r.note.updated_at|clock }}{% else %} · 还没写过{% endif %}">
               {{ '已写 %d 字'|format(r.note.chars) if r.note.chars else '写笔记' }}
@@ -254,7 +264,7 @@
           </td>
         </tr>
         {% endfor %}
-        <tr id="review-empty" hidden><td colspan="16" class="select-empty">
+        <tr id="review-empty" hidden><td colspan="17" class="select-empty">
           没有匹配的股票，点提示条上的「显示全部」恢复。
         </td></tr>
       </tbody>
@@ -361,6 +371,7 @@
 {% block scripts %}
 {% if review.rows %}
 <script src="{{ url_for('static', filename='growth-note.js') }}" defer></script>
+<script src="{{ url_for('static', filename='researched.js') }}" defer></script>
 <script>
 const rows = {{ review.rows|map(attribute='symbol')|list|tojson }};
 const names = {{ review.rows|map(attribute='name')|list|tojson }};

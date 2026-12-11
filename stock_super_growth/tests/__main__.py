@@ -4,7 +4,7 @@
 `python3 -m unittest discover -s stock_super_growth/tests -t .` 这种长命令
 早晚漏一条，而漏掉的正好是挂掉的那条。
 
-五份文件都在这里列全：新增一个 `test_*.py` 记得同步
+四份文件都在这里列全：新增一个 `test_*.py` 记得同步
 （`__init__.py` 里不枚举是故意的——`discover` 也能跑，两处名单不重复维护）。
 """
 
@@ -14,7 +14,7 @@ import importlib
 import sys
 import unittest
 
-MODULES = ("test_pool", "test_screen", "test_store", "test_reports", "test_cli")
+MODULES = ("test_pool", "test_screen", "test_store", "test_cli")
 
 
 def main() -> int:

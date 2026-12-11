@@ -20,10 +20,10 @@
     截止日之前名单会随公司陆续交表而变长）。{% endif %}
   </p>
   <p class="sub" style="color:#cbd5e1">
-    与「<a href="{{ url_for('review_page') }}" style="color:#7dd3fc">评估</a>」页刻意不同：
-    那边是「营收<b>或</b>扣非」过 40% 就标一个标识，为的是「值得看的票别漏」；
-    这一页要求「<b>且</b>」，要的是两条一起爆的那种。同一组数字、两种关系，
-    各自写在页面上。
+    与「<a href="{{ url_for('review_page') }}" style="color:#7dd3fc">评估</a>」页是
+    <b>同一套增速口径</b>：那边也是「营收<b>且</b>扣非」都 ≥ 40% 才标「超级成长股」，
+    只是不设市值线、只给当批名单里的票打标识；这一页把同一组数字放到全市场、
+    按财报季筛一遍，并多一条市值线。没有「或 / 且」两套关系。
   </p>
 </section>
 
@@ -36,11 +36,9 @@
     这一步按财报季走、一季跑一次）。
   </p>
   <pre class="note-cmd">./run.py getfinancial                    # 最新已披露财报季
-./run.py getfinancial --period 2026Q3    # 指定某一季
-./run.py getfinancial --no-pdf           # 只筛名单，不下载 PDF</pre>
+./run.py getfinancial --period 2026Q3    # 指定某一季</pre>
   <p class="sub">
-    跑完之后回到这一页刷新即可。名单会写进 <code>results.db</code>，
-    财报 PDF 落到仓库下的 <code>data/reports/&lt;报告期末&gt;/</code>。
+    跑完之后回到这一页刷新即可。名单会写进 <code>results.db</code>。
   </p>
 </section>
 {% else %}
@@ -58,7 +56,7 @@
        href="{{ url_for('growth_season', period=s.period) }}"
        title="报告期末 {{ s.period }} · 披露截止 {{ s.period|deadline }} · 判定于 {{ s.judged_at|clock }}">
       <b>{{ s.period[:4] }}年{{ kinds[s.period[5:]] }}</b>
-      <span>命中 {{ s.n }} · 财报 {{ s.n_pdf }} · 笔记 {{ s.n_note }}</span>
+      <span>命中 {{ s.n }} · 笔记 {{ s.n_note }}</span>
     </a>
     {% endfor %}
   </div>
@@ -68,8 +66,7 @@
 <section class="panel">
   <h2>{{ period|season }} · 命中 {{ stat.n }} 只</h2>
   <p class="sub">
-    判定于 <b>{{ stat.judged_at|clock }}</b>；这一季有 <b>{{ stat.n_pdf }}</b> 份财报已落到本地，
-    <b>{{ stat.n_note }}</b> 只写好了笔记。
+    判定于 <b>{{ stat.judged_at|clock }}</b>；这一季有 <b>{{ stat.n_note }}</b> 只写好了笔记。
     门槛是<b>财报季口径</b>：单季营收同比 ≥ 40% <b>且</b> 单季扣非同比 ≥ 40%
     <b>且</b> 总市值 ≤ {{ mv_max|num(0) }} 亿
     （单季 = 当季三个月，不是年初至今累计；同比 = 与去年同季比；
@@ -84,20 +81,34 @@
     <table class="grid growth">
       <thead>
         <tr>
+          <th class="research-head">研究</th>
           <th>代码</th><th>名称</th><th>东财</th><th>行业</th>
           <th class="n">营收同比</th><th class="n">扣非同比</th>
           <th class="n">单季营收</th><th class="n">单季扣非</th><th class="n">市值</th>
-          <th>当期财报</th><th>读财报的笔记</th>
+          <th>读财报的笔记</th>
         </tr>
       </thead>
       <tbody>
         {% for r in rows %}
         <tr data-period="{{ period }}" data-symbol="{{ r.symbol }}" data-name="{{ r.name }}">
+          <td class="research-cell">
+            <button class="research-btn{{ ' on' if r.researched }}" type="button"
+                    data-symbol="{{ r.symbol }}" data-name="{{ r.name or '' }}"
+                    data-on="{{ 1 if r.researched else 0 }}"
+                    aria-pressed="{{ 'true' if r.researched else 'false' }}"
+                    title="{{ '已研究，点一下取消' if r.researched else '点一下标记为已研究' }}">
+              <span class="research-dot"></span><span class="research-text">{{ '已研究' if r.researched else '标记' }}</span>
+            </button>
+          </td>
           <td class="code">{{ r.symbol }}</td>
-          {# 名称不做跳转（2026-12-12 按使用反馈改）：这一页是"读财报"的地方，
-             点名字却跳到个股四表，容易把人带离本页；要去个股页从其它入口走。
-             财报列才是这一页的行动点，链接到本地 PDF。 #}
-          <td class="name">{{ r.name or '—' }}</td>
+          {# 名称只在「评估」全表（含历史批次）里真有这只票时才可点：
+             跳到那一批并定位到全表里的同一行。没出现过的保持纯文本，
+             不去个股四表，免得把人带离这一页。 #}
+          <td class="name">
+            {% if r.review_date %}<a href="{{ url_for('review_page', date=r.review_date, symbol=r.symbol) }}#review-all-table"
+               title="在「评估」全表（{{ r.review_date }} 批次）中定位 {{ r.name or r.symbol }}">{{ r.name or '—' }}</a>
+            {% else %}{{ r.name or '—' }}{% endif %}
+          </td>
           {# 「东财」列与 /cycle、/review 等页同一套：`_quote_url()` 现拼行情页地址
              （沪深 sh/sz、北交所 bj 三种路径），认不出代码就留「—」不渲染坏链接。 #}
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
@@ -107,22 +118,10 @@
           <td class="n">{{ r.rev_q|yi }}</td>
           <td class="n">{{ r.cut_q|yi }}{% if r.cut_q is not none %} <small>亿</small>{% endif %}</td>
           <td class="n">{{ r.mv_yi|num(0) }}{% if r.mv_yi %} <small>亿</small>{% endif %}</td>
-          <td class="pdf-cell">
-            {% if r.base %}
-            <a class="pdf-link" href="{{ url_for('growth_pdf', rid=r.base.id) }}"
-               target="_blank" rel="noopener"
-               title="{{ r.base.title }} · {{ (r.base.bytes or 0)|filesize }}">{{ r.base.kind }} ↗</a>
-            <button class="pdf-copy" type="button" data-path="{{ r.base.path }}" title="复制本地路径">⧉</button>
-            {% else %}<span class="muted">未下载</span>{% endif %}
-          </td>
-          {# 上年同期那份默认不再下载（见 `config.DOWNLOAD_PRIOR`）：同比两个数
-             已在当期这一行里，再摆一列"未下载/—"只会让人以为坏了。 #}
           <td>
             {# 笔记按钮只带"这本书叫什么"，正文由抽屉打开时现取（一期几百行，
                正文全塞进首屏就是几 MB 的 HTML）。 #}
             <button class="note-btn{{ ' has' if r.note.chars }}" type="button"
-                    data-pdf="{{ url_for('growth_pdf', rid=r.base.id) if r.base else '' }}"
-                    data-path="{{ r.base.path if r.base else '' }}"
                     data-chars="{{ r.note.chars }}"
                     title="{{ '上次保存：' + (r.note.updated_at|clock) if r.note.updated_at else '还没写过' }}">
               {{ '已写 %d 字'|format(r.note.chars) if r.note.chars else '写笔记' }}
@@ -144,5 +143,6 @@
 {% endblock %}
 
 {% block scripts %}
-{% if seasons %}<script src="{{ url_for('static', filename='growth-note.js') }}" defer></script>{% endif %}
+{% if seasons %}<script src="{{ url_for('static', filename='growth-note.js') }}" defer></script>
+<script src="{{ url_for('static', filename='researched.js') }}" defer></script>{% endif %}
 {% endblock %}

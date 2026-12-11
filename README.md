@@ -15,7 +15,7 @@
 ```
 
 财报季（4 月底 / 8 月底 / 10 月底）另跑一次 **`./run.py getfinancial`**：算全 A 的营收与扣非同比、
-筛出都 ≥40%、且总市值 ≤300 亿的，再把当年原始财报 PDF 拉到本地，看板「超级成长」按季读。它不进 `all`——
+筛出都 ≥40%、且总市值 ≤300 亿的，看板「超级成长」按季读、逐只写笔记（不再下载财报 PDF）。它不进 `all`——
 跑一次共享库只多 150 MB 上下，但依赖「报告期」而非「交易日」，跟行情链不同频。
 
 裸跑 `./run.py` 只打印帮助；屏幕上只有进度条，**逐只失败与报表只进 `logs/run-<时间戳>.log`**。
@@ -35,12 +35,12 @@
 | `stock_valuation_screen` | 估值与机构预期：V（历史分位 + 机构预期 + 现金底线综合）+ 目标价 / 预测 / 评级 + Q×V 结论 | `valuation` |
 | `stock_judge_top` | 顶部判断：动量 / 换手 / 业绩 / 量价四因子 | `top` |
 | `stock_review_assess` | 综合评估：赔率分排序（页面现算，不落库） | `review` |
-| `stock_super_growth` | 超级成长：财报季营收与扣非同比**都** ≥40% **且市值 ≤300 亿**，并下当年原始财报 PDF | `getfinancial`（别名 `growth`） |
+| `stock_super_growth` | 超级成长：财报季营收与扣非同比**都** ≥40% **且市值 ≤300 亿** | `getfinancial`（别名 `growth`） |
 | `stock_extreme_point` | 冷热极点：某日全市场价 / PE / PB / PS | `getextreme` |
 | `stock_market_trend` | A股大势：趋势 / ERP 赔率 / 破净+量能 | `gettrend` |
 
 `data/shared.db` 是上游原件（丢了只能重新联网抓），`data/results.db` 是派生结论（重跑就有）；
-库文件、财报 PDF 与 `./run.py backup` 的备份统一收在 `data/`（已进 `.gitignore`），
+库文件与 `./run.py backup` 的备份统一收在 `data/`（已进 `.gitignore`），
 备份/搬家/换机器只搬这一个目录。
 表结构、命中判定、节流与六道闸见 [`stock_data_fetch/README.md`](stock_data_fetch/README.md)，
 看板路由与页面要点见 [`web/README.md`](web/README.md)。

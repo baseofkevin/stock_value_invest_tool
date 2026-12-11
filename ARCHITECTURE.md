@@ -42,8 +42,9 @@
 现在是 **13 张表**：五个工具各一张（`select_result` / `cycle_result` /
 `quality_result` / `valuation_result` / `top_result`）+ 台账 `run` +
 大势周记 `market_regime` + 全市场摘要 `price_stat` + 看板的个人排除名单 `excluded` +
-超级成长三张（`growth_result` 名单 / `growth_report` PDF 台账 / `growth_note` 笔记）+
-首页批次备注 `batch_note`（“这批显示的行业重点”，人工填写）。
+超级成长两张（`growth_result` 名单 / `growth_note` 笔记）+
+首页批次备注 `batch_note`（“这批显示的行业重点”，人工填写）+
+已研究标记 `researched`（`/growth` 与 `/review` 两处共用，人工点选）。
 
 **绝不允许**的是"顺手复制一份原件过来"。这是最容易被说服自己的一条：
 "看板要读，原件库那边连接麻烦，复制一份省事"——省的那点事，代价是
@@ -72,10 +73,10 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 看板的职责是一件事：**把两个库里已经算好的东西画出来**。
 
 * 读：`shared.db`（价格原件、`annotation`）+ `results.db`（所有结论），一律 `mode=ro`；
-* 写：**只允许**写 `results.db`，而且只写自己的表（现在三张：`excluded`
+* 写：**只允许**写 `results.db`，而且只写自己的表（现在四张：`excluded`
   是人在页面上点出来的勾，`growth_note` 是人写在页面上的读财报笔记，
-  `batch_note` 是首页每批的“行业重点”——三张都是
-  "不落盘就白写了"的人工判断，重跑算不出来；见第 6 节第 5 行）；
+  `batch_note` 是首页每批的“行业重点”，`researched` 是“这只票研究过了”的标记——
+  四张都是"不落盘就白写了"的人工判断，重跑算不出来；见第 6 节第 5 行）；
 * **不许**写 `shared.db`：数据层的覆盖表 / 水位 / 同事务不变量一被旁人写，
   整套覆盖判定就失效了；
 * **不许**在路由里写 SQL：取数逻辑在 `web/db.py`，路由只关心"页面要哪些数字"；
@@ -107,7 +108,7 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 ```
 
 配套的"东西放哪"对照表。库文件本身都在 `data/`：`data/shared.db`（原件）、
-`data/results.db`（派生）、`data/reports/`（财报 PDF）、`data/backup/`（库备份）；
+`data/results.db`（派生）、`data/backup/`（库备份）；
 下表沿用逻辑名：
 
 | 东西 | 放哪 | 谁写 | 谁读 |
@@ -117,12 +118,12 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 | 大势四个原件 | `shared.db.market_*` | `stock_market_trend` | 大势自己的 `rules` |
 | 人工垄断标注 | `shared.db.annotation` | `stock_data_fetch.annotation`（CLI）| `stock_review_assess.load` |
 | 五个工具的结论 | `results.db` 五张结果表 | 各工具 | `web/db.py` |
-| 超级成长名单与 PDF 台账 | `results.db.growth_result` / `growth_report` | `stock_super_growth` | `/growth` |
-| 原始财报 PDF 本体 | 磁盘 `data/reports/<报告期末>/`（不在库里，只存路径） | `stock_super_growth`（走 `stock_data_fetch.cninfo`） | `/growth/pdf/<id>` 出流、复制路径给本机阅读器 |
+| 超级成长名单 | `results.db.growth_result` | `stock_super_growth` | `/growth` |
 | 读财报的笔记 | `results.db.growth_note` | `web`（与 `excluded` 同一笔例外） | `/growth`、`/review`（挂该票最新报告期） |
 | 每批的行业重点 | `results.db.batch_note` | `web`（同一笔例外） | `/batches` |
+| 已研究标记 | `results.db.researched` | `web`（同一笔例外） | `/growth`、`/review` 全表 |
 | 全市场每日摘要 | `results.db.price_stat` | `stock_extreme_point`（`--sync` / `--restat` 也能补）| `/extreme` |
-| 排除名单 | `results.db.excluded` | `web`（唯一允许的写）| 各工具页 |
+| 排除名单 | `results.db.excluded` | `web`（人工表）| 各工具页 |
 
 ---
 
@@ -131,7 +132,7 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 1. **这段代码发请求了吗？** 发了 → 它必须在 `stock_data_fetch/` 里。
 2. **这段代码在算还是在画？** 算 → 模块包内、纯函数、不连库；画 → `web/templates/`。
 3. **我要写哪个库？** 写 `shared.db` 的只能是数据层（原件 + 账本）和两个旁路包
-   （它们自己的 `market_*` / `price` 表）；`web` 只许写 `results.db` 的 `excluded` / `growth_note` / `batch_note`。
+   （它们自己的 `market_*` / `price` 表）；`web` 只许写 `results.db` 的 `excluded` / `growth_note` / `batch_note` / `researched`。
 4. **我是不是在复制一份已经有的数据？** 是 → 停手。改成"从原来那个库读"，
    哪怕要多开一个连接（两个库在同一个文件系统上，多开连接的成本是微秒级）。
 5. **我的模块 import 了 `web` 吗？** import 了 → 反向依赖，改掉。模块不知道
@@ -204,8 +205,8 @@ python3 -m stock_super_growth.tests                    # 超级成长（56 条�
 |---|---|---|---|
 | `scripts/` 七个标注脚本 | 直连巨潮 / 东财 F10 取公告，直写 `shared.db.annotation` | 一次性工具，取的是**公告正文与 PDF**（不是行情数据），跑完即弃，不进任何主流程 | 不参与 `run.py`，不进测试，坏了不修只重跑 |
 | 两个旁路包不 import hub | 只借文件路径约定 | 横截面形状与个股覆盖口径不同，也不该被 schema 版本闸连坐 | 取数仍必须走 `stock_data_fetch.market` |
-| `web` 写 `excluded` / `growth_note` / `batch_note` | 看板唯一的写 | 人在页面上点出来的勾、敲出来的笔记与行业重点，不落盘就白写了；重跑算不出来 | 只写这三张表，只走 `connect_rw()` / `growth_connect()`，一次 UPSERT 就关；笔记键限定 `/growth` 名单内或该票最新报告期，批次键限定正式周五批次 |
-| `stock_data_fetch/cninfo.py` 自己发 HTTP | 巨潮公告检索与 PDF 下载 | 是数据层**内部**的实现文件（不是模块自起炉灶）：`stock_data_fetch/api.py` 的行情域管的是"按代码取数"，公告按\*\*报告期\*\*检索、二进制落盘，形状不同 | 只有它打巨潮；不写库、不落盘，落盘与写库由 `stock_super_growth` 决定 |
+| `web` 写 `excluded` / `growth_note` / `batch_note` / `researched` | 看板唯一的写 | 人在页面上点出来的勾、敲出来的笔记、行业重点与研究标记，不落盘就白写了；重跑算不出来 | 只写这四张表，只走 `connect_rw()` / `growth_connect()`，一次 UPSERT / DELETE 就关；笔记键限定 `/growth` 名单内或该票最新报告期，批次键限定正式周五批次，标记键限定 `shared.db.stock` 里存在的代码 |
+| `stock_data_fetch/cninfo.py` 自己发 HTTP | 巨潮全市场简称清单（只给 ST/退市过滤） | 是数据层**内部**的实现文件（不是模块自起炉灶）：行情域按代码取数，这里拿的是一份静态清单，形状不同 | 只读、不下载财报、不写库不落盘；2026-12-12 起不再有 PDF 下载 |
 | 超级成长只取 6 期 | `finance.market_need()` / `warm_market()` 不套 `max(periods, PERIODS)` | 判据只要最新一期那两个同比字段；43 期是 15~30 分钟 / +1 GB，6 期是 15~20 分钟 / +150 MB（`data_finance` 每批 10 只） | 按实际深度记 `cov.n=6`；`finance.pull()` / `warm()` 把 `n<=LIGHT_PERIODS` 的浅覆盖**判成不命中**，老股（上市 ≥3 年）强制深取一次，次新股不折腾（2026-12-11 修，见 `stock_data_fetch/README.md` §6.6） |
 | `stock_review_assess` 不连库 | 由 `web/db.py` 把行传进去 | 让它可单测 | 所以它读 shared 的事交给 `load.py`（只读、打不开返回 None） |
 

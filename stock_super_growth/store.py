@@ -1,22 +1,23 @@
-"""结果层：`results.db` 的三张表。**SQL 全在这个文件里**，页面只拿整理好的字典。
+"""结果层：`results.db` 的两张表。**SQL 全在这个文件里**，页面只拿整理好的字典。
 
 ## 为什么不是 `shared.db`
 
 判据还是架构文档那句：**丢了重跑一遍就有吗？**
 
 * `growth_result`（这一季筛出了谁、凭什么）——重跑就有 → 结果库；
-* `growth_report`（PDF 的 URL / 公告号 / 本地路径）——索引丢了扫一遍
-  `data/reports/` 就能重建，PDF 本体在磁盘上 → 结果库；
 * `growth_note`（读财报的笔记）——**人工判断，丢了补不回来**。按原则一它该进
   原件库（与 `annotation` 同性质），但那样 `web` 就要写 `shared.db`，而原则四
   明令禁止。所以按用户 2026-12-11 的取舍放进结果库，并在 `ARCHITECTURE.md` §6
-  记一笔——**这是整个项目里第二张由页面写的表**（第一张是 `excluded`）。
+  记一笔——**这是看板的人工表之一**（与 `excluded` 同一笔例外）。
+
+2026-12-12 起不再下载财报 PDF：`growth_report` 不再建、不再读；
+旧库里若还留着那张表也不动，页面只读名单与笔记。
 
 ## 为什么自己建表、不挂 `results.py` 的 SCHEMA
 
 `stock_data_fetch/results.py` 管的是"四个工具的周度批次"：`run` 台账、`*_result`
 表、首页的"N/4 步"。超级成长是**季度动作**，混进周度批次会让首页天天显示
-"第 5 步未跑"。所以本包自己 `create table if not exists`，不跑本包这三张表
+"第 5 步未跑"。所以本包自己 `create table if not exists`，不跑本包这两张表
 就永远不存在，老库零影响——`stock_market_trend/store.py` 先例。
 """
 
@@ -30,16 +31,12 @@ from stock_data_fetch.clock import market_now
 from . import config
 
 __all__ = [
-    "connect", "DDL", "replace_season", "save_reports", "seasons", "rows",
-    "note", "note_meta", "save_note", "note_count", "has_row", "report",
+    "connect", "DDL", "replace_season", "seasons", "rows",
+    "note", "note_meta", "save_note", "note_count", "has_row",
     "latest_period", "season_stat",
 ]
 
 BUSY_TIMEOUT_MS = 5000
-
-ROLE_BASE = "base"
-ROLE_PRIOR = "prior"
-ROLE_LABEL = {ROLE_BASE: "当期", ROLE_PRIOR: "上年同期"}
 
 DDL = """
 create table if not exists growth_result(
@@ -59,21 +56,6 @@ create table if not exists growth_result(
     primary key(period, symbol)
 );
 
-create table if not exists growth_report(
-    id           integer primary key autoincrement,
-    period       text not null,          -- 这份财报属于哪个报告期
-    symbol       text not null,
-    role         text not null,          -- base=当期 / prior=上年同期
-    kind         text not null,          -- 一季报 / 半年报 / 三季报 / 年报
-    title        text,                   -- 巨潮的公告标题（原样，不改写）
-    ann_id       text,                   -- 公告号，去重与追更正的唯一键
-    url          text,
-    path         text not null,          -- 本地绝对路径（PDF 本体）
-    bytes        integer,
-    fetched_at   text not null,
-    unique(period, symbol, role)
-);
-
 create table if not exists growth_note(
     period       text not null,
     symbol       text not null,
@@ -83,14 +65,12 @@ create table if not exists growth_note(
     primary key(period, symbol)
 );
 
-create index if not exists ix_growth_report_symbol on growth_report(symbol, period);
-
 create index if not exists ix_growth_result_sym on growth_result(symbol);
 """
 
 
 def connect(path: str | Path | None = None, *, create: bool = True) -> sqlite3.Connection:
-    """开 `results.db`。`create=True` 时把三张表建上（幂等）。"""
+    """开 `results.db`。`create=True` 时把两张表建上（幂等）。"""
     p = Path(path or config.results_db())
     if not p.exists() and not create:
         raise FileNotFoundError(p)
@@ -136,26 +116,6 @@ def replace_season(conn: sqlite3.Connection, period: str, rows) -> int:
     return len(rows)
 
 
-def save_reports(conn: sqlite3.Connection, rows) -> int:
-    """写 PDF 索引。同一 `(period, symbol, role)` 只留一条：重下就覆盖路径与字节数。"""
-    rows = list(rows or [])
-    if not rows:
-        return 0
-    now = _now()
-    with conn:
-        conn.executemany(
-            "insert into growth_report(period, symbol, role, kind, title, ann_id,"
-            " url, path, bytes, fetched_at) values(?,?,?,?,?,?,?,?,?,?)"
-            " on conflict(period, symbol, role) do update set"
-            "   kind=excluded.kind, title=excluded.title, ann_id=excluded.ann_id,"
-            "   url=excluded.url, path=excluded.path, bytes=excluded.bytes,"
-            "   fetched_at=excluded.fetched_at",
-            [(r.get("period"), r.get("symbol"), r.get("role"), r.get("kind"),
-              r.get("title"), r.get("ann_id"), r.get("url"), r.get("path"),
-              int(r.get("bytes") or 0), now) for r in rows])
-    return len(rows)
-
-
 def save_note(conn: sqlite3.Connection, period: str, symbol: str, body: str) -> dict:
     """UPSERT 一条笔记，返回 `{period, symbol, body, chars, updated_at}`。
 
@@ -180,12 +140,9 @@ def save_note(conn: sqlite3.Connection, period: str, symbol: str, body: str) -> 
 _SEASON_SQL = """
 select r.period                                       as period,
        count(*)                                       as n,
-       sum(case when b.id is not null then 1 else 0 end)  as n_pdf,
        sum(case when n.body is not null then 1 else 0 end) as n_note,
        max(r.judged_at)                               as judged_at
   from growth_result r
-  left join growth_report b
-         on b.period = r.period and b.symbol = r.symbol and b.role = 'base'
   left join growth_note n
          on n.period = r.period and n.symbol = r.symbol
  group by r.period
@@ -194,7 +151,7 @@ select r.period                                       as period,
 
 
 def seasons(conn: sqlite3.Connection) -> list[dict]:
-    """`[{period, n, n_pdf, n_note, judged_at}]`，新→旧。导航栏就是它。"""
+    """`[{period, n, n_note, judged_at}]`，新→旧。导航栏就是它。"""
     return [dict(r) for r in conn.execute(_SEASON_SQL).fetchall()]
 
 
@@ -212,18 +169,8 @@ def latest_period(conn: sqlite3.Connection) -> str | None:
 
 _ROW_SQL = """
 select r.*,
-       b.id    as base_id,    b.path  as base_path,  b.title as base_title,
-       b.bytes as base_bytes, b.url   as base_url,   b.kind  as base_kind,
-       b.fetched_at as base_at,
-       p.id    as prior_id,   p.path  as prior_path, p.title as prior_title,
-       p.bytes as prior_bytes, p.url  as prior_url,  p.kind  as prior_kind,
-       p.fetched_at as prior_at,
        n.updated_at as note_at, n.chars as note_chars
   from growth_result r
-  left join growth_report b
-         on b.period = r.period and b.symbol = r.symbol and b.role = 'base'
-  left join growth_report p
-         on p.period = r.period and p.symbol = r.symbol and p.role = 'prior'
   left join growth_note n
          on n.period = r.period and n.symbol = r.symbol
  where r.period = ?
@@ -232,7 +179,7 @@ select r.*,
 
 
 def rows(conn: sqlite3.Connection, period: str) -> list[dict]:
-    """一季的全部命中行 + 两份 PDF 的指针 + 笔记元信息（不含正文，正文按需取）。
+    """一季的全部命中行 + 笔记元信息（不含正文，正文按需取）。
 
     正文不进列表：一期几百条、每条几千字，整页塞进去就是几 MB 的 HTML。
     页面在点击时才去 `/growth/note` 取（见 `web/app.py`）。
@@ -241,30 +188,10 @@ def rows(conn: sqlite3.Connection, period: str) -> list[dict]:
 
 
 def _shape_row(d: dict) -> dict:
-    """把联表的扁平列收成 `base` / `prior` / `note` 三个子字典，模板里好写。"""
-    d["base"] = _report_view(d, "base")
-    d["prior"] = _report_view(d, "prior")
+    """把联表的扁平列收成 `note` 子字典，模板里好写。"""
     d["note"] = {"chars": d.pop("note_chars", None) or 0,
                  "updated_at": d.pop("note_at", None)}
     return d
-
-
-def _report_view(d: dict, role: str) -> dict | None:
-    rid = d.pop(f"{role}_id", None)
-    view = {"id": rid,
-            "path": d.pop(f"{role}_path", None),
-            "title": d.pop(f"{role}_title", None),
-            "bytes": d.pop(f"{role}_bytes", None),
-            "url": d.pop(f"{role}_url", None),
-            "kind": d.pop(f"{role}_kind", None),
-            "fetched_at": d.pop(f"{role}_at", None)}
-    return view if rid else None
-
-
-def report(conn: sqlite3.Connection, rid: int) -> dict | None:
-    """按主键取一条 PDF 索引（`/growth/pdf/<id>` 用它决定端哪个文件）。"""
-    row = conn.execute("select * from growth_report where id=?", (int(rid),)).fetchone()
-    return dict(row) if row else None
 
 
 def note(conn: sqlite3.Connection, period: str, symbol: str) -> dict:

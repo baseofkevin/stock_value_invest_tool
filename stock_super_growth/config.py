@@ -2,22 +2,20 @@
 `MV_YI_MAX`）。
 
 与 `stock_review_assess` 平级的第八个模块：按财报季把全市场扫一遍，挑出
-「单季营收同比 ≥ 40% 且 单季扣非同比 ≥ 40% 且 总市值 ≤ 300 亿」的票，把它们**当期**的原始
-财报 PDF 拉回本地（上年同期默认不下，`--prior` 才下），并在看板上给每份
-财报配一页可实时保存的读书笔记。
+「单季营收同比 ≥ 40% 且 单季扣非同比 ≥ 40% 且 总市值 ≤ 300 亿」的票，
+在看板上按季列出名单，并给每只票配一页可实时保存的读书笔记。
 
-三件事的归属，按 `ARCHITECTURE.md` 的判断树分：
+几件事的归属，按 `ARCHITECTURE.md` 的判断树分：
 
 | 这件事 | 谁做 |
 |---|---|
 | 判定要的数字 | `stock_data_fetch.finance`（原件）+ `stock_review_assess.load`（解析口径） |
-| 巨潮检索 / PDF 下载（HTTP） | `stock_data_fetch.cninfo`（唯一联网入口） |
-| 筛谁、下哪份、放哪、记什么账 | 本包（`screen.py` / `reports.py` / `store.py`） |
+| 股票简称（ST 过滤用） | `stock_data_fetch.cninfo.market_list`（唯一联网入口） |
+| 筛谁、记什么账 | 本包（`screen.py` / `store.py`） |
 | 页面 | `web/`（只读 + 只写笔记） |
 
-**本包不写 `shared.db` 一个字**：原件（财报数字）与原件索引（`growth_report` 里的
-URL / 公告号）都归数据层；本包只把"这一季筛出了谁、这些 PDF 落在磁盘哪里"写进
-`results.db`——那些丢了重跑一遍就有。
+**本包不写 `shared.db` 一个字**：财报到原件库、命中名单到 `results.db`——
+名单丢了重跑一遍就有。2026-12-12 起不再下载财报 PDF，页面也不再展示本地文件。
 """
 
 from __future__ import annotations
@@ -88,28 +86,6 @@ FIN_NAME_WORDS = ("银行", "证券", "保险", "信托", "期货", "金控", "�
 """名称兜底：`is_financial` 标注不全是**已核实的已知问题**（招商银行标的是 0），
 所以按名称再过一遍。宁可错剔一只"XX金融"，不可漏进一家银行。"""
 
-# ---------------------------------------------------------------- PDF
-
-REPORT_DIR = "data/reports"
-"""PDF 落地根目录（仓库内，已进 `.gitignore`）。原件在磁盘，索引在 `results.db`。"""
-
-DOWNLOAD_PRIOR = False
-"""命中一季，除了当期主报告，是否顺手下**上年同期**那份。
-
-默认**不**下（2026-12-12 起，按使用反馈改）：同比两个数上游已经算好、就在当期
-那一行里，随手翻基期原文的需求远小于"一季多下几百份、名单和磁盘都翻倍"的代价。
-要读基期时单独加 `--prior`，或点开当期 PDF 的"上年同期"数字对照。
-年报基期另有开关（`DOWNLOAD_PRIOR_ANNUAL`），默认同样关。
-"""
-
-DOWNLOAD_PRIOR_ANNUAL = False
-"""年报季要不要连上年年报一起下。默认**不**：一份几 MB，几百只就是几个 GB，
-而年报同比在正文里本来就有一张三年对照表。"""
-
-PDF_PAUSE = 0.35
-"""两份 PDF 之间的间隔（秒）。巨潮没有公开的限频，但一季几百份连着拖并不礼貌；
-0.35 秒 × 400 份 ≈ 2~3 分钟，比被掐断后重试便宜。"""
-
 # ---------------------------------------------------------------- 路径
 
 
@@ -129,11 +105,3 @@ def results_db(explicit: str | Path | None = None) -> Path:
         return Path(explicit).expanduser()
     env = os.environ.get(ENV_RESULTS_DB)
     return Path(env).expanduser() if env else DATA_DIR / "results.db"
-
-
-def report_root(explicit: str | Path | None = None) -> Path:
-    """PDF 根目录。`STOCK_REPORT_DIR` 是给"拿副本调试 / 放外置盘"用的。"""
-    if explicit:
-        return Path(explicit).expanduser()
-    env = os.environ.get("STOCK_REPORT_DIR")
-    return Path(env).expanduser() if env else ROOT / REPORT_DIR
