@@ -387,6 +387,38 @@ class TeeFilterTest(unittest.TestCase):
                       Path(self.tmp, "t.log").read_text())
 
 
+class GrowthStepTest(unittest.TestCase):
+    """`getfinancial` 不进 all，但它的"熔断"坏消息必须能上屏幕。"""
+
+    def test_growth_abort_surfaces_on_screen(self) -> None:
+        import tempfile
+        from unittest import mock
+
+        alerts = []
+
+        class _FakeTee:
+            def __init__(self, path):
+                self.path = path
+
+            def alert(self, msg):
+                alerts.append(msg)
+
+            def line(self, *_a, **_k):
+                pass
+
+        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False,
+                                         encoding="utf-8") as fh:
+            fh.write("…\n  ⚠️ 上游连续 3 批一只都没给，已停止取数\n")
+            path = fh.name
+        try:
+            with mock.patch.object(run, "run_step", lambda *a, **k: (0, 1.2)):
+                rc = run.step_growth(_FakeTee(path), [])
+        finally:
+            os.unlink(path)
+        self.assertEqual(rc, 0)
+        self.assertTrue(any("限频" in m for m in alerts), alerts)
+
+
 class SummaryTest(unittest.TestCase):
     """收尾文案必须和"实际跑了几步"一致。
 

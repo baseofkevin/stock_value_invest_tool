@@ -104,6 +104,11 @@ class Batch:
     所以单列一个字段——只有把它和 `ok` 分开，日志里的"落库 N 只"才不虚报。
     """
 
+    aborted: bool = False
+    """**熔断**：连续多批一只都没取到，本轮主动停了，`failed` 里剩下的是没再问的
+    （2026-12-11 加）。上游限频整段不可用时，硬把 120 多批跑完要几小时（每批还要
+    吃 30 秒冷却），而拿到的东西是 0——不如早点停、用库里已有的，重跑再补。"""
+
     def raise_if_any(self) -> None:
         if self.failed:
             sym, exc = next(iter(self.failed.items()))
@@ -433,7 +438,8 @@ def _segment_groups(hub, domain: str, todo: list[str], need: Need, now, out: Bat
 
 def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
                 now: dt.datetime | None = None, force: bool = False,
-                rounds: int = 3) -> Batch:
+                rounds: int = 3, tries: int = 3, fail_fast: int = 0,
+                on_batch=None) -> Batch:
     """组级批量预取：把**整批**一次交给源（westock MCP 的 `data_kline` 40 只/请求）。
 
     为什么需要它（2026-11-15）：`ensure` 的语义是"单只股票的覆盖/补洞/加锁"，
@@ -541,9 +547,33 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
                  domain, n_before, len(windows), len(plan),
                  f"{cap} 根" if cap else "不限", bsz)
 
+    # 熔断与进度（2026-12-11 加）。`fail_fast` 是"连续几批一只都没取到就停"，
+    # 0 = 不停（保持旧行为）。全市场财报扫描必须开：上游 `data_finance` 整段
+    # 限频时，123 批 × 每批 3 次重试 × 30 秒冷却 = 几小时，拿到的东西还是 0。
+    total_batches = len(plan)
+    consecutive_failed = 0
+
+    def _after_batch(batch_no: int, got_any: bool, exc: Exception | None) -> bool:
+        """记一批的结果，必要时熔断。返回 True 表示本轮已停。"""
+        nonlocal consecutive_failed
+        consecutive_failed = 0 if got_any else consecutive_failed + 1
+        if on_batch is not None:
+            on_batch(batch_no, total_batches, len(out.ok), len(out.failed))
+        if not fail_fast or consecutive_failed < fail_fast:
+            return False
+        out.aborted = True
+        log.error("%s 批量取数连续 %d 批一只都没取到（最后一次：%s），"
+                  "停止本轮，先用库里已有的；稍后重跑会补",
+                  domain, consecutive_failed, exc or "上游没回行")
+        why = exc or RuntimeError("上游连续多批没给数据，本轮已停止取数")
+        for _, _, rest in plan[batch_no:]:
+            for sym in rest:
+                out.failed.setdefault(sym, why)
+        return True
+
     used: str | None = None
     src_names: list[str] = []
-    for seg_start, seg_end, codes in plan:
+    for batch_no, (seg_start, seg_end, codes) in enumerate(plan, 1):
         # `sub` 只用于**取数**：`points` 改成这一段真正要回的根数，配额估算才诚实。
         # 落库后的覆盖重算仍用原始 `need`（`merge()` 按库里的实际范围重数，不看 need.start）。
         #
@@ -556,7 +586,8 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
         else:
             sub = replace(need, start=seg_start, end=seg_end)
         try:
-            got, spec = _fetch_split(rtr, domain, codes, sub, rounds=rounds)
+            got, spec = _fetch_split(rtr, domain, codes, sub, rounds=rounds,
+                                     tries=tries)
         except Exception as e:                       # noqa: BLE001 - 单组失败收进 failed
             # **不能让它抛出去**（2026-11-15 踩到）：`ensure_bulk` 的契约是
             # "能取多少取多少"，调用方（kline_screen 的 [4/6] 阶段）靠 `failed`
@@ -566,6 +597,8 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
                         domain, len(codes), seg_start, seg_end, e)
             for s in codes:
                 out.failed[s] = e
+            if _after_batch(batch_no, False, e):
+                break
             continue
         used = used or spec.upstream
         if spec.name not in src_names:
@@ -603,6 +636,9 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
                     _settle_repeat(conn, domain, sym, need, (seg_start, seg_end), now=now)
                 _watermark(conn, domain, rows)
             out.ok[sym] = _range(conn, domain, sym, need, fetched=True)
+
+        if _after_batch(batch_no, any(s in out.ok for s in codes), None):
+            break
 
     if used:
         R.remember_source(conn, domain, used)
@@ -740,6 +776,11 @@ def _batch_size(domain: str) -> int:
 
     切块的目的是**让配额记账落在真实的上游请求上**（见 `ensure_bulk` 里的注释）。
     """
+    if domain == "finance":
+        # `data_finance` 的稳妥批是 4 只（见 `westock.FIN_BATCH`）。计划层面也按 4
+        # 切，配额记账与进度回调才对得上真实上游请求——40 只一次会被服务端截断。
+        from .sources import westock as _ws
+        return _ws.FIN_BATCH
     alive = S.available(domain)
     if not alive:
         return 40
@@ -804,7 +845,7 @@ def _span_bars(cal, start, end, need: Need) -> int:
 
 
 def _fetch_split(rtr: R.Router, domain: str, codes: list[str], need: Need,
-                 *, depth: int = 0, rounds: int = 3):
+                 *, depth: int = 0, rounds: int = 3, tries: int = 3):
     """整批取一次；**大面积丢码**时把缺的拆半再取（最多 2 层）。
 
     为什么不是"整批重试 + 冷却"（`router._fetch_with_retry` 的做法）：服务端限频的
@@ -814,14 +855,14 @@ def _fetch_split(rtr: R.Router, domain: str, codes: list[str], need: Need,
     为什么只对"大面积"拆：少数几只没回多半是停牌/次新，再问一次还是空。
     不设比例阈值的话，3000 只停牌股会变成 3000 次重取，比不重试更糟。
     """
-    got, spec = rtr.fetch(domain, codes, need, rounds=rounds)
+    got, spec = rtr.fetch(domain, codes, need, rounds=rounds, tries=tries)
     missing = [c for c in codes if c not in got.rows]
     if not missing or depth >= 2 or len(missing) * 2 < len(codes):
         return got, spec
     half = max(1, len(missing) // 2)
     for i in range(0, len(missing), half):
         part, _ = _fetch_split(rtr, domain, missing[i:i + half], need,
-                               depth=depth + 1, rounds=rounds)
+                               depth=depth + 1, rounds=rounds, tries=tries)
         got.extend(part)
     return got, spec
 

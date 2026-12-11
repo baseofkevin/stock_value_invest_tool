@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import unittest
 
-from stock_super_growth.cli import parse_period
+from stock_super_growth.cli import _fetch_finance, parse_period
 
 
 class TestParsePeriod(unittest.TestCase):
@@ -36,6 +36,42 @@ class TestParsePeriod(unittest.TestCase):
         for bad in ("2026Q5", "2026-9-30", "Q3", "2026"):
             with self.assertRaises(ValueError):
                 parse_period(bad)
+
+
+class TestFetchAbort(unittest.TestCase):
+    """上游整段限频时：熔断后不再补第二轮，并把 aborted 交给 CLI 说清楚。"""
+
+    def test_aborted_batch_skips_second_round(self):
+        from unittest import mock
+
+        from stock_data_fetch import api
+
+        batch = api.Batch(aborted=True)
+        for i in range(3):
+            batch.failed[f"sh60000{i}"] = RuntimeError("上游限频")
+        calls = []
+
+        def fake_warm(hub, syms, **kw):
+            calls.append(list(syms))
+            return batch
+
+        class _Ctx:
+            def __enter__(self):
+                return object()
+
+            def __exit__(self, *exc):
+                return False
+
+        with mock.patch("stock_data_fetch.preflight", _Ctx), \
+                mock.patch("stock_super_growth.cli.fin.warm_market", fake_warm), \
+                mock.patch("stock_super_growth.cli.time.sleep",
+                           side_effect=AssertionError("熔断后不该再补一轮")):
+            stats = _fetch_finance(["sh600000", "sh600001", "sh600002"],
+                                   target="2026-09-30", force=False)
+
+        self.assertTrue(stats["aborted"])
+        self.assertEqual(stats["failed"], 3)
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

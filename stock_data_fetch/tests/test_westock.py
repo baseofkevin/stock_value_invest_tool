@@ -365,14 +365,16 @@ def test_adapter() -> None:
         check("finance 用逗号 codes 传参", args.get("codes") == SYM, str(args))
         check("finance 把 periods 传给 num", args.get("num") == 2, str(args))
 
-    # 45 只 → 2 批（BATCH=40）
+    # 45 只 → 5 批（FIN_BATCH=10）：`data_finance` 40 只一次会被服务端 2 秒超时截断
     many = [f"sh6000{i:02d}" for i in range(45)]
     calls = FakeWestock({"data_finance": lambda a: fin_payload(a["codes"].split(",")[0], ends)})
     with patch(W, "call", calls):
         W.fetch("finance", many, want.finance(TARGET, periods=2))
-        check("45 只按 40 一批拆成 2 次", calls.n == 2, str(calls.n))
-        check("第二批只有 5 只", len(calls.calls[1][1]["codes"].split(",")) == 5,
-              calls.calls[1][1]["codes"])
+        check("45 只按 10 一批拆成 5 次", calls.n == 5, str(calls.n))
+        check("每批最多 10 只", all(len(c[1]["codes"].split(",")) <= 10 for c in calls.calls),
+              str([len(c[1]["codes"].split(",")) for c in calls.calls]))
+        check("最后一批只有 5 只", len(calls.calls[-1][1]["codes"].split(",")) == 5,
+              calls.calls[-1][1]["codes"])
 
     # ---- 2026-12-04 事故回归：降级响应只回一张表 ----
     #

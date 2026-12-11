@@ -37,6 +37,7 @@ PROJECT = HERE.parent.parent.parent
 sys.path.insert(0, str(PROJECT))
 
 from stock_data_fetch import api, sources                        # noqa: E402
+from stock_data_fetch import finance                              # noqa: E402
 from stock_data_fetch import coverage as C                       # noqa: E402
 from stock_data_fetch import db                                  # noqa: E402
 from stock_data_fetch.calendar import TradingCalendar            # noqa: E402
@@ -89,12 +90,13 @@ class RecordingRouter:
         self.raise_on = raise_on or (lambda syms: False)
         self.spec = sources.get("westock")
 
-    def fetch(self, domain, codes, need, *, rounds=3):
+    def fetch(self, domain, codes, need, *, rounds=3, tries=3):
         # `rounds` 必须跟着真 `Router.fetch` 的签名走（2026-12-11 加：`warm_market`
         # 传 `rounds=1` 关掉重试/冷却）。桩不认这个 kwarg，`_fetch_split` 会抛
         # TypeError、被 `ensure_bulk` 当成"上游没回"，症状是 `calls` 恒为 0。
         self.calls.append((list(codes), need))
         self.rounds.append(rounds)
+        self.last_tries = tries
         if self.raise_on(codes):
             raise RuntimeError("假装上游这次没回（偶发）")
         got = sources.Got()
@@ -396,6 +398,44 @@ def main() -> int:
           str(out10.passed))
     check("仍然一次上游都没打（停牌洞上游给不出）", len(rows8.calls) == n10,
           str(len(rows8.calls) - n10))
+
+    # ---------------------------------------------------------------- 用例 11
+    print("\n用例 11：连续多批一只都没取到 → fail_fast 熔断，不磨完整个池子")
+    #
+    # 2026-12-11 实测：`data_finance` 整段限频时，全市场 123 批 × 每批 3 次重试
+    # × 30 秒冷却，29 分钟只走了 20 批、一条数据没进库。breaker 要在第 3 批就停。
+    many = [f"sh{610000 + i}" for i in range(200)]
+    boom = RecordingRouter(lambda sym, end: None, raise_on=lambda codes: True)
+    api._router = lambda hub, throttle: boom
+    seen = []
+    out11 = api.ensure_bulk(hub, "kline", many, need250, fail_fast=3,
+                            on_batch=lambda *a: seen.append(a))
+    check("第 3 批失败后就不再问了", len(boom.calls) == 3, str(len(boom.calls)))
+    check("剩下的票全部记进 failed（没静默丢）", len(out11.failed) == len(many),
+          f"{len(out11.failed)}/{len(many)}")
+    check("Batch 标记 aborted", out11.aborted is True)
+    check("进度回调每批一次、带批数与总数",
+          len(seen) == 3 and seen[0] == (1, 5, 0, 40), str(seen[:1]))
+
+    # ---------------------------------------------------------------- 用例 12
+    print("\n用例 12：warm_market 把 fail_fast / on_batch 透传，且保持 rounds=1")
+    captured = {}
+    real_bulk = api.ensure_bulk
+
+    def fake_bulk(hub_, domain, syms_, need_, **kw):
+        captured.update(kw)
+        return api.Batch()
+
+    api.ensure_bulk = fake_bulk
+    try:
+        finance.warm_market(hub, ["sh600000"], target=end, fail_fast=2,
+                            on_batch=lambda *a: None)
+    finally:
+        api.ensure_bulk = real_bulk
+    check("fail_fast / on_batch / tries 透传，rounds 仍为 1",
+          captured.get("fail_fast") == 2 and captured.get("rounds") == 1
+          and captured.get("tries") == 2
+          and callable(captured.get("on_batch")), str(captured))
 
     conn.close()
     print("\n" + "=" * 50)

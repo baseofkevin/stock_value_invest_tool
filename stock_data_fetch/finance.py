@@ -100,7 +100,8 @@ LIGHT_PERIODS = 6
 不必重拉。要 43 期是为了周期弹性的 40 个周转率样本——那是周期页的事，
 不该让"扫一遍全市场找高增长"替它付这份存储与配额。
 
-按 5031 只估算：6 期约 **150 MB / 2~4 分钟**；43 期约 **1 GB / 15~30 分钟**。
+按 5031 只估算：6 期约 **150 MB / 15~20 分钟**（`data_finance` 每次只吃 10 只，
+见 `westock.FIN_BATCH`）；43 期约 **1 GB / 15~30 分钟**。
 """
 
 
@@ -247,7 +248,8 @@ def warm(hub, symbols, *, periods: int | None = None,
 
 
 def warm_market(hub, symbols, *, periods: int = LIGHT_PERIODS,
-                target: str | None = None, force: bool = False) -> api.Batch:
+                target: str | None = None, force: bool = False,
+                fail_fast: int = 0, on_batch=None, tries: int = 2) -> api.Batch:
     """全市场浅拉：只要最近 `periods` 期，给"季度扫一遍找高增长"用。
 
     与 `warm()` 的两处差别，**都是有意**的：
@@ -262,6 +264,12 @@ def warm_market(hub, symbols, *, periods: int = LIGHT_PERIODS,
     **不返回异常**：`Batch` 的 `failed` 里是这次上游没给的票（停牌/次新/限频），
     调用方按"缺数据 → 名单里标未核实"处理，不该让一只票拦停整轮扫描。
 
+    `fail_fast` / `on_batch` 透传给 `ensure_bulk`（2026-12-11 加）：全市场扫描
+    要能"连续几批一只都没回就停"，而不是按 123 批 × 30 秒冷却硬磨几小时；
+    `on_batch(done,total,ok,failed)` 让调用方每批打一行进度，屏幕上不再只有转圈。
+    `tries=2`（默认）是"一次瞬断立刻重发、再不回就让这批失败"：全市场扫描不该为
+    一批 40 只等 30 秒冷却——真限频时那 30 秒也救不回来，交回熔断/下一轮更划算。
+
     **`rounds=1`（不重试）也是有意**：`router` 的重试会先 `penalize` 冷却（30 秒起、
     连续触发翻倍到 240/300 秒），而这里一批 40 只，缺表/停牌的票在每一批里都可能
     出现一两只——整轮 120 多批，只要每批都罚一次冷却，扫描就会从"几分钟"变成
@@ -270,4 +278,5 @@ def warm_market(hub, symbols, *, periods: int = LIGHT_PERIODS,
     合理得多；缺的票重跑一次 `--skip-fetch` 之外的自然会补（覆盖命中即跳过）。
     """
     nd = market_need(target or hub.target, periods)
-    return api.ensure_bulk(hub, "finance", list(symbols), nd, force=force, rounds=1)
+    return api.ensure_bulk(hub, "finance", list(symbols), nd, force=force, rounds=1,
+                           tries=tries, fail_fast=fail_fast, on_batch=on_batch)

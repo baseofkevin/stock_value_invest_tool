@@ -768,6 +768,16 @@ def step_growth(tee: Tee, extra: list[str]) -> int:
     argv = py_module("stock_super_growth") + list(extra)
     rc, _ = run_step(tee, "超级成长 stock_super_growth（按财报季扫全市场）",
                      argv, ROOT, short="超级成长")
+    # 子进程的普通输出只进日志（屏幕上是进度条），但"上游限频、本轮提前停了"
+    # 是流程级坏消息：不吭声会让人以为名单就是全市场的结果。扫自己这一步的
+    # 日志尾部把它捞出来，用 `alert` 顶上屏幕。
+    try:
+        tail = Path(tee.path).read_text(encoding="utf-8", errors="replace")[-4000:]
+    except OSError:
+        tail = ""
+    if "已停止取数" in tail:
+        tee.alert("⚠️ 上游财报接口限频：本轮已提前停止联网取数，名单只覆盖库里"
+                  "已有的财报；稍后重跑会补（已取到的不会重复问）。")
     return rc
 
 

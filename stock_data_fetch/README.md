@@ -1289,7 +1289,19 @@ hub = preflight()
 | 函数 | 干什么 | 为什么不会毒害别人 |
 |---|---|---|
 | `finance.market_need(target, periods=6)` | 造一个 `min_points=periods` 的浅 need | `coverage.hit()` 判的是 `cov.n >= need.min_points`——消费 20 期 / 40 期的工具拿它命中不了，会自己补到 43 期 |
-| `finance.warm_market(hub, symbols, periods=6)` | `ensure_bulk(..., rounds=1)` | 不重试→不触发冷却（实测 40 只小样本就吃过一次 240 秒） |
+| `finance.warm_market(hub, symbols, periods=6)` | `ensure_bulk(..., rounds=1, tries=2)` | 不补轮→不做 30 秒级别的冷却重试；一批只打两次（一次瞬断重发） |
+
+`data_finance` 每批只带 **10 只**（`westock.FIN_BATCH`）：40 只 × 6 期在服务端约
+2 秒硬超时里回不全，实测 40 只只回 7 只；10 只稳定。所以 `warm_market()` 全市场
+是约 490 次请求、15~20 分钟，不是四十来批几分钟；上游配额不够时会被熔断，
+分多次重跑补齐（覆盖命中的跳过）。
+
+**取数整段不可用时要停，不能磨**（2026-12-11 加）：`ensure_bulk(..., fail_fast=3)`
+是"连续 3 批一只都没取到就熔断"，`Batch.aborted` 为真，剩下没问的票直接记进
+`failed`。`on_batch(done,total,ok,failed)` 每批回调一次，调用方可以打进度。
+这组参数就是给 `warm_market` 全市场扫描用的：29 分钟磨 20 批、全部失败的旧行为
+（123 批 × 3 次 × 30 秒冷却）不能再出现；`tries=2` 则保证一批最多两次请求，
+真限频时把时间留给"停下来 + 重跑"，而不是干等冷却。
 
 这两个是**唯一**不套 `max(periods, PERIODS)` 的入口，理由写在 `finance.py` 模块头；
 `ARCHITECTURE.md` §6 记了这笔例外。别的域不许照抄这个口子：K 线 / 估值的门槛是

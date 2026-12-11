@@ -77,7 +77,8 @@ class Router:
     # ---- 取数 ----
 
     def fetch(self, domain: str, codes: list[str], need: Need, *,
-              rounds: int = 3) -> tuple[sources.Got, sources.SourceSpec]:
+              rounds: int = 3, tries: int = 3
+              ) -> tuple[sources.Got, sources.SourceSpec]:
         """按顺序试源，返回 (Got, 用的源)。有组级失败不抛，交给 `api` 判 `PartialData`。
 
         **`ThrottleTimeout` 有备源时降级，没备源时才抛**（2026-11-14 深夜改的）。
@@ -97,7 +98,8 @@ class Router:
         for i, spec in enumerate(specs):
             fn = sources.fetch_fn(spec.name)
             try:
-                got = self._fetch_with_retry(spec, fn, domain, codes, need, rounds)
+                got = self._fetch_with_retry(spec, fn, domain, codes, need,
+                                             rounds, tries)
                 self.strikes[(domain, spec.name)] = 0
                 return got, spec
             except ThrottleTimeout as e:
@@ -149,15 +151,19 @@ class Router:
                 # 不设这个上限的实测后果：东财被整段拒连时，每批股票都先干等 5 分钟，
                 # 4300 只的候选池根本跑不完（`SOURCES` §5.7 那轮的 336 秒就是这么来的）。
                 self.throttle.penalize(spec.name, cap=self.cfg.cooldown_base)
-                log.warning("%s 连接中断（第 %d/%d 次），冷却后重试：%s",
-                            spec.name, i + 1, tries, e)
+                if i + 1 < tries:
+                    log.warning("%s 连接中断（第 %d/%d 次），冷却后重试：%s",
+                                spec.name, i + 1, tries, e)
+                else:
+                    log.warning("%s 连接中断（第 %d/%d 次），不再重试：%s",
+                                spec.name, i + 1, tries, e)
         raise ThrottleTimeout(
             f"{spec.name} 连续 {tries} 次连接中断，最后一次：{last}。请稍后重跑",
             src=spec.name)
 
     def _fetch_with_retry(self, spec, fn, domain: str, codes: list[str],
-                          need: Need, rounds: int) -> sources.Got:
-        got = self._call(spec, fn, domain, codes, need)
+                          need: Need, rounds: int, tries: int = 3) -> sources.Got:
+        got = self._call(spec, fn, domain, codes, need, tries=tries)
 
         for i in range(max(0, rounds - 1)):
             failed = list(dict.fromkeys(got.failed_symbols))   # 去重且保序
@@ -166,7 +172,7 @@ class Router:
             log.warning("%s 第 %d 轮：%d 只失败（%s），先冷却再只重取这几只",
                         spec.name, i + 1, len(failed), ",".join(failed[:5]))
             self.throttle.penalize(spec.name)          # 必须先冷却，不能立刻重取
-            more = self._call(spec, fn, domain, failed, need)
+            more = self._call(spec, fn, domain, failed, need, tries=tries)
             got.extend(more)
             # 归一：每轮结束后失败清单只保留"确实还没拿到行"的那几只，
             # 不然上一轮的 BatchError 会留在 errors 里，下一轮把同一只请求两次。

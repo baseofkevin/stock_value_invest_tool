@@ -79,6 +79,15 @@ BATCH = 40
 DELTA_BATCH = 60
 """增量补新（`need.points` 很小）时的单批只数。见 `BATCH` 的说明。"""
 
+FIN_BATCH = 10
+"""`data_finance` 每次最多要几只（2026-12-11 加，**只为这个工具**）。
+
+`data_finance` 不像 `data_kline` 那样能一次吃 40 只：单次响应要合并利润/资产/现金流
+三张表，40 只 × 6 期在服务端约 2 秒的硬超时里回不全。2026-12-11 实测（同一批票）：
+1 只 / 3 只 / 10 只都齐；20 只开始偶发缺表（`INCOMPLETE_STMT`）；40 只只回 7 只。
+回不全在旧代码里表现为"限频/服务端超时"，于是整轮卡在每批 30 秒冷却上。
+10 只是"请求数最少、又还没到超时线"的实测值。"""
+
 
 MAX_KLINE_ROWS = 250
 """**上游单次最多回的行数（2026-12-03 实测）**。
@@ -458,8 +467,8 @@ def _finance(codes: list[str], need: Need) -> Got:
     """
     periods = int(need.extra.get("periods") or need.points or 43)
     got = Got()
-    for i in range(0, len(codes), BATCH):
-        chunk = codes[i:i + BATCH]
+    for i in range(0, len(codes), FIN_BATCH):
+        chunk = codes[i:i + FIN_BATCH]
         d = call("data_finance", {"codes": ",".join(chunk), "fields": "all",
                                   "num": periods})
         # 同上：`call()` 重试耗尽返回 None 是**上游抽风**，不是"这只票没数据"。

@@ -201,7 +201,7 @@ python3 -m stock_super_growth.tests                    # 超级成长（56 条�
 | 两个旁路包不 import hub | 只借文件路径约定 | 横截面形状与个股覆盖口径不同，也不该被 schema 版本闸连坐 | 取数仍必须走 `stock_data_fetch.market` |
 | `web` 写 `excluded` / `growth_note` | 看板唯一的写 | 人在页面上点出来的勾、敲出来的笔记，不落盘就白写了；重跑算不出来 | 只写这两张表，只走 `connect_rw()` / `growth_connect()`，一次 UPSERT 就关 |
 | `stock_data_fetch/cninfo.py` 自己发 HTTP | 巨潮公告检索与 PDF 下载 | 是数据层**内部**的实现文件（不是模块自起炉灶）：`stock_data_fetch/api.py` 的行情域管的是"按代码取数"，公告按\*\*报告期\*\*检索、二进制落盘，形状不同 | 只有它打巨潮；不写库、不落盘，落盘与写库由 `stock_super_growth` 决定 |
-| 超级成长只取 6 期 | `finance.market_need()` / `warm_market()` 不套 `max(periods, PERIODS)` | 判据只要最新一期那两个同比字段；43 期是 15~30 分钟 / +1 GB，6 期是几分钟 / +150 MB | 按实际深度记 `cov.n=6`，`coverage.hit()` 会让 20 期 / 40 期的消费者自己补，不毒害别人 |
+| 超级成长只取 6 期 | `finance.market_need()` / `warm_market()` 不套 `max(periods, PERIODS)` | 判据只要最新一期那两个同比字段；43 期是 15~30 分钟 / +1 GB，6 期是 15~20 分钟 / +150 MB（`data_finance` 每批 10 只） | 按实际深度记 `cov.n=6`，`coverage.hit()` 会让 20 期 / 40 期的消费者自己补，不毒害别人 |
 | `stock_review_assess` 不连库 | 由 `web/db.py` 把行传进去 | 让它可单测 | 所以它读 shared 的事交给 `load.py`（只读、打不开返回 None） |
 
 ---

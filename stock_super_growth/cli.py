@@ -124,16 +124,26 @@ def _fetch_finance(symbols: list[str], *, target: str, force: bool,
         _say(f"  ⚠️ 数据层不可用（{exc}），跳过取数，只用库里现有的财报判定")
         return None
 
+    # `[i/n]` 是 run.py 认的进度格式（`_PROGRESS_ANY`）：只有这个前缀能让屏幕上的
+    # 进度条从"光转圈"变成 i/n + 剩余时间。别改成 `· 财报 …`——那行只会进日志，
+    # 用户对着转圈等半小时（2026-12-11 的真实投诉）。
+    def _progress(done: int, total: int, ok: int, failed: int) -> None:
+        _say(f"[{done}/{total}] 财报批：入库 {ok}，未给 {failed}")
+
     def _once(hub, syms):
         return fin.warm_market(hub, syms, periods=config.PERIODS,
-                               target=target, force=force)
+                               target=target, force=force,
+                               fail_fast=config.FETCH_FAIL_FAST,
+                               on_batch=_progress)
 
     try:
         with preflight() as hub:
             batch = _once(hub, symbols)
             ok, failed = dict(batch.ok), list(batch.failed)
             retried = 0
-            if retry and failed and len(failed) * 2 >= len(symbols):
+            # 熔断说明"现在整段取不到"：再等 20 秒补一轮也只会再失败一次，跳过。
+            if (retry and not batch.aborted and failed
+                    and len(failed) * 2 >= len(symbols)):
                 _say(f"  · 第一轮 {len(failed)} 只没取到，20 秒后只补这一批…")
                 time.sleep(RETRY_PAUSE)
                 again = _once(hub, failed)
@@ -149,7 +159,8 @@ def _fetch_finance(symbols: list[str], *, target: str, force: bool,
 
     touched = len(ok) + len(failed) + len(passed)
     return {"ok": len(ok), "failed": len(failed), "passed": len(passed),
-            "cached": max(0, len(symbols) - touched), "retried": retried}
+            "cached": max(0, len(symbols) - touched), "retried": retried,
+            "aborted": bool(batch.aborted)}
 
 
 def _human(n: float | None) -> str:
@@ -264,6 +275,9 @@ def main(argv: list[str] | None = None) -> int:
                  f"｜上游没给 {stats['failed']}"
                  + (f"｜直接放行 {stats['passed']}" if stats["passed"] else "")
                  + (f"（补取 {stats['retried']} 只）" if stats.get("retried") else ""))
+            if stats.get("aborted"):
+                _say(f"  ⚠️ 上游连续 {config.FETCH_FAIL_FAST} 批一只都没给，已停止取数"
+                     "（不干等几小时）；先用库里已有的财报判定，稍后重跑会把缺的补上。")
 
     fins = review_load.financials_at(syms, period, db=shared_path)
     misses = [s for s in syms if s not in fins]
