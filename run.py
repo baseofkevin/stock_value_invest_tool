@@ -1771,6 +1771,8 @@ def main(argv: list[str] | None = None) -> int:
             args.select_args = split_passthrough(getattr(args, "select_args", ""))
             args.cycle_args = split_passthrough(getattr(args, "cycle_args", ""))
             args.quality_args = split_passthrough(getattr(args, "quality_args", ""))
+            args.valuation_args = split_passthrough(
+                getattr(args, "valuation_args", ""))
             args.top_args = split_passthrough(getattr(args, "top_args", ""))
             args.trend_args = split_passthrough(getattr(args, "trend_args", ""))
             return cmd_all(args, tee)
