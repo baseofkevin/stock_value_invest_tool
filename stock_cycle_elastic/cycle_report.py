@@ -538,7 +538,7 @@ def main(argv=None):
         if args.refresh_names:
             return run_refresh_names()
         if args.stock:
-            # 单股：output/cycle-elastic/，没有批次概念
+            # 单股：结论只进 results.db，没有批次概念
             return run_single(args)
         return run_batch(args)
     except KeyboardInterrupt:

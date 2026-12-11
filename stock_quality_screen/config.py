@@ -13,25 +13,10 @@ VERSION = "0.9.15"   # 0.9.15：股本股东改用库里全部季度、删 QFII 
                       # 0.9.13：第二节新增「4象限企业发展趋势解读」（screen/diagnose.py）
 
 PROJECT_DIR = Path(__file__).resolve().parent      # stock_quality_screen/
-HUB_DIR = PROJECT_DIR.parent                       # stock_value_invest_tool/
 
-# 默认输出目录指向**共享的 output/**，不是源码目录下的 html-report/。
-#
-# 原来这里是 `PROJECT_DIR / "html-report"`，于是每次跑都会在源码目录里撒一堆
-# HTML。跑三五次之后 `stock_quality_screen/` 里躺着几十份报告和一个 html-report2/，
-# 谁都说不清哪份是最新的。
-#
-# 现在各工具的产物统一进 `stock_value_invest_tool/output/<工具名>/`（见 output/README.md）。
-# 这里只给到 `output/quality-screen`，**不带批次日期**——批次要按输入 CSV 的日期
-# 分目录，而 `config.py` 在 import 时不知道这次跑的是哪份 CSV。
-# `stock_report.py` 的 `_out_dir_for()` 拿到 CSV 后补上日期那一层。
-#
-# 这个值**不是**命令行 --out-dir 的默认值：那个参数已经删掉了（见 stock_report
-# 模块文档）。产物位置只由 `_out_dir_for()` 算，保证可预测。
-DEFAULT_OUT_DIR = str(HUB_DIR / "output" / "quality-screen")
-
-# 批量模式的产物只有两处：`output/quality-screen/<批次日期>/` 里的单股 HTML、
-# 同目录的导航页。输入 CSV 本身只读：批量不写任何 CSV，输入表一个字节都不动。
+# 2026-11-15 起不再有产物目录：单股报告 / 批次 CSV / 导航页全删了，
+# 结论只写 `results.db`（2026-12 起库在 `data/results.db`），人看结果走看板。
+# 所以这里既没有 `DEFAULT_OUT_DIR`，也没有 `--out-dir` 参数——不要再加回来。
 
 # ---- 图表窗口 -------------------------------------------------------------
 TREND_YEARS = 5             # 利润率曲线看最近 5 年

@@ -200,26 +200,10 @@ class TestLowHighOrdering(unittest.TestCase):
 
 class TestPaths(unittest.TestCase):
 
-    def test_default_out_dir_points_to_shared_output(self):
-        """默认产物落 `stock_value_invest_tool/output/cycle-elastic`。
-
-        原断言是"落在项目内 html-report/"。改它不是迁就新代码——产物进源码目录
-        本身就是问题（跑几次就分不清哪份最新）。现在四个工具统一进
-        `output/<工具名>/`，见 output/README.md。
-        """
-        self.assertTrue(config.DEFAULT_OUT_DIR.startswith(config.HUB_ROOT))
-        self.assertTrue(config.DEFAULT_OUT_DIR.endswith(
-            os.path.join("output", "cycle-elastic")))
-        # 不能落回源码目录
-        self.assertFalse(config.DEFAULT_OUT_DIR.startswith(config.PROJECT_ROOT))
-
-    def test_hub_root_is_parent_of_project_root(self):
-        """`HUB_ROOT` 必须是 `PROJECT_ROOT` 的父目录 —— 否则 sys.path 与
-        output/ 都会指到错的地方，而症状是 `ModuleNotFoundError` 或产物散落。"""
-        self.assertEqual(os.path.dirname(config.PROJECT_ROOT), config.HUB_ROOT)
-
-    def test_report_name_tag(self):
-        self.assertEqual(config.REPORT_NAME_TAG, "周期弹性初筛")
+    def test_no_output_dir(self):
+        """2026-11-15 起没有产物目录：结论只进 results.db，不落磁盘。"""
+        self.assertFalse(hasattr(config, "DEFAULT_OUT_DIR"))
+        self.assertFalse(hasattr(config, "HUB_ROOT"))
 
     def test_no_westock_client_constant(self):
         """`WESTOCK_CLIENT` 必须**不存在** —— 防止有人把 node 客户端加回来。

@@ -191,21 +191,14 @@ class TestNoDeadConstants(unittest.TestCase):
 
 
 class TestPaths(unittest.TestCase):
-    def test_output_dir_points_to_shared_output(self):
-        """产物落 `<项目根>/output/quality-screen`，不落源码目录。"""
-        from pathlib import Path
-        out = Path(config.DEFAULT_OUT_DIR)
-        self.assertEqual(out.parent.parent, Path(helpers.HUB))
-        self.assertEqual(out.name, "quality-screen")
+    def test_no_output_dir(self):
+        """2026-11-15 起没有产物目录：结论只进 results.db，不落磁盘。"""
+        self.assertFalse(hasattr(config, "DEFAULT_OUT_DIR"))
+        self.assertFalse(hasattr(config, "HUB_DIR"))
 
-    def test_output_dir_not_in_source_tree(self):
+    def test_project_dir_is_package(self):
         from pathlib import Path
-        self.assertFalse(Path(config.DEFAULT_OUT_DIR).is_relative_to(Path(config.PROJECT_DIR)),
-                         "产物不该落回 stock_quality_screen/ 里面")
-
-    def test_hub_dir_is_parent_of_project_dir(self):
-        from pathlib import Path
-        self.assertEqual(Path(config.HUB_DIR), Path(config.PROJECT_DIR).parent)
+        self.assertEqual(Path(config.PROJECT_DIR).name, "stock_quality_screen")
 
 
 if __name__ == "__main__":

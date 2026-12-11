@@ -20,25 +20,8 @@ import os
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
-#: `stock_value_invest_tool/`。共享数据层与统一 output/ 都在这一层。
-HUB_ROOT = os.path.dirname(PROJECT_ROOT)
-
-#: 默认产物目录。
-#:
-#: 原版是 `PROJECT_ROOT/html-report`，于是每次跑都在源码目录里撒一堆 HTML，
-#: 跑几次之后分不清哪份是新的。现在四个工具统一落到
-#: `stock_value_invest_tool/output/<工具名>/`（见 output/README.md）。
-#:
-#: 与 quality-screen 一样，这里**只给到 `output/cycle-elastic`**，不带批次日期——
-#: 批次要按输入 CSV 的日期分目录，而 config 在 import 时不知道这次跑的是哪份 CSV。
-#: `cycle_report.py` 的 `_out_dir_for()` 拿到 CSV 后补上日期那一层。
-#:
-#: 这个值**不是**命令行 --out-dir 的默认值：那个参数已经删掉了（见 cycle_report
-#: 模块文档）。产物位置只由 `_out_dir_for()` 算，保证可预测。
-DEFAULT_OUT_DIR = os.path.join(HUB_ROOT, "output", "cycle-elastic")
-
-#: 报告文件名中的固定片段：<公司名>-<代码>-周期弹性初筛-<时间戳>.html
-REPORT_NAME_TAG = "周期弹性初筛"
+# 2026-11-15 起不再产出 HTML / CSV：结论只写 `results.db`。
+# 因此没有 `DEFAULT_OUT_DIR`，也没有 `--out-dir` 参数；不要再加回来。
 
 #: 本地股票名称映射表（--refresh-names 生成）
 STOCK_NAMES_CSV = os.path.join(PROJECT_ROOT, "data", "stock_names.csv")
