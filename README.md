@@ -48,7 +48,7 @@
 ## 文档与测试
 
 口径、阈值、踩过的坑都在各模块自己的 `README.md` 里（九个工具包 + `stock_data_fetch` + `web`）；
-`notes/` 是投资笔记，`dataflow.html` 是生成物（`scripts/gen_dataflow.py`），别手改。
+`archive/notes/` 是投资笔记，`dataflow.html` 是生成物（`scripts/gen_dataflow.py`），别手改。
 
 Python 3.13，只有看板需要 Flask。各包自带离线测试：
 

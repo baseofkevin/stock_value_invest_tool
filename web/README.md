@@ -573,7 +573,7 @@ db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML�
    图表靠前端过滤（`chart-filter.js`）。
 8. **笔记没有版本历史**：`growth_note` 一行一版（`updated_at` 只留最后一次），
    覆盖就是覆盖。草稿在浏览器 `localStorage` 里，换机器看不到——
-   这是"实时保存"换来的代价，想留历史得自己往 `notes/` 里存。
+   这是"实时保存"换来的代价，想留历史得自己往 `archive/notes/` 里存。
 
 ## 测试
 
