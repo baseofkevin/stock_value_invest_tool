@@ -105,7 +105,8 @@ def _flatten(items: list[dict], period: str) -> dict | None:
     **这是"单季营收同比 / 单季扣非同比"口径的唯一实现。** `financials()`（最新一期）、
     `financials_at()`（指定历史期）和 `stock_super_growth`（按财报季筛名单）都走这里——
     `ARCHITECTURE.md` 案例二就是"同一个指标在 `/review` 一个数、在 `/cycle` 另一个数"，
-    40% 这条线现在有两个页面在判（评估用"或"、超级成长用"且"），
+    40% 这条线现在有两个页面在判（评估的标识与超级成长的名单，2026-12-11 起
+    都是"且"），
     数字必须出自同一段解析，只让**关系**不同。
     """
     latest = next((r for r in items if r["period"] == period), None)

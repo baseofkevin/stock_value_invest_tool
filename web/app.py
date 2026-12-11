@@ -880,7 +880,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                    f"./run.py getfinancial --period {period}）")
         rows = db.growth_rows(period, app.config["DB_PATH"])
         return render_template("growth.html", seasons=seasons, period=period,
-                               stat=stat, rows=rows, note_max=NOTE_MAX)
+                               stat=stat, rows=rows, note_max=NOTE_MAX,
+                               mv_max=growth_config.MV_YI_MAX)
 
     @app.route("/growth")
     def growth_index():
@@ -895,7 +896,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         seasons = db.growth_seasons(app.config["DB_PATH"])
         if not seasons:
             return render_template("growth.html", seasons=[], period=None,
-                                   stat=None, rows=[], note_max=NOTE_MAX)
+                                   stat=None, rows=[], note_max=NOTE_MAX,
+                                   mv_max=growth_config.MV_YI_MAX)
         return _growth_page(seasons[0]["period"], seasons)
 
     @app.route("/growth/<period>")

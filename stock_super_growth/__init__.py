@@ -1,4 +1,4 @@
-"""超级成长：按财报季扫全市场，挑"营收与扣非同比都 ≥ 40%"的票并拉回原始财报。
+"""超级成长：按财报季扫全市场，挑"营收与扣非同比都 ≥ 40%、市值 ≤ 300 亿"的票并拉回原始财报。
 
     python -m stock_super_growth              # 最新已披露财报季
     ./run.py getfinancial                     # 同上（run.py 的入口）
@@ -7,7 +7,7 @@
 
 | 文件 | 管什么 |
 |---|---|
-| `config.py` | 阈值与路径（`REV_YOY_MIN` / `CUT_YOY_MIN` 只在这里） |
+| `config.py` | 阈值与路径（`REV_YOY_MIN` / `CUT_YOY_MIN` / `MV_YI_MAX` 只在这里） |
 | `pool.py` | 股票池准入（剔 ST/退市、剔金融），纯函数 |
 | `screen.py` | 命中判定，纯函数 |
 | `reports.py` | 下哪一份 PDF、叫什么名字、放哪 |

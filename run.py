@@ -764,7 +764,7 @@ def step_top(tee: Tee, day: str, codes: list[str], extra: list[str],
 
 
 def step_growth(tee: Tee, extra: list[str]) -> int:
-    """超级成长：按财报季扫全市场，把"营收与扣非同比都 ≥ 40%"的票和它们当期
+    """超级成长：按财报季扫全市场，把"营收与扣非同比都 ≥ 40%、市值 ≤ 300 亿"的票和它们当期
     的原始财报 PDF 一起收回来。
 
     **不跟基准日走**：它的坐标是"财报季"（`--period 2026Q3`），不是"这一周哪一批"。
@@ -1671,8 +1671,8 @@ price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）—�
     sp.add_argument("extra", nargs="*", default=[], help="透传给 stock_extreme_point 的参数")
 
     sp = sub.add_parser("getfinancial", aliases=["growth"],
-                        help="超级成长：按财报季扫全市场，挑「单季营收与扣非同比都 ≥40%%」"
-                             "的票，并把它们的原始财报 PDF 拉回本地",
+                        help="超级成长：按财报季扫全市场，挑「单季营收与扣非同比都 ≥40%%、"
+                             "市值 ≤300 亿」的票，并把它们的原始财报 PDF 拉回本地",
                         formatter_class=argparse.RawDescriptionHelpFormatter,
                         epilog="""示例：
   ./run.py getfinancial                    # 最新已披露财报季（全市场）

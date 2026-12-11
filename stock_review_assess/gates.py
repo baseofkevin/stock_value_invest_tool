@@ -111,18 +111,19 @@ def gate_profit(fin: dict) -> dict:
 # ---------------------------------------------------------------- 第 2 条
 
 def gate_growth(fin: dict) -> dict:
-    """增速：收入**或**扣非利润，有一条跑到 40% 以上就算过。
+    """增速：收入**且**扣非利润，两条都跑到 40% 以上才算过。
 
-    2026-12-10 起是**或**的关系（此前是"两条都要 ≥ 30%"）：门槛抬到 40%，
-    但去掉"缺一不可"——营收 +12% 而扣非 +150% 这种单腿极强（量价结构或
-    利润率跃迁）的公司，不该被营收那条挡住；扣非 +45% 而营收走平的同样放行。
-    40% 这条绝对线本身已足够挡住"营收 +2%、扣非 +4%"这类双低增长——那正是
-    旧的"扣非增速 > 营收增速"相对比较会误放的。
+    2026-12-11 由「或」改回**「且」**（用户定）。演进：
+    「营收 ≥ 25% 且扣非增速 > 营收增速」→「两条都 ≥ 30%」→「40% 或 40%」→
+    现在「40% 且 40%」。理由：这一列叫**超级成长股标识**，跟 `/growth` 名单
+    回答的是同一个问题（"这一季两条腿是不是都跑起来了"），就不该有两种关系。
+    单腿极强（营收 +12%、扣非 +150%）不再点亮这个标识，但它的赔率分不受影响
+    ——这一层本来就不参与分档与排序，收紧只改"标不标"，不改"排第几"。
 
-    缺数时按"或"的本义推：
-      * 有一条有数且 ≥40% → 过（条件已满足，缺的那条不影响结论）；
-      * 两条都有数但都不到线 → 不过；
-      * 只剩一条有数、且不到线 → 未核实（另一条万一很高，结论会反转）。
+    缺数时按「且」推：
+      * 已知的那条已经不到线 → 不过（「且」已被否掉，另一条再高也换不回来）；
+      * 两条都有数且都过线 → 过；
+      * 已知的那条过了线、另一条没数 → 未核实（缺的那条可能是 0%）。
     """
     rev = _num(fin.get("rev_yoy_q"))
     cut = _num(fin.get("cut_yoy_q"))
@@ -132,29 +133,28 @@ def gate_growth(fin: dict) -> dict:
     value = f"营收 {_pct(rev)}｜扣非 {_pct(cut)}"
     rev_ok = rev is not None and rev >= config.GATE2_REV_YOY_MIN
     cut_ok = cut is not None and cut >= config.GATE2_CUT_YOY_MIN
-    if rev_ok or cut_ok:
-        hits = []
-        if rev_ok:
-            hits.append(f"营收 {rev:+.1f}%")
-        if cut_ok:
-            hits.append(f"扣非 {cut:+.1f}%")
+
+    if rev_ok and cut_ok:
         return _gate("growth", "pass", value=value,
-                     note=f"{'、'.join(hits)} 过了 "
-                          f"{config.GATE2_REV_YOY_MIN:.0f}% 的线——营收或扣非，"
-                          "有一条够就算（量价/结构在改善，或利润率在跃迁）")
+                     note=f"营收 {rev:+.1f}%、扣非 {cut:+.1f}%，两条都过了 "
+                          f"{config.GATE2_REV_YOY_MIN:.0f}% 的线——量和利润率同时跃迁")
 
-    if rev is None or cut is None:
-        known = (f"营收 {rev:+.1f}%" if rev is not None
-                 else f"扣非 {cut:+.1f}%")
-        missing = "扣非" if cut is None else "营收"
-        return _gate("growth", "unknown", value=value,
-                     note=f"{known} 不到 {config.GATE2_REV_YOY_MIN:.0f}% 的线，"
-                          f"而{missing}同比缺失——另一条没数，判不了")
+    short = []
+    if rev is not None and not rev_ok:
+        short.append(f"营收 {rev:+.1f}%")
+    if cut is not None and not cut_ok:
+        short.append(f"扣非 {cut:+.1f}%")
+    if short:
+        return _gate("growth", "fail", value=value,
+                     note=f"{'、'.join(short)} 不到 "
+                          f"{config.GATE2_REV_YOY_MIN:.0f}% 的线——这一档要求营收和"
+                          "扣非**都**跑到线（单腿强不算；和 /growth 名单同一条口径）")
 
-    return _gate("growth", "fail", value=value,
-                 note=f"营收 {rev:+.1f}%、扣非 {cut:+.1f}%，都不到 "
-                      f"{config.GATE2_REV_YOY_MIN:.0f}% 的线：量和利润都没有"
-                      "跑到超级成长的速度（不是增收不增利，是双低增长）")
+    known = f"营收 {rev:+.1f}%" if rev is not None else f"扣非 {cut:+.1f}%"
+    missing = "扣非" if cut is None else "营收"
+    return _gate("growth", "unknown", value=value,
+                 note=f"{known} 已经过线，但{missing}同比缺失——两条都要跑起来，"
+                      "缺的那条可能没过线，判不了")
 
 
 # ---------------------------------------------------------------- 汇总

@@ -62,50 +62,54 @@ class TestProfit(unittest.TestCase):
 
 
 class TestGrowth(unittest.TestCase):
-    """② 增速：单季营收同比 ≥40% **或** 单季扣非同比 ≥40%（2026-12-10 起是「或」）。"""
+    """② 增速：单季营收同比 ≥40% **且** 单季扣非同比 ≥40%（2026-12-11 起是「且」）。"""
 
     def test_both_below_40_fails(self):
         """两条都不到 40%：量（营收）和利润（扣非）都没跑到超级成长的速度。"""
         g = gates.check(fin(rev_yoy_q=39.9, cut_yoy_q=39.9))
         self.assertEqual(state(g, "growth"), "fail")
-        self.assertIn("都不到", next(x for x in g if x["key"] == "growth")["note"])
+        self.assertIn("都", next(x for x in g if x["key"] == "growth")["note"])
 
-    def test_revenue_alone_passes(self):
-        """营收 +45%、扣非只 +10%：营收一条够就过，不再要求扣非跟上。"""
+    def test_revenue_alone_fails(self):
+        """营收 +45%、扣非只 +10%：**单腿不算**，这一档要两条腿都跑起来。"""
         g = gates.check(fin(rev_yoy_q=45.0, cut_yoy_q=10.0))
-        self.assertEqual(state(g, "growth"), "pass")
+        self.assertEqual(state(g, "growth"), "fail")
+        self.assertIn("扣非", next(x for x in g if x["key"] == "growth")["note"])
 
-    def test_cut_alone_passes(self):
-        """营收 +10%、扣非 +45%：单腿利润极强也算过（利润率跃迁）。"""
+    def test_cut_alone_fails(self):
+        """营收 +10%、扣非 +45%：营收没跑起来，同样不过（2026-12-10 是放行的）。"""
         g = gates.check(fin(rev_yoy_q=10.0, cut_yoy_q=45.0))
+        self.assertEqual(state(g, "growth"), "fail")
+        self.assertIn("营收", next(x for x in g if x["key"] == "growth")["note"])
+
+    def test_both_on_the_line_passes(self):
+        """刚好压 40% 的线也算过（判据是 ≥），两条都要压线。"""
+        g = gates.check(fin(rev_yoy_q=40.0, cut_yoy_q=40.0))
         self.assertEqual(state(g, "growth"), "pass")
 
-    def test_boundary_40_passes(self):
-        """刚好压 40% 的线也算过（判据是 ≥）。"""
-        g = gates.check(fin(rev_yoy_q=40.0, cut_yoy_q=0.0))
-        self.assertEqual(state(g, "growth"), "pass")
-        g = gates.check(fin(rev_yoy_q=0.0, cut_yoy_q=40.0))
-        self.assertEqual(state(g, "growth"), "pass")
+    def test_one_on_the_line_one_below_fails(self):
+        g = gates.check(fin(rev_yoy_q=40.0, cut_yoy_q=39.9))
+        self.assertEqual(state(g, "growth"), "fail")
 
     def test_low_growth_relative_outperformance_fails(self):
         """旧的「扣非增速 > 营收增速」会放行 +2%/+4%，现在两条都不到 40%，必须挡住。"""
         g = gates.check(fin(rev_yoy_q=2.0, cut_yoy_q=4.0))
         self.assertEqual(state(g, "growth"), "fail")
 
-    def test_the_example_passes(self):
-        """用户举的那只：营收 +33%、Q3 扣非 +161%——扣非那条单独过线。"""
+    def test_single_leg_example_now_fails(self):
+        """营收 +33%、扣非 +161%：2026-12-10 是「或」所以放行，现在要「且」→ 不过。"""
         g = gates.check(fin(rev_yoy_q=33.0, cut_yoy_q=161.0))
-        self.assertEqual(state(g, "growth"), "pass")
+        self.assertEqual(state(g, "growth"), "fail")
 
-    def test_one_missing_other_passing_passes(self):
-        """缺营收、扣非 +45%：「或」已经满足，缺的那条不影响结论。"""
+    def test_one_missing_other_passing_is_unknown(self):
+        """缺营收、扣非 +45%：「且」要求两条都在，缺的那条可能 0% → 未核实。"""
         g = gates.check(fin(rev_yoy_q=None, cut_yoy_q=45.0))
-        self.assertEqual(state(g, "growth"), "pass")
-
-    def test_one_missing_other_below_is_unknown(self):
-        """扣非 +30% 不到线、营收缺失：另一条万一很高结论就反转 → 未核实。"""
-        g = gates.check(fin(rev_yoy_q=None, cut_yoy_q=30.0))
         self.assertEqual(state(g, "growth"), "unknown")
+
+    def test_one_missing_other_below_fails(self):
+        """扣非 +30% 已经不到线，「且」已被否掉，营收缺不缺都不改结论 → 不过。"""
+        g = gates.check(fin(rev_yoy_q=None, cut_yoy_q=30.0))
+        self.assertEqual(state(g, "growth"), "fail")
 
     def test_both_missing_is_unknown(self):
         g = gates.check(fin(rev_yoy_q=None, cut_yoy_q=None))
@@ -115,6 +119,13 @@ class TestGrowth(unittest.TestCase):
         from stock_review_assess import config
         self.assertEqual(config.GATE2_REV_YOY_MIN, 40.0)
         self.assertEqual(config.GATE2_CUT_YOY_MIN, 40.0)
+
+    def test_rule_text_says_and(self):
+        """规则文案要跟判定一致：写「且」，不能留「或」。"""
+        from stock_review_assess import config
+        rule = config.GATE_RULES["growth"]
+        self.assertIn("且", rule)
+        self.assertNotIn("或", rule)
 
 
 class TestIntegration(unittest.TestCase):

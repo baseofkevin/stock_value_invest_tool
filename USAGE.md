@@ -516,8 +516,10 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 
 ### 超级成长（命令 `getfinancial`，别名 `growth`，独立包 `stock_super_growth`）
 
-财报季动作，**不在 `all` 里**：判全是**单季营收同比与单季扣非同比两条都 ≥ 40%**，
-筛完全市场后把当期原始财报 PDF 拉到本地，看板 `/growth` 按季读、逐只写笔记。
+财报季动作，**不在 `all` 里**：判全是**单季营收同比与单季扣非同比两条都 ≥ 40%、
+且总市值 ≤ 300 亿**（`config.MV_YI_MAX`），筛完全市场后把当期原始财报 PDF 拉到本地，
+看板 `/growth` 按季读、逐只写笔记。改了这三个阈值要重跑一次
+`./run.py getfinancial --skip-fetch --no-pdf`，名单才会按新口径重算。
 
 ```bash
 ./run.py getfinancial                    # 最新已披露的财报季（按今天推：4/8/10 月底为限）

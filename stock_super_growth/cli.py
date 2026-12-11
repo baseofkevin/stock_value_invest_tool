@@ -176,8 +176,8 @@ def _human(n: float | None) -> str:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="python -m stock_super_growth",
-        description="按财报季扫全市场：单季营收与扣非同比**都** ≥ 40% 的票，"
-                    "连同它们的原始财报 PDF。",
+        description="按财报季扫全市场：单季营收与扣非同比**都** ≥ 40%、"
+                    "且总市值 ≤ 300 亿的票，连同它们的原始财报 PDF。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
   python -m stock_super_growth                    # 最新已披露财报季，全市场
@@ -260,10 +260,11 @@ def main(argv: list[str] | None = None) -> int:
     if official_note:
         _say(f"  ⚠️ {official_note}")
     if not price_day:
-        # 市值/收盘价来自 price；没有它名单照出，只是这两列空着。ST 不依赖它
-        # （靠巨潮清单），所以这里只提示市值缺，不吓唬人说"ST 没生效"。
-        _say("  ⚠️ 库里没有 price 快照：这一季名单的市值/收盘价会是空的"
-             "（跑 ./run.py getextreme 可补）")
+        # 市值来自 price。**现在它参与判定**（≤ config.MV_YI_MAX），所以没有快照
+        # 不只是"两列空着"，而是所有票都落进 mv_unknown、名单会整季为空——必须
+        # 说清楚是缺数据，不是"这一季没有成长股"。ST 不依赖它（靠巨潮清单）。
+        _say("  ⚠️ 库里没有 price 快照：市值判不了，这一季名单会是空的"
+             "（跑 ./run.py getextreme 补上再重跑）")
 
     stats = None
     if not args.skip_fetch:
@@ -283,8 +284,13 @@ def main(argv: list[str] | None = None) -> int:
     misses = [s for s in syms if s not in fins]
     _say(f"▸ 库里 {period} 这一期：{len(fins)} 只有财报，{len(misses)} 只没有")
     hits, judged = screen.screen(syms, fins, pool_map, period)
-    _say(f"▸ 判定（两条都要 ≥ {config.REV_YOY_MIN:.0f}%）："
-         f"命中 {judged['hit']}｜不过 {judged['miss']}｜未核实 {judged['unknown']}")
+    _say(f"▸ 判定（两条同比都要 ≥ {config.REV_YOY_MIN:.0f}%，"
+         f"且总市值 ≤ {config.MV_YI_MAX:.0f} 亿）："
+         f"命中 {judged['hit']}｜超市值 {judged['mv_over']}｜不过 {judged['miss']}"
+         f"｜未核实 {judged['unknown']}")
+    if judged.get("mv_unknown"):
+        _say(f"  ⚠️ 有 {judged['mv_unknown']} 只两条同比都过、但库里没有它的市值，"
+             "按「未核实」处理、不进名单；跑 ./run.py getextreme 补上 price 后重跑即可")
 
     if args.dry_run:
         _say("▸ --dry-run：不写库、不下 PDF")
@@ -327,7 +333,8 @@ def store_label(why: str) -> str:
 
 def _show_hits(hits, *, limit: int = 10) -> None:
     if not hits:
-        _say("  （这一季没有两条都过 40% 的票）")
+        _say(f"  （这一季没有两条同比都 ≥ {config.REV_YOY_MIN:.0f}%、"
+             f"且市值 ≤ {config.MV_YI_MAX:.0f} 亿的票）")
         return
     _say(f"  前 {min(limit, len(hits))} 只（按营收+扣非同比之和降序）：")
     for r in hits[:limit]:

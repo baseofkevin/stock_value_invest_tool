@@ -53,7 +53,7 @@ create table if not exists growth_result(
     cut_q        real,                   -- 单季扣非（元）
     cut_cum      real,                   -- 累计扣非（元）
     cut_ttm      real,                   -- 最近四季扣非之和（元）
-    mv_yi        real,                   -- 总市值（亿）——筛选日的快照
+    mv_yi        real,                   -- 总市值（亿）——筛选日的快照（>300 亿的不会进这张表）
     close        real,
     judged_at    text not null,
     primary key(period, symbol)

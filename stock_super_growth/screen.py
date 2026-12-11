@@ -1,13 +1,19 @@
 """命中判定。**纯函数、不连库、不打日志**——入参是 `financials_at()` 的字典。
 
-一条规则，四种结局，都在这里：
+两条线，四种结局，都在这里：
 
 | 情形 | 结局 |
 |---|---|
-| 两条同比都有、且都 ≥ 40% | `hit` |
+| 两条同比都有、且都 ≥ 40% | `hit`（还要过市值那道闸，见下） |
 | 两条都有、但有一条不到 | `miss` |
 | 缺一条或两条 | `unknown`（**不入选**，也不当成"不过"） |
 | 这一季压根没有这家的财报 | 字典里就没有它（调用方按"缺"计） |
+
+**第三条门槛是市值**（`config.MV_YI_MAX = 300 亿`，2026-12-11 由用户定）：
+`judge()` 只管两条同比——它拿不到市值，只认 `fin`；市值那道闸在 `mv_gate()`，
+由 `screen()` 在 `hit` 之后再过一遍。分开放是因为两件事的可测边界不一样：
+同比是"上游给的数字比大小"，市值是"池子快照里有没有这个数"，后者缺失时
+要单列一档 `mv_unknown`，而不是塞进 `miss`（会让人以为它增速不够）。
 
 为什么缺数不入选、也不算"不过"：40% 是**绝对线**，缺一条时另一条再高也证明不了
 "两条都跑起来了"。把缺数当"不过"会让页面上"这一季命中 N 只"看起来像全部真相；
@@ -22,11 +28,16 @@ from __future__ import annotations
 
 from . import config
 
-__all__ = ["judge", "screen", "STATE_HIT", "STATE_MISS", "STATE_UNKNOWN"]
+__all__ = ["judge", "mv_gate", "screen", "STATE_HIT", "STATE_MISS", "STATE_UNKNOWN",
+           "STATE_MV_OK", "STATE_MV_OVER", "STATE_MV_UNKNOWN"]
 
 STATE_HIT = "hit"
 STATE_MISS = "miss"
 STATE_UNKNOWN = "unknown"
+
+STATE_MV_OK = "ok"
+STATE_MV_OVER = "mv_over"
+STATE_MV_UNKNOWN = "mv_unknown"
 
 
 def judge(fin: dict | None) -> dict:
@@ -64,22 +75,50 @@ def judge(fin: dict | None) -> dict:
                     "这一档要求两条都跑起来）"}
 
 
+def mv_gate(mv_yi: float | None) -> dict:
+    """市值那道闸。`{"state": ok/mv_over/mv_unknown, "note": ...}`。
+
+    边界与两条同比一致：**刚好 300.0 亿要过**（写的是"小于等于"）。`None` 是
+    "库里没有这只票的市值"（`price` 快照缺这一行 / 整张快照没跑过），不是 0，
+    所以既不算过也不算超，单列 `mv_unknown` 让调用方去提示补数。
+    """
+    if mv_yi is None:
+        return {"state": STATE_MV_UNKNOWN,
+                "note": "库里没有它的市值（price 快照缺），判不了"}
+    if float(mv_yi) <= config.MV_YI_MAX:
+        return {"state": STATE_MV_OK,
+                "note": f"市值 {float(mv_yi):.0f} 亿，没过 {config.MV_YI_MAX:.0f} 亿那条线"}
+    return {"state": STATE_MV_OVER,
+            "note": f"市值 {float(mv_yi):.0f} 亿，超过 {config.MV_YI_MAX:.0f} 亿那条线"}
+
+
 def screen(symbols, fins: dict[str, dict], pool_rows: dict[str, dict],
            period: str) -> tuple[list[dict], dict[str, int]]:
-    """`(命中的行, {hit/miss/unknown: 只数})`。
+    """`(命中的行, {hit/miss/unknown/mv_over/mv_unknown: 只数})`。
 
-    `pool_rows` 是 `{symbol: {name, industry, mv_yi, close}}`——只用来补齐展示字段，
-    不参与判定；`fins` 里没有的票算 `unknown`（不是 miss）。
+    `pool_rows` 是 `{symbol: {name, industry, mv_yi, close}}`：名称/行业只用来补齐
+    展示字段，`mv_yi` 参与**市值闸**；`fins` 里没有的票算 `unknown`（不是 miss）。
+
+    计数口径：`hit` 是"三条线全过、进了名单"的只数，其余四档互斥且都能解释
+    ——`mv_over` 是两条同比过了但市值超线的，`mv_unknown` 是市值缺失的。
+    把 `mv_over` 折进 `miss` 会让"命中 + 不过 = 有财报的票"这个等式看起来成立，
+    其实是把"增长够快但太大"说成了"增长不够"，读的人会误判这一季的质量。
     """
     hits: list[dict] = []
-    stat = {STATE_HIT: 0, STATE_MISS: 0, STATE_UNKNOWN: 0}
+    stat = {STATE_HIT: 0, STATE_MISS: 0, STATE_UNKNOWN: 0,
+            STATE_MV_OVER: 0, STATE_MV_UNKNOWN: 0}
     for sym in symbols or []:
         fin = fins.get(sym)
         out = judge(fin)
-        stat[out["state"]] += 1
         if out["state"] != STATE_HIT:
+            stat[out["state"]] += 1
             continue
         meta = pool_rows.get(sym) or {}
+        gate = mv_gate(meta.get("mv_yi"))
+        if gate["state"] != STATE_MV_OK:
+            stat[gate["state"]] += 1
+            continue
+        stat[STATE_HIT] += 1
         hits.append({
             "period": period,
             "symbol": sym,

@@ -2,9 +2,9 @@
 {% block title %}超级成长{% endblock %}
 {% block body %}
 
-{# 这一页与 /review 的关系要写在最前面：两页都判"40%"，但关系不同
-   （评估页是「营收或扣非」，这里是「营收且扣非」）。不说清楚，
-   用户拿同一只票在两页看到两种结论，只会怀疑其中一页算错了。 #}
+{# 这一页与 /review 的关系要写在最前面：两页的增速口径现在**相同**
+   （2026-12-11 起都是「营收且扣非 ≥ 40%」），差别是这里多一条市值线、
+   池子是全市场、坐标按财报季。不说清楚，用户会以为两页还在用「或」/「且」。 #}
 <section class="hero">
   <div class="eyebrow">stock_super_growth</div>
   <h1>超级成长 · 两条腿都跑起来的那一季</h1>
@@ -12,7 +12,7 @@
     按<b style="color:#fff">财报季</b>（一季报 <b>4 月 30 日</b>、半年报 <b>8 月 31 日</b>、
     三季报 <b>10 月 31 日</b>、年报 <b>次年 4 月 30 日</b>）扫全市场：
     <b style="color:#fff">单季营收同比</b>与 <b style="color:#fff">单季扣非同比</b>，
-    <b style="color:#fff">两条都要 ≥ 40%</b>。
+    <b style="color:#fff">两条都要 ≥ 40%</b>，并且<b style="color:#fff">总市值 ≤ {{ mv_max|num(0) }} 亿</b>。
     数字取自数据库里现成的财报（与「评估」页同一份解析），
     缺一条就标「未核实」、不进名单——不猜，也不拿另一条顶上。
     {% if period %}当前财报季 <strong style="color:#fff">{{ period|season }}</strong>
@@ -71,17 +71,20 @@
     判定于 <b>{{ stat.judged_at|clock }}</b>；这一季有 <b>{{ stat.n_pdf }}</b> 份财报已落到本地，
     <b>{{ stat.n_note }}</b> 只写好了笔记。
     门槛是<b>财报季口径</b>：单季营收同比 ≥ 40% <b>且</b> 单季扣非同比 ≥ 40%
-    （单季 = 当季三个月，不是年初至今累计；同比 = 与去年同季比）。
+    <b>且</b> 总市值 ≤ {{ mv_max|num(0) }} 亿
+    （单季 = 当季三个月，不是年初至今累计；同比 = 与去年同季比；
+    市值取 <code>price</code> 表最新一天的 <code>total_mv</code>，
+    快照缺失的票按「未核实」处理、不进名单）。
   </p>
 
   {% if not rows %}
-  <p class="sub">这一季没有两只腿都过线的票。</p>
+  <p class="sub">这一季没有「两条同比都 ≥ 40%、且市值 ≤ {{ mv_max|num(0) }} 亿」的票。</p>
   {% else %}
   <div class="table-scroll">
     <table class="grid growth">
       <thead>
         <tr>
-          <th>代码</th><th>名称</th><th>行业</th>
+          <th>代码</th><th>名称</th><th>东财</th><th>行业</th>
           <th class="n">营收同比</th><th class="n">扣非同比</th>
           <th class="n">单季营收</th><th class="n">单季扣非</th><th class="n">市值</th>
           <th>当期财报</th><th>读财报的笔记</th>
@@ -95,6 +98,9 @@
              点名字却跳到个股四表，容易把人带离本页；要去个股页从其它入口走。
              财报列才是这一页的行动点，链接到本地 PDF。 #}
           <td class="name">{{ r.name or '—' }}</td>
+          {# 「东财」列与 /cycle、/review 等页同一套：`_quote_url()` 现拼行情页地址
+             （沪深 sh/sz、北交所 bj 三种路径），认不出代码就留「—」不渲染坏链接。 #}
+          <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
           <td>{{ r.industry or '—' }}</td>
           <td class="n hot">{{ '%+.1f'|format(r.rev_yoy_q) }}%</td>
           <td class="n hot">{{ '%+.1f'|format(r.cut_yoy_q) }}%</td>
