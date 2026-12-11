@@ -31,8 +31,8 @@ from . import config
 
 __all__ = [
     "connect", "DDL", "replace_season", "save_reports", "seasons", "rows",
-    "note", "save_note", "note_count", "has_row", "report", "latest_period",
-    "season_stat",
+    "note", "note_meta", "save_note", "note_count", "has_row", "report",
+    "latest_period", "season_stat",
 ]
 
 BUSY_TIMEOUT_MS = 5000
@@ -276,6 +276,33 @@ def note(conn: sqlite3.Connection, period: str, symbol: str) -> dict:
         return {"period": str(period), "symbol": str(symbol), "body": "",
                 "chars": 0, "updated_at": None}
     return dict(row)
+
+
+def note_meta(conn: sqlite3.Connection, pairs) -> dict[tuple[str, str], dict]:
+    """批量读一堆 `(period, symbol)` 的笔记**元信息**（字数 / 最后保存时间），不含正文。
+
+    给 `/review` 用：那一页一只票一行、报告期各不相同，不能像 `/growth` 那样
+    一条 SQL 联表带出来（`growth_result` 里没有非名单票）。正文仍旧只在点开抽屉时
+    按需取——一期几百行，正文全塞进首屏就是几 MB 的 HTML。
+
+    返回 `{(period, symbol): {chars, updated_at}}`；没写过的键不出现，调用方按 0 处理。
+    分块拼 `where` 是为了不撞 SQLite 的变量上限（400 对 = 800 个参数，留足余量）。
+    """
+    wanted = [(str(p), str(s)) for p, s in (pairs or []) if p and s]
+    if not wanted:
+        return {}
+    out: dict[tuple[str, str], dict] = {}
+    for i in range(0, len(wanted), 400):
+        chunk = wanted[i:i + 400]
+        where = " or ".join(["(period=? and symbol=?)"] * len(chunk))
+        args = [x for pair in chunk for x in pair]
+        rows = conn.execute(
+            f"select period, symbol, chars, updated_at from growth_note"
+            f" where {where}", args).fetchall()
+        for r in rows:
+            out[(r["period"], r["symbol"])] = {
+                "chars": int(r["chars"] or 0), "updated_at": r["updated_at"]}
+    return out
 
 
 def note_count(conn: sqlite3.Connection) -> int:

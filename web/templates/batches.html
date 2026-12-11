@@ -168,6 +168,8 @@
     这里不列，看板退出时自动清掉；四步没跑齐的周五批次仍然会列出来，缺的那格给补跑命令。
     批次只统计<b>批量运行</b>：单只随手的结论（<code>--stock</code>）不进批次统计，
     只进结果库、在个股页单独看得见。同一批重跑会在同一格里留下最新那次。
+    最后一列「这批显示的行业重点」是<b>人工填写</b>的：一句话写下这批名单集中在
+    哪些行业、下周重点看什么；文本框失焦或点「保存」就落库，刷新页面还在。
   </p>
   <div class="scroll batch-scroll">
     <table class="grid batch">
@@ -175,8 +177,7 @@
         <tr>
           <th>基准日</th>
           {% for t in ORDER %}<th>{{ TOOLS[t][1] }}</th>{% endfor %}
-          <th class="n">完整度</th>
-          <th class="n">本批运行</th>
+          <th>这批显示的行业重点</th>
         </tr>
       </thead>
       <tbody>
@@ -212,11 +213,18 @@
             {% endif %}
           </td>
           {% endfor %}
-          <td class="n">{{ b.n_tools }}/4</td>
-          <td class="n" title="这一批一共跑了几次（重跑也计入）">{{ b.runs }}</td>
+          <td class="batch-note-cell">
+            <textarea class="batch-note" data-date="{{ b.date }}" rows="2"
+                      maxlength="{{ batch_note_max }}"
+                      placeholder="这批名单集中在哪些行业？下周重点看什么？">{{ b.note.body }}</textarea>
+            <div class="batch-note-foot">
+              <button type="button" class="batch-note-save">保存</button>
+              <span class="batch-note-status">{% if b.note.updated_at %}已保存 {{ b.note.updated_at|clock }}{% endif %}</span>
+            </div>
+          </td>
         </tr>
         {% else %}
-        <tr><td colspan="7"><div class="empty">还没有批次：先跑 <code>./run.py all</code>。</div></td></tr>
+        <tr><td colspan="6"><div class="empty">还没有批次：先跑 <code>./run.py all</code>。</div></td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -239,4 +247,8 @@
   </div>
 </section>
 
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='batch-note.js') }}" defer></script>
 {% endblock %}

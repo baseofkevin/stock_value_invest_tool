@@ -12,8 +12,9 @@
    只读连接不会加写锁，也不会顺手把 -wal 文件 checkpoint 掉。
    连 schema 升级（`results.py` 的 `_migrate`）也不在这里做——老库缺 `kind`
    列时这里退化成"全按批量算"，页面照常开，升级交给下一次跑工具。
-   **唯一的写**是 `excluded` 表（个人排除名单）：那是人在页面上点的，
-   不落盘就白点了。写只走 `connect_rw()`，一次 UPSERT / DELETE、写完就关，
+   **唯一的写**是几张人工表（`excluded` 排除名单、`growth_note` 读财报笔记、
+   `batch_note` 每批的行业重点）：那是人在页面上点的、敲的，不落盘就白写了。
+   写只走 `connect_rw()`，一次 UPSERT / DELETE、写完就关，
    而且不碰工具写的任何表——工具在跑的时候点一下排除，也不会卡住它。
    **`shared.db` 一个字都不写**（它是原件库，见 `ARCHITECTURE.md` 原则一/四）。
 2. **批次 = 基准日**（`run.target_date`）。每周五盘后那一批票是一个批次，
@@ -105,7 +106,7 @@ def connect(db: str | Path | None = None) -> sqlite3.Connection:
     return conn
 
 
-# ------------------------------------------------------- 排除名单（本层唯一的写）
+# ------------------------------------------------------- 排除名单（本层的人工表）
 
 EXCLUDED_TABLE = "excluded"
 """个人排除名单：`symbol` 主键，只影响看板**显示**。
@@ -121,7 +122,7 @@ EXCLUDED_TABLE = "excluded"
 
 
 def connect_rw(db: str | Path | None = None) -> sqlite3.Connection:
-    """可写连接，**只给排除名单用**（`set_excluded()`）。
+    """可写连接，**只给人工表用**（`set_excluded()` / `set_batch_note()`）。
 
     模块开头那条"取数一律只读"的规矩不为它破例：页面读数据仍然全走
     `mode=ro`；这里开的是**短命**读写连接，一次 UPSERT / DELETE，用完立刻关。
@@ -205,6 +206,68 @@ def set_excluded(symbol: str, on: bool = True, name: str | None = None,
     finally:
         conn.close()
     return excluded_map(db)
+
+
+# ------------------------------------------------------- 批次行业重点（人工表）
+
+BATCH_NOTE_TABLE = "batch_note"
+"""首页批次表的「这批显示的行业重点」：`target_date` 主键 + 正文 + 更新时间。
+
+和 `excluded` / `growth_note` 同一类东西——**人在页面上敲的**，重跑算不出来。
+放 `results.db` 是因为看板只被允许写这里（`ARCHITECTURE.md` §6）。
+按**基准日**存而不是按 `run.id`：同一批重跑几次，人写的那句"这批看什么"
+不该跟着某一次运行消失。
+"""
+
+
+def batch_notes(conn) -> dict[str, dict]:
+    """`{基准日: {"body":…, "updated_at":…}}`；表还没建时给空 dict。
+
+    读的一侧不能因为"从没人填过"报错——建表发生在第一次保存的时候。
+    """
+    if conn is None or not _has(conn, BATCH_NOTE_TABLE):
+        return {}
+    try:
+        rows = conn.execute(
+            f"select target_date, body, updated_at from {BATCH_NOTE_TABLE}").fetchall()
+    except sqlite3.Error:
+        return {}
+    return {r["target_date"]: {"body": r["body"] or "",
+                               "updated_at": r["updated_at"]} for r in rows}
+
+
+def set_batch_note(date: str, body: str,
+                   db: str | Path | None = None) -> dict:
+    """保存 / 清空一批的行业重点。空正文走 DELETE——"没有这一行"就是没重点。
+
+    返回 `{date, body, updated_at}`，让路由直接回给前端，省一次"写完再读"。
+    """
+    day = str(date or "").strip()
+    if not day:
+        raise ValueError("date 不能为空")
+    text = str(body or "")
+    now = market_now().isoformat(timespec="seconds")
+    conn = connect_rw(db)
+    try:
+        with conn:                            # 只管提交/回滚，不关连接
+            conn.execute(
+                f"create table if not exists {BATCH_NOTE_TABLE} ("
+                "  target_date text primary key,"
+                "  body        text not null default '',"
+                "  updated_at  text not null)")
+            if text:
+                conn.execute(
+                    f"insert into {BATCH_NOTE_TABLE}(target_date, body, updated_at)"
+                    " values(?,?,?)"
+                    " on conflict(target_date) do update set"
+                    "   body=excluded.body, updated_at=excluded.updated_at",
+                    (day, text, now))
+            else:
+                conn.execute(
+                    f"delete from {BATCH_NOTE_TABLE} where target_date=?", (day,))
+    finally:
+        conn.close()
+    return {"date": day, "body": text, "updated_at": now if text else None}
 
 
 # ---------------------------------------------------------------- 冷热极点（价格在 shared、摘要在 results）
@@ -929,6 +992,8 @@ def batches(conn, limit: int = 52) -> list[dict]:
     非周五的批量结果是平时调参、验数据跑出来的**测试批次**：它们混在这张表里
     只会让"这周的票是哪一行"变成一道推理题。所以这里直接跳过——
     库那边由 `run.py` 在看板启停时清掉（`results.prune_test_batches`）。
+
+    每行还带 `note`：这一批人工填的「行业重点」（`batch_note`，没填过是空串）。
     """
     rows = conn.execute(
         f"select r.id, r.tool, r.target_date, r.started_at, r.n_ok, r.n_fail, r.n_skip, "
@@ -950,6 +1015,7 @@ def batches(conn, limit: int = 52) -> list[dict]:
             g["tools"][row["tool"]] = _run(row)
 
     days = _trading_days()
+    notes = batch_notes(conn)
     out = []
     for date in sorted(groups, reverse=True):
         g = groups[date]
@@ -963,6 +1029,8 @@ def batches(conn, limit: int = 52) -> list[dict]:
                      for t in missing},
             "n_tools": len(g["tools"]),
             "runs": g["runs"],
+            # 人工填的「这批显示的行业重点」；没填过就是空串（页面给 placeholder）
+            "note": notes.get(date, {"body": "", "updated_at": None}),
         })
     return out
 
@@ -1374,6 +1442,16 @@ def growth_note(period: str, symbol: str, db: str | Path | None = None) -> dict:
     empty = {"period": str(period), "symbol": str(symbol), "body": "",
              "chars": 0, "updated_at": None}
     return _growth_read(growth_store.note, empty, period, symbol, db=db)
+
+
+def growth_note_meta(pairs, db: str | Path | None = None) -> dict:
+    """批量读笔记元信息 `{(period, symbol): {chars, updated_at}}`（不含正文）。
+
+    `/review` 用：那一页的报告期是每只票各自的最新一期，不能直接套 `/growth`
+    那条联表查询。表不在 / 从没写过任何笔记时给空 dict。
+    """
+    from stock_super_growth import store as growth_store
+    return _growth_read(growth_store.note_meta, {}, pairs, db=db)
 
 
 def growth_save_note(period: str, symbol: str, body: str,

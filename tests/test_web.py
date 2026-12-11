@@ -2907,5 +2907,168 @@ class TestGrowthPage(WebCase):
         self.assertFalse({"growth_result", "growth_report", "growth_note"} & names)
 
 
+class TestBatchNotes(WebCase):
+    """首页批次表的「这批显示的行业重点」（2026-12-12 加）。
+
+    原来那两列「完整度」「本批运行」被这一列替换；每批一条人工备注，
+    按基准日存进 `results.db.batch_note`。这里钉五件事：
+
+    1. 列真的换了，旧表头不在了；
+    2. 保存后刷新页面还能看到；
+    3. 清空正文 = 删行（下次打开是 placeholder，不是空字符串）；
+    4. 非正式周五批次 / 超长正文被拒（不留任意键值入口）；
+    5. 只读页面不建表。
+    """
+
+    DATE = "2026-11-13"
+
+    def test_column_replaces_completeness_and_runs(self):
+        html = self.client().get("/batches").get_data(as_text=True)
+        self.assertIn("<th>这批显示的行业重点</th>", html)
+        self.assertNotIn(">完整度<", html)
+        self.assertNotIn(">本批运行<", html)
+        self.assertIn('class="batch-note"', html)
+        self.assertIn(f'data-date="{self.DATE}"', html)
+
+    def test_save_roundtrip(self):
+        client = self.client()
+        body = "半导体、有色；下周重点看消费电子。"
+        resp = client.post("/batch/note",
+                           json={"date": self.DATE, "body": body})
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["body"], body)
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+
+        html = client.get("/batches").get_data(as_text=True)
+        self.assertIn(body, html)
+        self.assertIn("已保存", html)
+
+    def test_empty_body_clears_the_row(self):
+        import sqlite3
+        client = self.client()
+        client.post("/batch/note", json={"date": self.DATE, "body": "先写一句"})
+        resp = client.post("/batch/note", json={"date": self.DATE, "body": ""})
+        self.assertEqual(resp.status_code, 200)
+        self.assertIsNone(resp.get_json()["updated_at"])
+        conn = sqlite3.connect(self.db_path)
+        try:
+            n = conn.execute("select count(*) from batch_note").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(n, 0)
+        html = client.get("/batches").get_data(as_text=True)
+        self.assertNotIn("先写一句", html)
+
+    def test_bad_batch_and_too_long_are_refused(self):
+        client = self.client()
+        for date in ("2026-11-12", "2026-11-27", "not-a-date"):
+            with self.subTest(date=date):
+                self.assertEqual(client.post(
+                    "/batch/note", json={"date": date, "body": "x"}).status_code, 404)
+        resp = client.post("/batch/note",
+                           json={"date": self.DATE, "body": "长" * 5001})
+        self.assertEqual(resp.status_code, 413)
+        self.assertFalse(resp.get_json()["ok"])
+
+    def test_reading_page_does_not_create_table(self):
+        import sqlite3
+        client = self.client()
+        before = Path(self.db_path).stat()
+        html = client.get("/batches").get_data(as_text=True)
+        self.assertIn("<th>这批显示的行业重点</th>", html)
+        after = Path(self.db_path).stat()
+        self.assertEqual(before.st_size, after.st_size)
+        self.assertEqual(before.st_mtime_ns, after.st_mtime_ns)
+        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        try:
+            names = {r[0] for r in conn.execute(
+                "select name from sqlite_master where type='table'")}
+        finally:
+            conn.close()
+        self.assertNotIn("batch_note", names)
+
+
+class TestReviewNotes(WebCase):
+    """`/review` 全表的「读财报的笔记」（2026-12-12 加）。
+
+    这一列与 `/growth` **共用** `growth_note`（股票 × 报告期），但挂靠方式不同：
+    `/review` 没有"当前财报季"，所以每只票挂到 `shared.db.finance` 里它自己
+    最新的那一期。这里钉四件事：
+
+    1. 页面真的有这一列，并且写着报告期；
+    2. 用最新报告期能写、能读回；
+    3. 同一只票的**旧报告期**仍然 404（不产生永远没人打开的孤儿笔记）；
+    4. 写下的笔记在 `/growth` 的同一季名单里也看得到（两页是同一张表）。
+    """
+
+    PERIOD = "2026-09-30"
+    SYMBOL = "sh600019"
+
+    def _seed_finance(self, period: str = PERIOD, symbol: str = SYMBOL) -> None:
+        from stock_data_fetch import db as hub_db
+        from stock_data_fetch.config import DEFAULT_SCHEMA
+        hub_db.create_db(self.shared_path, DEFAULT_SCHEMA)
+        import sqlite3
+        conn = sqlite3.connect(self.shared_path)
+        try:
+            conn.execute(
+                "insert or replace into finance(symbol, period, unit, raw_json,"
+                " src, updated_at) values(?,?,?,?,?,?)",
+                (symbol, period, "CNY", "{}", "test", "2026-10-30T00:00:00"))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_column_and_period_render(self):
+        self._seed_finance()
+        html = self.client().get("/review").get_data(as_text=True)
+        self.assertIn("<th>读财报的笔记</th>", html)
+        self.assertIn(f'<small class="note-period">{self.PERIOD}</small>', html)
+        self.assertIn("写笔记", html)
+
+    def test_note_roundtrip_on_stock_latest_period(self):
+        self._seed_finance()
+        client = self.client()
+        body = "营收环比走平，扣非靠费用压出来，下季看毛利率。"
+        resp = client.post("/growth/note", json={
+            "period": self.PERIOD, "symbol": self.SYMBOL, "body": body})
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.get_json()["ok"])
+
+        got = client.get(
+            f"/growth/note?period={self.PERIOD}&symbol={self.SYMBOL}")
+        self.assertEqual(got.get_json()["body"], body)
+
+        html = client.get("/review").get_data(as_text=True)
+        self.assertIn(f"已写 {len(body)} 字", html)
+
+    def test_old_period_is_still_refused(self):
+        """不是最新一期、也不在 growth_result 名单里 → 404。"""
+        self._seed_finance()
+        resp = self.client().post("/growth/note", json={
+            "period": "2026-06-30", "symbol": self.SYMBOL, "body": "x"})
+        self.assertEqual(resp.status_code, 404)
+
+    def test_note_is_shared_with_growth_list(self):
+        from stock_super_growth import store as grow
+        self._seed_finance()
+        conn = grow.connect(self.db_path)
+        try:
+            grow.replace_season(conn, self.PERIOD, [
+                {"symbol": self.SYMBOL, "name": "宝钢股份", "rev_yoy_q": 55.0,
+                 "cut_yoy_q": 60.0, "rev_q": 1e9, "cut_q": 1e8, "mv_yi": 1346.0}])
+        finally:
+            conn.close()
+        client = self.client(with_data=False)   # 上面已经落过演示数据了
+        body = "同一篇笔记。"
+        self.assertEqual(client.post("/growth/note", json={
+            "period": self.PERIOD, "symbol": self.SYMBOL,
+            "body": body}).status_code, 200)
+        html = client.get(f"/growth/{self.PERIOD}").get_data(as_text=True)
+        self.assertIn(f"已写 {len(body)} 字", html)
+
+
 if __name__ == "__main__":
     unittest.main()

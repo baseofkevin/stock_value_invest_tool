@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from pathlib import Path
 
 from stock_data_fetch import annotation as A
@@ -161,6 +162,10 @@ def financials(symbols, db: str | Path | None = None,
         return out
     try:
         by_sym = fin.load(conn, symbols, periods=periods)
+    except sqlite3.OperationalError:
+        # 库在、但 `finance` 表还没建（从没取过财报 / 只跑了价格域）：
+        # 页面按"没有财报"处理，宁可门槛全落「未核实」也不 500。
+        return {}
     finally:
         conn.close()
 
@@ -215,6 +220,8 @@ def financials_at(symbols, period: str, db: str | Path | None = None, *,
             f"FROM finance WHERE symbol IN ({marks}) AND period IN ({pmarks}) "
             f"ORDER BY symbol, period DESC",
             (*syms, *periods)).fetchall()
+    except sqlite3.OperationalError:
+        return {}
     finally:
         conn.close()
 

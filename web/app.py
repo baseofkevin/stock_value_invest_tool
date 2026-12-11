@@ -37,9 +37,9 @@
   看完仍然不知道该信哪条，不如只摆最新那份。
 
 工具页都接受两个参数：`?date=YYYY-MM-DD` 看指定批次，`?run=<id>` 看那一次运行；
-不给就停在最新批次。页面之间靠股票代码串联，没有登录；**唯一的写操作**是
-`/exclude`——选股页上勾「排除」，把票记进 `results.db` 的 `excluded` 表，
-选股页里灰显、其余四个页面直接不显示，随时可以取消。
+不给就停在最新批次。页面之间靠股票代码串联，没有登录；**写操作只有人工内容**
+——`/exclude`（排除名单）、`/growth/note`（读财报笔记）、`/batch/note`（每批的行业重点），
+都写进 `results.db` 自己的表，随时能改、能清空。
 """
 from __future__ import annotations
 
@@ -498,6 +498,10 @@ BACK_HOME = """
 #: 一篇手写财报笔记通常是几千字，20 万字只有粘贴整份年报时才可能到。
 NOTE_MAX = 200_000
 
+#: 首页每批「行业重点」的字数上限。一行里写几个行业/主题，5000 够宽了；
+#: 它不是存储上限，是"一次 POST 别把页面拖垮"的上限。
+BATCH_NOTE_MAX = 5_000
+
 _GROWTH_ENDS = ("03-31", "06-30", "09-30", "12-31")
 _SYMBOL_RE = re.compile(r"^(sh|sz|bj)\d{6}$")
 
@@ -519,12 +523,23 @@ def _growth_symbol(raw: str) -> str:
 
 
 def _note_target_exists(period: str, symbol: str) -> bool:
-    """笔记只写给"这一季名单里有的票"。名单里没有 → 404，不留孤儿笔记。
+    """这个 `(报告期, 股票)` 能不能写笔记。
 
-    为什么要拦：名单是整期替换的，孤儿笔记永远不会有人再打开它，而它会让
-    "已写笔记 N 篇"这个计数虚高。
+    两个入口共用 `/growth/note`：
+
+    * `/growth` 的名单行——这一季 `growth_result` 里有它就够；
+    * `/review` 全表的新列——那一页一只票一行、报告期按**每只票各自的最新一期**
+      现算，名单外（没命中超级成长）的票也会有这一列。所以还要认"这就是它
+      当前最新的报告期"，判定与页面取数走同一个 `load.financials()`，
+      不在路由里另拼一套。
+
+    名单外的旧报告期仍然 404：不留永远没人再打开的孤儿笔记，也不让接口
+    变成任意 KV 存储。
     """
-    return db.growth_has_row(period, symbol, current_app.config["DB_PATH"])
+    if db.growth_has_row(period, symbol, current_app.config["DB_PATH"]):
+        return True
+    fin = review_load.financials([symbol], db=db.SHARED_DB).get(symbol) or {}
+    return fin.get("period") == period
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -863,8 +878,24 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                     i = where.get(r["symbol"])
                     if i is not None and i < len(fbs) and fbs[i]:
                         r["fb_live"] = fbs[i]
+            fins = review_load.financials([r["symbol"] for r in rows],
+                                          db=db.SHARED_DB)
             report = review.build(
-                rows, review_load.moats(), review_load.financials([r["symbol"] for r in rows]))
+                rows, review_load.moats(db=db.SHARED_DB), fins)
+            # 「读财报的笔记」这一列与 /growth 共用 growth_note（股票 × 报告期）。
+            # /review 没有"当前财报季"这个坐标，所以挂到**每只票各自的最新一期**：
+            # 就是门槛已经用过的那个 fin["period"]，不再单独查一次库。
+            pairs = []
+            for it in report["rows"]:
+                fin = fins.get(str(it["symbol"]).lower()) or {}
+                it["note_period"] = fin.get("period")
+                if it["note_period"]:
+                    pairs.append((it["note_period"], it["symbol"]))
+            meta = db.growth_note_meta(pairs, app.config["DB_PATH"]) if pairs else {}
+            for it in report["rows"]:
+                n = meta.get((it["note_period"], it["symbol"])) or {}
+                it["note"] = {"chars": n.get("chars") or 0,
+                              "updated_at": n.get("updated_at")}
             return render_template("review.html", meta=None, cur_date=date,
                                    batches=db.batches(c), review=report,
                                    summary=db.summary(c, date),
@@ -953,7 +984,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             if len(body) > NOTE_MAX:
                 return jsonify({"ok": False, "error": f"正文太长（上限 {NOTE_MAX} 字）"}), 413
             if not _note_target_exists(period, symbol):
-                return jsonify({"ok": False, "error": "这一季的名单里没有这只票"}), 404
+                return jsonify({"ok": False,
+                                "error": "这不是这只票的最新报告期，也不在这一季的名单里"}), 404
             saved = db.growth_save_note(period, symbol, body, app.config["DB_PATH"])
             resp = jsonify({"ok": True, **saved})
             resp.headers["Cache-Control"] = "no-store"
@@ -994,7 +1026,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                    cur_date=db.batch_date(c), meta=None,
                                    regime=db.regime(c),
                                    summary=db.summary(c), counts=db.counts(c),
-                                   mv=_mv_range())
+                                   mv=_mv_range(), batch_note_max=BATCH_NOTE_MAX)
 
     @app.route("/trend")
     def trend_page():
@@ -1170,6 +1202,39 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         if not back.startswith("/") or back.startswith("//"):
             back = "/select"
         return redirect(back)
+
+    @app.route("/batch/note", methods=["POST"])
+    def batch_note():
+        """保存首页批次表某一批的「这批显示的行业重点」。
+
+        这是看板**第三张**人工表（`excluded` / `growth_note` 之后）：
+        一句话总结这批名单集中在哪些行业，重跑工具算不出来，只能人写。
+        按**基准日**存，同一批重跑几次不会把这句话冲掉。
+
+        `POST {date, body}` → `{ok, date, body, updated_at}`。
+        正文为空 = 清空这一批的重点（删行），页面给 placeholder。
+        只认还查得到的正式周五批次（`db.batch_exists()`），其余 404——
+        不让接口变成任意键值存储。
+        """
+        data = request.get_json(silent=True) or {}
+        date = _iso_or_none(str(data.get("date") or ""))
+        body = str(data.get("body") or "")
+        if not date:
+            return jsonify({"ok": False, "error": "日期写法不对"}), 404
+        if len(body) > BATCH_NOTE_MAX:
+            return jsonify({"ok": False,
+                            "error": f"正文太长（上限 {BATCH_NOTE_MAX} 字）"}), 413
+        with conn() as c:
+            if not db.batch_exists(c, date):
+                return jsonify({"ok": False,
+                                "error": "没有这个周五正式批次"}), 404
+        try:
+            saved = db.set_batch_note(date, body, app.config["DB_PATH"])
+        except (ValueError, sqlite3.Error, OSError) as exc:
+            return jsonify({"ok": False, "error": f"保存失败：{exc}"}), 500
+        resp = jsonify({"ok": True, **saved})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.route("/cycle")
     def cycle():

@@ -184,6 +184,10 @@
     <code>BUY_CUT</code> 调小，更严格就调大。
     Q、V 两个数字上停一下，能看到两个工具各自下的结论与分项；「基本面底」那一格
     停一下，能看到三条观察各自的读数。
+    「读财报的笔记」与「<a href="{{ url_for('growth_index') }}">超级成长</a>」
+    页是<b>同一份笔记</b>（同一张 <code>growth_note</code>、同一个抽屉、同一套自动保存）：
+    这一页没有"当前财报季"，所以每只票挂到<b>它自己最新的报告期</b>，按钮下面那行小字就是。
+    两页写的是同一篇——同一只票、同一期，在 /growth 名单里也能看到。
   </p>
   {# 点图筛出来的那只（或那一档评级）：和周期页同一套提示条。 #}
   <div class="select-filter" id="review-filter" hidden>
@@ -197,13 +201,14 @@
         <th class="n">#</th><th>代码</th><th>名称</th><th>东财</th><th>评级</th><th>超级成长股标识</th>
         <th class="n">基本面底</th><th class="n">赔率分</th><th class="n">市值</th>
         <th class="n">Q</th><th class="n">V</th>
-        <th>周期</th><th>弹性</th><th>垄断</th><th>提示</th>
+        <th>周期</th><th>弹性</th><th>垄断</th><th>提示</th><th>读财报的笔记</th>
       </tr></thead>
       <tbody>
         {% for r in review.rows %}
         {% set tp = tips.review(r, review.cut, review.score_max) %}
         <tr class="stock-row {{ 'dim' if r.tier in ('out', 'nodata') }}"
             data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
+            data-period="{{ r.note_period or '' }}"
             data-tier="{{ r.tier }}">
           <td class="n">{{ r.rank }}</td>
           <td class="code">{{ r.symbol }}</td>
@@ -230,15 +235,35 @@
               {% if g.detail %}<span class="gap-detail" data-tip="{{ g.text }}">{{ g.detail }}</span>{% endif %}
             </span>{% else %}—{% endfor %}
           </td>
+          {# 与 /growth 同一份笔记、同一个抽屉、同一套自动保存。区别只在"挂哪一期"：
+             /growth 有当前财报季，这一页没有，所以挂到**这只票各自的最新一期**
+             （`r.note_period` 就是门槛已经用过的那个报告期）。没有财报期的票写不了，
+             给「—」而不是一个点了会 404 的按钮。 #}
+          <td class="note-cell">
+            {% if r.note_period %}
+            <button class="note-btn{{ ' has' if r.note.chars }}" type="button"
+                    data-pdf="" data-path=""
+                    data-chars="{{ r.note.chars }}"
+                    title="报告期末 {{ r.note_period }}{% if r.note.updated_at %} · 上次保存：{{ r.note.updated_at|clock }}{% else %} · 还没写过{% endif %}">
+              {{ '已写 %d 字'|format(r.note.chars) if r.note.chars else '写笔记' }}
+            </button>
+            <small class="note-period">{{ r.note_period }}</small>
+            {% else %}
+            <span class="muted" title="shared.db 的 finance 里没有这只票的报告期，写不了笔记">—</span>
+            {% endif %}
+          </td>
         </tr>
         {% endfor %}
-        <tr id="review-empty" hidden><td colspan="14" class="select-empty">
+        <tr id="review-empty" hidden><td colspan="16" class="select-empty">
           没有匹配的股票，点提示条上的「显示全部」恢复。
         </td></tr>
       </tbody>
     </table>
   </div>
 </section>
+
+{# 笔记抽屉：与 /growth 共用同一份模板，fixed 定位。 #}
+{% include "_note_drawer.html" %}
 
 <section class="panel">
   <details>
@@ -335,6 +360,7 @@
 
 {% block scripts %}
 {% if review.rows %}
+<script src="{{ url_for('static', filename='growth-note.js') }}" defer></script>
 <script>
 const rows = {{ review.rows|map(attribute='symbol')|list|tojson }};
 const names = {{ review.rows|map(attribute='name')|list|tojson }};

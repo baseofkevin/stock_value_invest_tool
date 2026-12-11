@@ -1,0 +1,28 @@
+{# 读财报笔记抽屉：/growth 与 /review 共用一份。
+   fixed 定位，不占正文流；正文由 static/growth-note.js 在点击时现取，
+   不把几百条笔记塞进首屏。 #}
+<aside class="note-drawer" id="note-drawer" hidden aria-label="读财报的笔记">
+  <div class="note-top">
+    <div class="note-title">
+      <b id="note-name">—</b>
+      <span id="note-meta">—</span>
+    </div>
+    <div class="note-actions">
+      <span class="note-status" id="note-status"></span>
+      <button type="button" id="note-close" title="关闭（内容已自动保存）">×</button>
+    </div>
+  </div>
+  <div class="note-restore" id="note-restore" hidden>
+    <span>发现了上次没提交的草稿</span>
+    <button type="button" id="note-restore-yes">恢复到输入框</button>
+    <button type="button" id="note-restore-no">丢弃草稿</button>
+  </div>
+  <textarea id="note-body" placeholder="读完这份财报，写下：收入与利润为什么涨/跌、增长是量还是价、现金流跟得上吗、下个季度看什么…&#10;&#10;（输入会自动保存，不用点保存按钮）"
+            spellcheck="false"></textarea>
+  <div class="note-foot">
+    <span>字数 <b id="note-chars">0</b></span>
+    <a id="note-pdf" href="#" target="_blank" rel="noopener" hidden>打开这份财报 ↗</a>
+    <button type="button" id="note-copy" hidden>复制本地路径</button>
+    <button type="button" id="note-flush">立即保存</button>
+  </div>
+</aside>
