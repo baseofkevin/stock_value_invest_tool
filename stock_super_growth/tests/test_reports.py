@@ -48,9 +48,9 @@ class TestNames(unittest.TestCase):
 
 
 class TestPlan(unittest.TestCase):
-    def test_default_quarter_downloads_prior(self):
-        self.assertEqual(reports.plan("2026-09-30"), [("base", "2026-09-30"),
-                                                      ("prior", "2025-09-30")])
+    def test_default_quarter_skips_prior(self):
+        """上年同期默认不下（2026-12-12）：同比数字已在当期行里，多下一份只翻倍。"""
+        self.assertEqual(reports.plan("2026-09-30"), [("base", "2026-09-30")])
 
     def test_annual_skips_prior_by_default(self):
         """年报基期一份几 MB，默认不下——几百只就是几个 GB。"""
@@ -117,17 +117,28 @@ class TestEnsure(EnsureCase):
 
 class TestEnsureSeason(EnsureCase):
     def test_counts_and_no_rows_for_cached(self):
+        """默认只下当期：两只票 → 2 份，不再顺带问上年同期。"""
         hits = [{"symbol": "sh600519", "name": "贵州茅台"},
                 {"symbol": "sz000858", "name": "五粮液"}]
         for sym, name in (("sh600519", "贵州茅台"), ("sz000858", "五粮液")):
-            for period in ("2026-09-30", "2025-09-30"):
-                p = reports.path_of(self.root, sym, name, period)
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(b"%PDF-1.7\nx\n")
+            p = reports.path_of(self.root, sym, name, "2026-09-30")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"%PDF-1.7\nx\n")
         out = reports.ensure_season(hits, "2026-09-30", root=self.root, pause=0)
-        self.assertEqual(out["stat"], {"cached": 4, "downloaded": 0,
+        self.assertEqual(out["stat"], {"cached": 2, "downloaded": 0,
                                        "absent": 0, "failed": 0})
         self.assertEqual(out["rows"], [])
+
+    def test_explicit_prior_still_works(self):
+        """`--prior` 显式要时，仍按上年同期那一份去算（只是不再默认下）。"""
+        hits = [{"symbol": "sh600519", "name": "贵州茅台"}]
+        for period in ("2026-09-30", "2025-09-30"):
+            p = reports.path_of(self.root, "sh600519", "贵州茅台", period)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"%PDF-1.7\nx\n")
+        out = reports.ensure_season(hits, "2026-09-30", root=self.root, pause=0,
+                                    prior=True)
+        self.assertEqual(out["stat"]["cached"], 2)
 
     def test_default_report_dir_is_under_repo(self):
         """默认落在仓库下的 `data/reports`，且**已在 .gitignore 里**（别把 PDF 提交）。"""

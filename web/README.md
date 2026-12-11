@@ -6,15 +6,15 @@
 （读财报的笔记），都不落盘就白写了。
 
 ```bash
-./run.py web                  # 常用入口；默认 127.0.0.1:5000 + debug
-./run.py web --port 8000
-./run.py web --no-debug       # 关掉调试模式（不自动重载）
+./run.py runweb                  # 常用入口；默认 127.0.0.1:5000 + debug
+./run.py runweb --port 8000
+./run.py runweb --no-debug       # 关掉调试模式（不自动重载）
 python3 -m web                # 等价（不经过 run.py）
 python3 -m web --db /tmp/copy.db   # 指到另一份结果库（run.py 没这个参数）
 ```
 
 启动后打印一行 `看板：http://127.0.0.1:5000   结果库 <path>`，`Ctrl-C` 退出。
-需要先装 Flask（不是标准库）：`python3 -m pip install flask`；没装时 `run.py web`
+需要先装 Flask（不是标准库）：`python3 -m pip install flask`；没装时 `run.py runweb`
 会打印这一行并以 **2** 退出，不是抛 traceback。
 
 ## 为什么是服务端渲染
@@ -65,7 +65,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 
 | 路由 | 页面 | 数据来源 | 备注 |
 |---|---|---|---|
-| `/` | — | — | `redirect` 到 `/batches`（保留只为旧书签和 `run.py web` 打印的地址） |
+| `/` | — | — | `redirect` 到 `/batches`（保留只为旧书签和 `run.py runweb` 打印的地址） |
 | `/batches` | **首页** | `run` + 五张结果表 + `market_regime` | 全流程总览 + 每周五那批票五步齐不齐 + 顶部 A股大势横幅 |
 | `/select` | 选股 | `select_result` | 池内换手分位（排序依据）+ 行业分布（名称可点进 `/stock/<代码>`）；名称后有「排除」开关 |
 | `/exclude` | — | 写 `results.db` 的 `excluded` | 排除 / 恢复一只票（`?symbol=&on=1&back=`）；JSON 或 302 回原页 |
@@ -533,7 +533,7 @@ db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML�
 | 入口 | 参数 |
 |---|---|
 | `python3 -m web` | `--host`（默认 `127.0.0.1`）/ `--port`（默认 `5000`）/ `--db`（默认 `results.db`）/ `--debug` \| `--no-debug`（**默认 debug 开**） |
-| `./run.py web` | `--host` / `--port` / `--debug` \| `--no-debug`——**没有 `--db`** |
+| `./run.py runweb` | `--host` / `--port` / `--debug` \| `--no-debug`——**没有 `--db`** |
 
 差别的原因：`run.py` 把 `DB_PATH = ROOT/results.db` 直接传给 `create_app()`，
 而 `create_app()` 的入参优先级最高（高于 `STOCK_RESULTS_DB`）。所以：
@@ -543,7 +543,7 @@ db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML�
                      （或者改 web/db.py 认的 STOCK_RESULTS_DB 再走 -m web）
 ```
 
-`./run.py web` 永远读仓库根那份 `results.db`。共用 `STOCK_RESULTS_DB` 的是
+`./run.py runweb` 永远读仓库根那份 `results.db`。共用 `STOCK_RESULTS_DB` 的是
 `run.py` 里另一处（`_price_count()` 那行提示），别混淆。
 
 `--host 0.0.0.0` 能让局域网访问，但那意味着把持仓和结论摊给同网段所有人——

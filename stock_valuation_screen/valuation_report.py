@@ -14,7 +14,7 @@
     python3 valuation_report.py --csv 我的持仓.csv
 
 Q 分从质量结果库（`quality_result`）读取，本工具不重算质量。**结果只写
-results.db 的 `valuation_result` 表**，看结果用 `./run.py web` 的「估值」页或
+results.db 的 `valuation_result` 表**，看结果用 `./run.py runweb` 的「估值」页或
 `/stock/<代码>?focus=valuation`。
 """
 from __future__ import annotations
@@ -511,7 +511,7 @@ def _run_batch(args: argparse.Namespace) -> int:
         if no_q:
             print(f"  没有质量结果 {no_q} 只（结论按「数据不足」处理；先跑质量初筛）")
         print(f"  名单    {source}")
-        print("  结果    results.db（./run.py web 查看）")
+        print("  结果    results.db（./run.py runweb 查看）")
     return 0 if failed == 0 else 1
 
 

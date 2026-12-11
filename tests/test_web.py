@@ -464,7 +464,7 @@ class TestPages(WebCase):
             self.assertIn(fn, html)
 
     def test_root_goes_to_batches(self):
-        """/ 是旧书签和 ./run.py web 打印的地址：转到批次页，不是 404。
+        """/ 是旧书签和 ./run.py runweb 打印的地址：转到批次页，不是 404。
 
         2026-11-20 起默认门面是批次（原来是综合评估）：批次页是"先挑批次"
         那条链的第一格。
@@ -2748,11 +2748,34 @@ class TestGrowthPage(WebCase):
         self.assertIn("./run.py getfinancial", html)
         self.assertIn("不在", html)
 
-    def test_index_redirects_to_latest_season(self):
+    def test_index_renders_latest_season(self):
+        """`/growth` 直接就是最新一季的页面，不再 302 到 `/growth/<报告期末>`。
+
+        302 会让收藏/转发落在日期 URL 上，"我 bookmark 的到底是哪一季"说不清；
+        现在 200 就是页面本身。旧日期路径仍留作历史入口。
+        """
         self._seed()
         resp = self.client().get("/growth")
-        self.assertEqual(resp.status_code, 302)
-        self.assertTrue(resp.headers["Location"].endswith(f"/growth/{self.PERIOD}"))
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("Location", resp.headers)
+        html = resp.get_data(as_text=True)
+        self.assertIn("2026年三季报", html)
+        self.assertIn("西藏矿业", html)
+
+    def test_growth_page_deadline_and_link_policy(self):
+        """① 每个财报季写明法定披露截止日；③ 名称不跳转、财报列才开 PDF。"""
+        self._seed()
+        html = self.client().get("/growth").get_data(as_text=True)
+        # 四季的截止日都写在 hero 里，当前季的截止日单独一行
+        for text in ("4 月 30 日", "8 月 31 日", "10 月 31 日", "次年 4 月 30 日",
+                     "2026-10-31"):
+            self.assertIn(text, html)
+        # 名称不再是指向个股页的链接
+        self.assertNotIn(f'href="/stock/{self.SYMBOL}"', html)
+        # 有 PDF 的那只，财报列链到页内 PDF 路由
+        self.assertIn(f'/growth/pdf/', html)
+        # 没有 PDF 的那只仍显示"未下载"，不伪造链接
+        self.assertIn("未下载", html)
 
     def test_season_page_renders_rows_and_gate(self):
         self._seed()

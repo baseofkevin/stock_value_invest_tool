@@ -55,7 +55,7 @@ python3 cycle_report.py --from-select 2026-11-13 --workers 4
 python3 cycle_report.py --csv examples/示例-股票清单.csv --workers 4
 ```
 
-结果写进 `results.db` 的 `cycle_result` 表，用 `./run.py web` 的「周期」页或
+结果写进 `results.db` 的 `cycle_result` 表，用 `./run.py runweb` 的「周期」页或
 `/stock/<代码>` 看（2026-11-15 起不再往磁盘写 HTML / 索引页）。
 
 单股那份报告（三个判断表 + 三段「判断含义」+ 三张 SVG 指标图）仍由本工具渲染
@@ -120,7 +120,7 @@ python3 cycle_report.py --refresh-names
 ### 没有输出目录
 
 **没有 `--out-dir`，也没有报告目录。** 结论只写 `results.db`，
-`./run.py web` 读它。以前允许自定目录，于是同一个工具的报告散在 `~/Downloads`、
+`./run.py runweb` 读它。以前允许自定目录，于是同一个工具的报告散在 `~/Downloads`、
 源码目录、`/tmp` 好几处，"哪份最新"只能靠翻 mtime 猜。
 
 ### 退出码

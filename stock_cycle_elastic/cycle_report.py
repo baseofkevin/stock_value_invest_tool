@@ -7,7 +7,7 @@
     批量     python3 cycle_report.py --csv 我的持仓.csv        （读自己的表）
 
 结果只写 results.db，**不再产出 HTML 报告 / 索引页 / CSV**（2026-11-15）：
-看结果用 `./run.py web`，要比对历史结论看同一个库。
+看结果用 `./run.py runweb`，要比对历史结论看同一个库。
 
 退出码（§6.5）：
     0   成功
@@ -335,7 +335,7 @@ def _print_decision(stock, decision, m, path):
         lines.append("  标签  " + " · ".join(text for _cls, text in badges))
 
     lines.append(f"  {'-' * 46}")
-    lines.append(f"  结果  {path}（./run.py web 查看）")
+    lines.append(f"  结果  {path}（./run.py runweb 查看）")
     lines.append("")
     sys.stdout.write("\n".join(lines) + "\n")
 
@@ -435,7 +435,7 @@ def run_batch(args):
             detail += f"，库里已有跳过 {reused} 只"
         sys.stdout.write(detail + "\n")
         sys.stdout.write(f"  名单  {source}\n")
-        sys.stdout.write("  结果  results.db（./run.py web 查看）\n\n")
+        sys.stdout.write("  结果  results.db（./run.py runweb 查看）\n\n")
 
     return EXIT_OK if fail_count == 0 else EXIT_PARTIAL
 

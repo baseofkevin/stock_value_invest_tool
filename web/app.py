@@ -554,6 +554,30 @@ def _fmt_bytes(n, digits: int = 0):
     return f"{v:.0f} B"
 
 
+#: 法定披露截止日：一季报 4/30、半年报 8/31、三季报 10/31、年报次年 4/30
+#: （《上市公司信息披露管理办法》口径；年报与一季报同一天，实际常错峰）。
+_SEASON_DEADLINE = {"03-31": (4, 30), "06-30": (8, 31),
+                    "09-30": (10, 31), "12-31": (4, 30)}
+
+
+def _season_deadline(period):
+    """`2026-09-30` → `2026-10-31`（这一季财报的法定披露截止日）。
+
+    年报跨年：`2026-12-31` 的截止日是 **2027-04-30**，所以年份要单独加。
+    页面上写它，是为了让人知道"这一季到现在还没披露完，是正常的"——
+    每年 10 月下旬跑三季报，总有一半公司还没交表。
+    """
+    s = str(period or "")
+    try:
+        year = int(s[:4])
+        month, day = _SEASON_DEADLINE[s[5:]]
+    except (ValueError, KeyError):
+        return "—"
+    if s[5:] == "12-31":
+        year += 1
+    return f"{year:04d}-{month:02d}-{day:02d}"
+
+
 def _season_label(period):
     """`2026-09-30` → `2026年三季报`。**与命令行、文件名同一句**（`reports.label_of`），
     页面自己再拼一遍就会出现"文件叫三季报、页面叫第三季度"这种小事。"""
@@ -612,6 +636,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                  poslabel=_poslabel, cycle_state=_cycle_state,
                                  detail=_detail, hasreport=_has_report,
                                  cyclereads=_cycle_reads, season=_season_label,
+                                 deadline=_season_deadline,
                                  filesize=_fmt_bytes)
     app.jinja_env.globals.update(TOOLS=db.TOOLS, ORDER=db.ORDER, TODAY=dt.date.today,
                                  KIND_LABEL=db.KIND_LABEL, tips=tips)
@@ -785,7 +810,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     @app.route("/")
     def index():
         """根路径进首页（2026-11-20 用户指定）。保留 `/` 是为了旧书签和
-        `./run.py web` 打印的那个地址都还能用。
+        `./run.py runweb` 打印的那个地址都还能用。
 
         顺序是「先挑批次，再看四个工具，最后看汇总」——首页就是这条链的
         第一格，所以它当门面：四步齐不齐、缺哪一步、要不要补跑，一眼看完。
@@ -848,27 +873,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
 
     # ------------------------------------------------------------ 超级成长
 
-    @app.route("/growth")
-    def growth_index():
-        """有财报季就直接进最新一季；一次都没跑过就显示空状态（不是 404）。
-
-        空状态比 404 有用：它得告诉人"这一步为什么不在 all 里、该敲哪条命令"。
-        """
-        seasons = db.growth_seasons(app.config["DB_PATH"])
-        if not seasons:
-            return render_template("growth.html", seasons=[], period=None,
-                                   stat=None, rows=[], note_max=NOTE_MAX)
-        return redirect(url_for("growth_season", period=seasons[0]["period"]))
-
-    @app.route("/growth/<period>")
-    def growth_season(period: str):
-        """一季的名单：命中行 + 两份 PDF + 笔记入口。
-
-        `period` 只认报告期末。`/growth/pdf`（少一段）会落到这里，校验直接 404——
-        比给它一个"参数错误"页面省事，也避免和 `/growth/pdf/<id>` 抢路由。
-        """
-        period = _growth_period(period)
-        seasons = db.growth_seasons(app.config["DB_PATH"])
+    def _growth_page(period: str, seasons: list):
         stat = db.growth_season(period, app.config["DB_PATH"])
         if stat is None:
             abort(404, description=f"没有 {period} 这一季的扫描结果（先跑 "
@@ -876,6 +881,32 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         rows = db.growth_rows(period, app.config["DB_PATH"])
         return render_template("growth.html", seasons=seasons, period=period,
                                stat=stat, rows=rows, note_max=NOTE_MAX)
+
+    @app.route("/growth")
+    def growth_index():
+        """**直接在 /growth 上渲染最新一季**，不再 302 到 /growth/<报告期末>。
+
+        为什么要改（2026-12-12）：那个日期 URL 只是内部指针，用户收藏、
+        转发、在地址栏里敲的都是 `/growth`；302 一次会让"我 bookmark 的
+        到底是哪一季"变得含糊，刷新后看到的季也可能悄悄换掉。
+        现在 `/growth` 自己就是最新一季的页面，旧日期路径继续可用
+        （季胶囊和历史链接还指着它），只是不再是唯一入口。
+        """
+        seasons = db.growth_seasons(app.config["DB_PATH"])
+        if not seasons:
+            return render_template("growth.html", seasons=[], period=None,
+                                   stat=None, rows=[], note_max=NOTE_MAX)
+        return _growth_page(seasons[0]["period"], seasons)
+
+    @app.route("/growth/<period>")
+    def growth_season(period: str):
+        """指定一季的名单（历史入口）：命中行 + 两份 PDF + 笔记入口。
+
+        `period` 只认报告期末。`/growth/pdf`（少一段）会落到这里，校验直接 404——
+        比给它一个"参数错误"页面省事，也避免和 `/growth/pdf/<id>` 抢路由。
+        """
+        period = _growth_period(period)
+        return _growth_page(period, db.growth_seasons(app.config["DB_PATH"]))
 
     @app.route("/growth/pdf/<int:rid>")
     def growth_pdf(rid: int):

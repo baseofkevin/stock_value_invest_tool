@@ -8,7 +8,7 @@
 都归 hub 管。
 
 2026-11-15 又删掉了 HTML 输出目录（`JUDGE_OUT_DIR`）：报告不再落文件，
-结论写 results.db，人看结果走 `./run.py web`。所以这个模块现在只剩路径常量。
+结论写 results.db，人看结果走 `./run.py runweb`。所以这个模块现在只剩路径常量。
 
 环境变量
 --------

@@ -1704,7 +1704,7 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 | 抓取（东财 `RPT_VALUEANALYSIS_DET` 按日横截面） | `stock_data_fetch/market.py`（2026-12-04 起） |
 | 落库（`shared.db.price` + `index_price`） | `stock_extreme_point/store.py` |
 | 每日摘要（`results.db.price_stat`） | `stock_extreme_point/stat.py` |
-| CLI | `python3 -m stock_extreme_point`（日常用 `./run.py extreme`） |
+| CLI | `python3 -m stock_extreme_point`（日常用 `./run.py getextreme`） |
 
 所以本层的 `need` / `router` / `coverage` / `sources` 里**没有** `price` 域，
 `shared.db` 的 v7 也不包含 price 域。

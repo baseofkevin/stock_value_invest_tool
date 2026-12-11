@@ -14,7 +14,7 @@ python3 -m stock_market_trend --json /tmp/trend.json       # 另存一份 JSON
 python3 -m stock_market_trend --quiet                      # 不打印 4 行抓取进度
 ```
 
-日常用 `./run.py trend`（多一层交易日历校验和日志），或直接 `./run.py all`
+日常用 `./run.py gettrend`（多一层交易日历校验和日志），或直接 `./run.py all`
 （它是全流程的第 ⑤ 步）。
 
 ## 为什么单独一个包
@@ -439,9 +439,9 @@ market_macro(series, date, value, extra, src, updated_at)
 
 ```text
 ./run.py all                 全流程第 ⑤ 步（最后一步）；失败只打一行警告，不拦主流程
-./run.py trend               单跑；先过交易日历校验（pick_date），再把 --date 传进来
-./run.py trend --date …      透传
-./run.py trend --recompute   透传
+./run.py gettrend               单跑；先过交易日历校验（pick_date），再把 --date 传进来
+./run.py gettrend --date …      透传
+./run.py gettrend --recompute   透传
 ./run.py all --skip-trend    跳过
 ./run.py all --trend-args "--recompute"   透传给本包
 ```
@@ -478,7 +478,7 @@ market_macro(series, date, value, extra, src, updated_at)
    `sentiment()` 读的是 `last.get("below")` / `last.get("total")`。联网抓取那一路
    （`market.below_na()` 直接产出 `below` / `total`，本包 `source` 是薄壳）是对的。
 4. **`--date` 不做日历校验。** `main()` 里没有读交易日历，传 `--date 2026-06-21`
-   （周日）也会照常按字符串截断算出一个基准日为周日的行。走 `./run.py trend`
+   （周日）也会照常按字符串截断算出一个基准日为周日的行。走 `./run.py gettrend`
    会先过 `pick_date()`（非交易日直接退 4），绕过 `run.py` 就是裸奔。
 5. **`shared.db` 若是本包首次创建的全新库**，`watermark` 表不存在，
    `_watermark()` 会抛 `no such table: watermark`，被 `_fetch_or_fallback` 当成

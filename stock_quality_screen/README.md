@@ -1,7 +1,7 @@
 # 企业质量初筛工具
 
 输入一个股票代码（或一批代码），算出**质量分 Q**、14 项企业质量信号检查，最后给一句
-**纯质量结论**。**结果写进 `results.db` 的 `quality_result`**，用 `./run.py web`
+**纯质量结论**。**结果写进 `results.db` 的 `quality_result`**，用 `./run.py runweb`
 的「质量」页或 `/stock/<代码>?focus=quality` 看。
 
 2026-12-07 起，估值分 V、机构预期与「能不能买」拆到独立工具 `stock_valuation_screen`。

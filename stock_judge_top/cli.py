@@ -168,6 +168,6 @@ def main(argv=None):
         pass
 
     if not a.quiet and not a.json:
-        print(f"[完成] {code} 的结果已写入 results.db（用 ./run.py web 查看）")
+        print(f"[完成] {code} 的结果已写入 results.db（用 ./run.py runweb 查看）")
         sys.stdout.flush()
     return 0

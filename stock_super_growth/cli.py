@@ -196,7 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--force", action="store_true",
                     help="财报重取、PDF 重下（默认命中覆盖/文件存在就跳过）")
     ap.add_argument("--prior", action=argparse.BooleanOptionalAction, default=None,
-                    help="是否连上年同期那份一起下（默认：季报/半年报下，年报不下）")
+                    help="连上年同期那份一起下（默认不下：同比数字已在当期行里）")
     ap.add_argument("--no-retry", action="store_true",
                     help="第一轮大面积失败时不要隔 20 秒再补一轮")
     ap.add_argument("--dry-run", action="store_true",
@@ -263,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         # 市值/收盘价来自 price；没有它名单照出，只是这两列空着。ST 不依赖它
         # （靠巨潮清单），所以这里只提示市值缺，不吓唬人说"ST 没生效"。
         _say("  ⚠️ 库里没有 price 快照：这一季名单的市值/收盘价会是空的"
-             "（跑 ./run.py extreme 可补）")
+             "（跑 ./run.py getextreme 可补）")
 
     stats = None
     if not args.skip_fetch:
@@ -317,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
         conn.close()
 
     _show_hits(hits, limit=10)
-    _say("▸ 看名单：./run.py web → 导航「超级成长」")
+    _say("▸ 看名单：./run.py runweb → 导航「超级成长」")
     return 0
 
 

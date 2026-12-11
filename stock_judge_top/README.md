@@ -6,7 +6,7 @@
 >
 > 同日稍晚，HTML 报告改成**不落文件**：`render/html.py` 的 `html_report(r)`
 > 仍然渲染那份版式，但结果压进 `payload.report_html` 存 `results.db`，
-> 看板 `/stock/<代码>/report/top` 原样吐出来。人看结果仍然只走 `./run.py web`。
+> 看板 `/stock/<代码>/report/top` 原样吐出来。人看结果仍然只走 `./run.py runweb`。
 
     python3 -m stock_judge_top sh600519 [--date 2026-11-13] [--json] [--refresh]
     python3 -m stock_judge_top --from-select 2026-11-13 [--workers 4] [--quiet]

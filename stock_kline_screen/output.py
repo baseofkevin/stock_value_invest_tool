@@ -70,4 +70,4 @@ def print_summary(st):
                   f"{t20}{tr}"
                   f"{x['r20']:8.2f}{x['r60']:8.2f}"
                   f"{str(x.get('float_cap_yi') or '-'):>11s}")
-    print("\n结果已写入 results.db（./run.py web 查看）")
+    print("\n结果已写入 results.db（./run.py runweb 查看）")

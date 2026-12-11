@@ -12,9 +12,9 @@
     python3 run.py quality --stock 600519   # 质量初筛单只
     python3 run.py top sh600519    # 顶部判断（stock_judge_top，单只，随时可跑）
     python3 run.py top --from-select            # 顶部判断批量：读结果库的名单
-    python3 run.py extreme --date 2026-11-17  # 冷热极点快照（价 + PE + PB + PS + 沪深300）
-    python3 run.py extreme --code 002096 --date 2026-11-03  # 单只补数（只改这一只）
-    python3 run.py web                          # 打开看板（Flask + Chart.js）
+    python3 run.py getextreme --date 2026-11-17  # 冷热极点快照（价 + PE + PB + PS + 沪深300）
+    python3 run.py getextreme --code 002096 --date 2026-11-03  # 单只补数（只改这一只）
+    python3 run.py runweb                          # 打开看板（Flask + Chart.js）
 
 ## 为什么要有这个脚本
 
@@ -928,7 +928,7 @@ def summary(tee: Tee, day: str, steps: list[tuple[str, int, float]]) -> None:
         mark = "✅" if rc == 0 else ("⚠️" if rc in (1, 3) else "❌")
         tee.line(f"  {mark} {name:<28s} {spent:6.1f}s   退出码 {rc}")
     tee.line("")
-    tee.line(f"  结果库      {DB_PATH}（看板：./run.py web）")
+    tee.line(f"  结果库      {DB_PATH}（看板：./run.py runweb）")
     tee.line(f"  本次日志    {tee.path}")
 
 
@@ -1003,18 +1003,22 @@ def cmd_all(args, tee: Tee) -> int:
     summary(tee, day, steps)
 
     # 看板是长驻进程，不再是 all 的最后一步：流程跑完就结束，想看结果
-    # 单独跑 ./run.py web。只有显式加 --web 才在流程结束后把看板起起来。
+    # 单独跑 ./run.py runweb。只有显式加 --web 才在流程结束后把看板起起来。
     if not getattr(args, "web", False):
         tee.line("")
-        tee.line("（全流程不含看板；看结果用 ./run.py web）")
+        tee.line("（全流程不含看板；看结果用 ./run.py runweb）")
         return 0
     return step_web(args, tee)
 
 
-#: 子命令别名 → 真名。目前只有一个：`getfinancial` 也叫 `growth`
-#: （财报季这个词在命令行里两种写法都顺口）。**分发要按真名走**，
-#: 否则别名的分支永远进不去。
+#: 子命令别名 → 真名。`getfinancial` 也叫 `growth`（财报季这个词在命令行里
+#: 两种写法都顺口）。**分发要按真名走**，否则别名的分支永远进不去。
 _ALIASES = {"growth": "getfinancial"}
+
+#: 旧命令名 → 新名（2026-12-12 改名）。`trend`/`extreme`/`web` 三个动词太泛，
+#: 改成 `get*` / `run*` 后与 `getfinancial` 一族同构；旧名保留，脚本和肌肉记忆
+#: 不用改——在 `main()` 解析参数**之前**把 argv[0] 换掉，帮助里只出现新名。
+_CMD_RENAMES = {"web": "runweb", "trend": "gettrend", "extreme": "getextreme"}
 
 
 def cmd_single(action: str):
@@ -1037,8 +1041,8 @@ def cmd_single(action: str):
                                   for x in extra):
                 extra = ["--period", str(period)] + extra
             return step_growth(tee, extra)
-        if action == "extreme" and (getattr(args, "restat", False)
-                                  or getattr(args, "sync", False)):
+        if action == "getextreme" and (getattr(args, "restat", False)
+                                       or getattr(args, "sync", False)):
             # 纯本地动作（重算摘要 / 原始库补到结果库）：不联网、不需要日历，
             # 所以不跑 ensure_calendar（那一步在日历过期时会去打上游）。
             if getattr(args, "code", None):
@@ -1054,9 +1058,9 @@ def cmd_single(action: str):
                 "上面的日期只作运行标记，不会改变名单。")
         if action == "select":
             return step_select(tee, day, args.extra)
-        if action == "trend":
+        if action == "gettrend":
             return step_trend(tee, day, args.extra)
-        if action == "extreme":
+        if action == "getextreme":
             extra = list(args.extra)
             stock_code = getattr(args, "code", None)
             if stock_code and (getattr(args, "restat", False)
@@ -1128,7 +1132,7 @@ def _prune_test_batches(when: str) -> None:
     """清掉非周五的批量结果（看板启停时各扫一次）。
 
     为什么放在看板的启停上、而不是定时任务：这台机器上"系统关闭"就是
-    `./run.py web` 那个进程结束。周五盘后跑完 all、看完、Ctrl-C——那一下
+    `./run.py runweb` 那个进程结束。周五盘后跑完 all、看完、Ctrl-C——那一下
     正好是"这一批要收尾了"的时刻，顺手把周四调参留下的那几个批次清掉，
     下次打开首页就只剩周五的行。
 
@@ -1323,7 +1327,7 @@ def step_web(args, tee: Tee) -> int:
     """全流程（`all --web`）的最后一步：把看板起起来（阻塞，Ctrl-C 退出）。
 
     默认不跑这一步——看板是长驻进程，放进全流程会挂住自动化。想跑完直接
-    看结果时加 `--web`；平时看结果用单独的 `./run.py web`。
+    看结果时加 `--web`；平时看结果用单独的 `./run.py runweb`。
     """
     host = getattr(args, "host", "127.0.0.1")
     port = getattr(args, "port", 5000)
@@ -1412,11 +1416,11 @@ def interactive() -> int:
                 args = argparse.Namespace(date=day_hint, no_calendar=False,
                                           code=None, force=False, prune_keep=0,
                                           extra=[])
-                rc = cmd_single("extreme")(args, tee)
+                rc = cmd_single("getextreme")(args, tee)
             elif choice == "8":
                 args = argparse.Namespace(date=day_hint, no_calendar=False,
                                           extra=[])
-                rc = cmd_single("trend")(args, tee)
+                rc = cmd_single("gettrend")(args, tee)
             else:
                 raw = input("股票代码（可多个，空格分隔；回车=用当天选股结果批量跑）: ").split()
                 args = argparse.Namespace(date=day_hint, no_calendar=False,
@@ -1458,10 +1462,10 @@ def build_parser() -> argparse.ArgumentParser:
   ./run.py quality --stock 600519         # 质量初筛，单只
   ./run.py valuation --stock 600519       # 估值与机构预期，单只（Q 读质量结果）
   ./run.py top     600519                 # 顶部判断
-  ./run.py extreme --date 2026-11-17    # 冷热极点快照（价 + PE + PB + PS）
-  ./run.py extreme --code 002096 --date 2026-11-03  # 只补这一只
+  ./run.py getextreme --date 2026-11-17    # 冷热极点快照（价 + PE + PB + PS）
+  ./run.py getextreme --code 002096 --date 2026-11-03  # 只补这一只
   ./run.py getfinancial --period 2026Q3   # 超级成长：按财报季扫全市场 + 拉原始财报 PDF
-  ./run.py web                            # 只打开看板（读 results.db，只读）
+  ./run.py runweb                            # 只打开看板（读 results.db，只读）
   ./run.py backup                         # 备份数据库（VACUUM INTO + 保留 7 份）
   ./run.py all --web                      # 全流程跑完顺便起看板（默认不起）
 
@@ -1477,7 +1481,7 @@ cycle/quality/top 默认从 results.db 取「基准日 = --date 那一天」的�
 所以 --date 必须和那天的选股一致；不给就按「今天（过了 15:05）」算。
 用 --csv 时名单来自 CSV，不再依赖 results.db 的选股记录：
 quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 二选一。
-各工具都不再产出 CSV/HTML：结果只进 results.db，人看结果用 ./run.py web。""")
+各工具都不再产出 CSV/HTML：结果只进 results.db，人看结果用 ./run.py runweb。""")
     p.add_argument("-v", "--verbose", action="store_true",
                    help="不画进度条，把子进程的原始输出全部打到屏幕上"
                         "（默认只有进度条，明细都在日志里）")
@@ -1519,7 +1523,7 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
     sp.add_argument("--trend-args", default="",
                     help="透传给 stock_market_trend 的参数（如 --recompute 用原件重算）")
     sp.add_argument("--web", action="store_true",
-                    help="流程跑完后起看板（默认不起，跑完用 ./run.py web 看结果）")
+                    help="流程跑完后起看板（默认不起，跑完用 ./run.py runweb 看结果）")
     # 旧参数，保留只为不让已有脚本报错；现在默认就是不起看板。
     sp.add_argument("--no-web", action="store_true", help=argparse.SUPPRESS)
     sp.add_argument("--host", default="127.0.0.1", help="看板监听地址，默认只本机")
@@ -1530,7 +1534,7 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
     add_verbose(sp)
     sp.add_argument("extra", nargs="*", default=[], help="透传给 stock_kline_screen 的参数")
 
-    sp = sub.add_parser("trend",
+    sp = sub.add_parser("gettrend",
                         help="A股大势（stock_market_trend）：趋势 / 赔率 / 情绪（写 results.db）",
                         description="""沪深300 周线趋势 + ERP 赔率 + 破净/量能情绪。
 
@@ -1538,9 +1542,9 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
 看板 /trend 与 /batches 顶部那块横幅读的就是它。`all` 的最后一步会顺带跑一次。
 
 示例：
-  ./run.py trend                     按今天（或最近交易日）算
-  ./run.py trend --date 2026-11-20   给指定基准日算
-  ./run.py trend --recompute         不联网，用 shared.db 的原件重算
+  ./run.py gettrend                     按今天（或最近交易日）算
+  ./run.py gettrend --date 2026-11-20   给指定基准日算
+  ./run.py gettrend --recompute         不联网，用 shared.db 的原件重算
 """)
     add_date(sp)
     add_verbose(sp)
@@ -1617,18 +1621,18 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
                     help="忽略缓存重新取数，并把库里已有结果也重算")
     sp.add_argument("extra", nargs="*", default=[], help="透传给 stock_judge_top 的参数")
 
-    sp = sub.add_parser("extreme",
+    sp = sub.add_parser("getextreme",
                         help="冷热极点（stock_extreme_point）：全市场价格/估值快照"
                              "（原件写 shared.db，摘要写 results.db）",
                         formatter_class=argparse.RawDescriptionHelpFormatter,
                         epilog="""示例：
-  ./run.py extreme                      # 今天（过了 15:05）或上一交易日
-  ./run.py extreme --date 2026-11-17    # 指定交易日
-  ./run.py extreme --date 2026-11-17 --force       # 忽略库里已有，重取整天
-  ./run.py extreme --prune-keep 30      # 顺手删掉 30 天之前的 price 行
-  ./run.py extreme --restat             # 按原件重算每日摘要（price_stat），不联网
-  ./run.py extreme --sync               # 原始库 → 重算摘要，不联网
-  ./run.py extreme --code 002096 --date 2026-11-03  # 只补这一只（保留当天其它行）
+  ./run.py getextreme                      # 今天（过了 15:05）或上一交易日
+  ./run.py getextreme --date 2026-11-17    # 指定交易日
+  ./run.py getextreme --date 2026-11-17 --force       # 忽略库里已有，重取整天
+  ./run.py getextreme --prune-keep 30      # 顺手删掉 30 天之前的 price 行
+  ./run.py getextreme --restat             # 按原件重算每日摘要（price_stat），不联网
+  ./run.py getextreme --sync               # 原始库 → 重算摘要，不联网
+  ./run.py getextreme --code 002096 --date 2026-11-03  # 只补这一只（保留当天其它行）
 
 一天一份、一股一行，全市场约 5500 只（含北交所），约 6 个上游请求。
 字段：收盘价 / 涨跌幅 / PE(TTM) / PB(MRQ) / PS(TTM) / 总市值 / 流通市值。
@@ -1668,7 +1672,7 @@ price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）—�
   ./run.py getfinancial --force            # 财报重取、PDF 重下
 
 它**不进 all**：`all` 是"周五盘后那一批"的链，而这一步按财报季走、一季一次。
-跑完看名单：./run.py web → 导航「超级成长」。""")
+跑完看名单：./run.py runweb → 导航「超级成长」。""")
     sp.add_argument("--period", default=None,
                     help="报告期：2026-09-30 或 2026Q3；默认按法定披露期限推最新一期")
     sp.add_argument("extra", nargs="*", default=[],
@@ -1684,7 +1688,7 @@ price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）—�
     sp.add_argument("--list", dest="list_only", action="store_true",
                     help="只列出已有备份，不做备份")
 
-    sp = sub.add_parser("web",
+    sp = sub.add_parser("runweb",
                         help="打开看板：Flask + Chart.js，读 results.db"
                              "（默认进首页 /batches）")
     sp.add_argument("--port", type=int, default=5000, help="端口，默认 5000")
@@ -1715,6 +1719,9 @@ def _tail_after(argv: list[str], cmd: str) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    # 旧命令名先换掉再解析：帮助里只有新名，旧名继续能用（见 `_CMD_RENAMES`）。
+    if argv and argv[0] in _CMD_RENAMES:
+        argv[0] = _CMD_RENAMES[argv[0]]
     if not argv:
         # 裸跑只给帮助，**绝不**顺手跑点什么：全流程三十多分钟，误敲回车就开跑
         # 比"少敲一个词"的代价大得多。
@@ -1735,7 +1742,7 @@ def main(argv: list[str] | None = None) -> int:
             say(f"❌ weekly 不认识这些参数：{' '.join(unknown)}")
             say("   透传请用 --select-args / --cycle-args / --quality-args。")
             return 2
-    elif args.cmd in ("backup", "menu", "web"):
+    elif args.cmd in ("backup", "menu", "runweb"):
         # 这三个不接受透传参数：未知参数直接报错，别让 `--dry-run` 这种
         # 打错/臆想的开关被静默吞掉（人会以为它生效了）。
         if unknown:
@@ -1763,7 +1770,7 @@ def main(argv: list[str] | None = None) -> int:
             args.top_args = split_passthrough(getattr(args, "top_args", ""))
             args.trend_args = split_passthrough(getattr(args, "trend_args", ""))
             return cmd_all(args, tee)
-        if args.cmd == "web":
+        if args.cmd == "runweb":
             tee.close()
             return cmd_web(args)
         if args.cmd == "backup":

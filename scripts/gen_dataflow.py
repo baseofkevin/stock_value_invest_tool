@@ -387,11 +387,11 @@ WEB_PAGES = [
 
 def s_web():
     return Section(
-        "s6", "⑥", "看板 ./run.py web",
+        "s6", "⑥", "看板 ./run.py runweb",
         "只读：results.db 全读；shared.db 只读 price / index_price / annotation（人工标注）；"
         "`/` 直接进首页",
         nav="⑥ 看板", tone="web",
-        after="旁路一：./run.py extreme",
+        after="旁路一：./run.py getextreme",
         rows=[Row([Inv(WEB_PAGES, tone="web")])],
         notes=["人看页面 → 决定先研究哪几只（所有工具都不下买卖结论）；"
                "导航 9 项按取用顺序排，`/stock/<代码>` 从表格里的名称点进去",
@@ -409,9 +409,9 @@ def s_extreme():
     return Section(
         "s7", "⑦", "旁路①：全市场快照 stock_extreme_point",
         "独立工具：source.py 只是 stock_data_fetch.market 的薄壳，库 / 表 / 摘要口径自管；"
-        "不 import hub/router/coverage、不过 schema 版本闸 · ./run.py extreme --date YYYY-MM-DD",
+        "不 import hub/router/coverage、不过 schema 版本闸 · ./run.py getextreme --date YYYY-MM-DD",
         nav="⑦ 旁路①", tone="bypass",
-        after="旁路二：./run.py trend",
+        after="旁路二：./run.py gettrend",
         rows=[
             Row([
                 Block("东财横截面", [
@@ -453,7 +453,7 @@ def s_trend():
     return Section(
         "s8", "⑧", "旁路②：A股大势 stock_market_trend",
         "独立工具：五个抓取 → 三路判定 → 一周一行写结果库；五个抓取里只有四路喂结论 · "
-        "./run.py trend [--date] [--recompute]",
+        "./run.py gettrend [--date] [--recompute]",
         nav="⑧ 旁路②", tone="bypass",
         rows=[
             Row([

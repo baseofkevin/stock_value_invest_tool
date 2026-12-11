@@ -25,17 +25,17 @@
 | 拿自己的名单跑顶部 | `./run.py top --csv 名单.csv --date X` | `X` |
 | 拿库里某天的名单跑顶部 | `./run.py top --from-select --date X` | `X`（`--from-select` 是**开关**，不接日期值） |
 | 忽略库里的结论重算 | 批量加 `--force`（top 用 `--refresh`） | 同上 |
-| 看结果 | `./run.py web` | — |
-| 拿全市场价格 + PE/PB/PS | `./run.py extreme --date 2026-11-17` | `2026-11-17`（**收盘后**才有） |
-| 单只股票补某天价格 | `./run.py extreme --code 002096 --date 2026-11-03` | `2026-11-03` |
-| 重算那天的冷热摘要（**不联网**） | `./run.py extreme --restat`（加 `--date X` 只算一天） | — |
-| 看全市场最热 / 最冷的时点 | `./run.py web` → 导航「冷热极点」 | — |
+| 看结果 | `./run.py runweb` | — |
+| 拿全市场价格 + PE/PB/PS | `./run.py getextreme --date 2026-11-17` | `2026-11-17`（**收盘后**才有） |
+| 单只股票补某天价格 | `./run.py getextreme --code 002096 --date 2026-11-03` | `2026-11-03` |
+| 重算那天的冷热摘要（**不联网**） | `./run.py getextreme --restat`（加 `--date X` 只算一天） | — |
+| 看全市场最热 / 最冷的时点 | `./run.py runweb` → 导航「冷热极点」 | — |
 | 备份库 | `./run.py backup` | — |
 
 `extreme` 写两个库、各归其位：`shared.db.price` + `index_price` 是**原件**；
 `results.db.price_stat`（每日涨跌家数 / 涨跌停 / 估值中位数）是从这份原件算出来的
 **派生结论**——价格不复制进结果库，看板读的时候两个库各取一半。
-摘要算不联网，失败后可以 `./run.py extreme --sync` 补算（或直接重跑 `extreme`，
+摘要算不联网，失败后可以 `./run.py getextreme --sync` 补算（或直接重跑 `extreme`，
 库里已有那天时只补算摘要、不重打上游）。
 
 裸跑 `./run.py` **只打印帮助，什么都不跑**（全流程三十多分钟，防误触）。
@@ -121,7 +121,7 @@ cd /home/kevin/MyData/stock_value_invest_tool
 ⑥ A股大势是背景板（趋势 / 赔率 / 情绪），算不成也不拦前面五步——它是加在
 `/batches` 顶部那块横幅上的，跟这一批票的结论没有关系。
 
-看结果时单独跑 `./run.py web`（读 `results.db`，只读）。
+看结果时单独跑 `./run.py runweb`（读 `results.db`，只读）。
 
 - **必须在 15:05 之后**。之前跑会退到上一个交易日，并打一行黄字提醒。
 - 工作日发现日历过期会**自动**跑一次 `build_calendar`（周末不自动，省一次无用请求）。
@@ -415,9 +415,9 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 ### A股大势（命令 `trend`，独立包 `stock_market_trend`）
 
 ```bash
-./run.py trend                       # 按最近交易日算
-./run.py trend --date 2026-11-20     # 给指定基准日算
-./run.py trend --recompute           # 只读 shared.db 原件重算，不取数
+./run.py gettrend                       # 按最近交易日算
+./run.py gettrend --date 2026-11-20     # 给指定基准日算
+./run.py gettrend --recompute           # 只读 shared.db 原件重算，不取数
 ```
 
 > `--recompute` 的含义是「**不取四路数据**」，不是「完全离线」：日历过期时
@@ -503,7 +503,7 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 看板 `/batches` 只读结果层，**请求期间不联网**。
 
 `--date` 是**基准日**，不是标签：三路都只用这一天及以前的原件算，给旧日期就是
-**回填那一周**（`./run.py trend --date 2026-06-22 --recompute` 会重算出 6 月那周
+**回填那一周**（`./run.py gettrend --date 2026-06-22 --recompute` 会重算出 6 月那周
 当时的判断，覆盖掉同名旧行）。一个边界要知道：回填用的是**今天修订后的口径**——
 指数成分半年调一次、中证会修订 PEG，所以数值可能与当年屏幕上看到的略有出入，
 但趋势/分位这类序关系是稳的。
@@ -536,7 +536,7 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 | `--skip-fetch` | 关 | 跳过取数，只重算 + 下 PDF（库里有数据时最快） |
 | `--no-pdf` | 关 | 跳过下载 |
 | `--force` | 关 | 财报重取、PDF 重下（默认文件在就完全不碰巨潮） |
-| `--prior` / `--no-retry` / `--dry-run` | — | 下上年同期 / 关掉补一轮 / 只打印不写库 |
+| `--prior` / `--no-retry` / `--dry-run` | — | 连上年同期一起下（默认不下）/ 关掉补一轮 / 只打印不写库 |
 | `--pdf-dir` / `--results-db` / `--shared-db` | `data/reports` … | 换目录（等价的环境变量 `STOCK_REPORT_DIR` 等） |
 
 **为什么只取 6 期**（`finance.LIGHT_PERIODS`）：判定只要最新一行的两个同比字段，
@@ -576,7 +576,7 @@ PDF 幂等，一季跑三遍只有第一遍有流量。
 
 一天一份、一股一行（全市场约 5,500 只，含北交所），**约 6 个上游请求**。
 字段：收盘价 / 涨跌幅 / PE(TTM) / PB(MRQ) / PS(TTM) / 总市值 / 流通市值。
-单只补数示例：`./run.py extreme --code 002096 --date 2026-11-03`；它只改这一只，
+单只补数示例：`./run.py getextreme --code 002096 --date 2026-11-03`；它只改这一只，
 `price_stat` 按当天已有全部行重算，**不能**和 `--force` / `--prune-keep` 混用。
 **盘中跑「今天」会失败**——它取的是收盘快照，上游收盘后才发布。
 
@@ -656,7 +656,7 @@ python3 scripts/gen_dataflow.py --check    # 只比对：磁盘那份是不是�
 | 产出了上一周的旧报告 | 日历没更新，`hub.target` 回落到上周边 | `python3 -m stock_data_fetch.build_calendar` |
 | 盘中跑，结论不对 | 15:05 前用的是半日数据 | 等收盘后再跑；补历史可用 `--date 上一交易日`，当日数据仍要等收盘 |
 | `extreme` 盘中报"上游没有这一天的数据" | 它取的是**收盘快照**，上游收盘后才发布 | 收盘后再跑；或显式 `--date 上一个交易日` |
-| `extreme` 跑完了但看板「冷热极点」没更新 | 只写了原件，摘要没算 | `./run.py extreme --sync`（不联网），或 `--restat` 重算摘要 |
+| `extreme` 跑完了但看板「冷热极点」没更新 | 只写了原件，摘要没算 | `./run.py getextreme --sync`（不联网），或 `--restat` 重算摘要 |
 | 下游报"没有 X 的选股名单" | 那天选股没跑，或 --date 与选股日不一致 | `./run.py select --date X` 先跑选股 |
 | 单只带 `--date` 直接退 2 | `run.py` 先做一致性检查，对不上就拒绝启动 | 去掉 `--date`，或走批量（`--csv` / `--from-select`） |
 | `ModuleNotFoundError: config` | 直接 `python -m stock_cycle_elastic.cycle_report` 了 | 永远走 `./run.py`，它切好了 cwd |
@@ -692,12 +692,12 @@ cd /home/kevin/MyData/stock_value_invest_tool
 ./run.py valuation --csv 名单.csv --workers 8  # 自备名单（Q 仍读质量结果）
 ./run.py top     --csv 名单.csv --date 2026-11-13
 
-./run.py trend                             # A股大势（写 results.db，不参与选股）
-./run.py extreme                         # 全市场收盘快照（价 / PE / PB / PS），收盘后跑
-./run.py extreme --restat                # 只重算冷热摘要，不联网
-./run.py extreme --sync                  # 原件 → 结果库补复制，不联网
+./run.py gettrend                             # A股大势（写 results.db，不参与选股）
+./run.py getextreme                         # 全市场收盘快照（价 / PE / PB / PS），收盘后跑
+./run.py getextreme --restat                # 只重算冷热摘要，不联网
+./run.py getextreme --sync                  # 原件 → 结果库补复制，不联网
 
-./run.py web                               # 看板 http://127.0.0.1:5000
+./run.py runweb                               # 看板 http://127.0.0.1:5000
 ./run.py backup                            # 备份两个库
 python3 -m stock_data_fetch.results        # 运行台账
 python3 -m stock_data_fetch.build_calendar # 单独更新日历

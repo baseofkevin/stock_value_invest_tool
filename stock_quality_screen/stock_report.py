@@ -11,7 +11,7 @@
     python3 stock_report.py --csv 我的持仓.csv          # 读自己的表（只读）
 
 **结果只写 results.db**（2026-11-15 起）：不再产出单股 HTML、不再写导航页、
-不再回写 CSV 的「综合评分 / HTML报告链接」列。看结果用 `./run.py web`，
+不再回写 CSV 的「综合评分 / HTML报告链接」列。看结果用 `./run.py runweb`，
 同一批结论在库里能和选股 / 周期 / 顶部对起来。
 
 这个改动顺带解掉了旧设计的一个死结：原来"续跑"靠扫输出目录里已有的 HTML、
@@ -348,7 +348,7 @@ def _run_single(args: argparse.Namespace) -> int:
         print(f"  数据    风险检查 {dq.get('risk_known', '—')}/{applicable or '—'}；"
               f"Q 覆盖 {dq.get('q_coverage', '—')}%")
         print(f"  结论    {d['label']}（{d['reason']}）")
-        print("  查看    ./run.py web")
+        print("  查看    ./run.py runweb")
         if result.gaps:
             print("  数据缺口：" + "；".join(
                 f"{x.get('tool')}: {x.get('error')}" for x in result.gaps[:4]))
@@ -488,7 +488,7 @@ def _run_batch(args: argparse.Namespace) -> int:
         print(f"\n批量完成：成功 {ok} 只（复用 {len(reused)} 只），跳过 {skipped} 只，"
               f"失败 {failed + invalid} 只，共 {row_count} 行")
         print(f"  名单    {source}")
-        print("  结果    results.db（./run.py web 查看）")
+        print("  结果    results.db（./run.py runweb 查看）")
     return 0 if failed == 0 else 1
 
 

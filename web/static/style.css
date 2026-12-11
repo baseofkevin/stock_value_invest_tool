@@ -48,6 +48,24 @@ a:hover{text-decoration:underline}
   color:var(--teal);background:var(--ok-bg);border:1px solid #9fe1cb;
   border-radius:999px;padding:3px 10px;white-space:nowrap;
 }
+/* 纪律胶囊之后的三原则：首选龙头 · 做好估值 · 重视预期。
+   用衬线体（宋体一类）配更开的字距，读起来像一句铭文；前面一道细竖线
+   把它和胶囊分开，避免四个徽标连成一条看不完的横带。
+   先给实色兜底，再叠渐变——与字标同一套色，只是更淡。 */
+.brand-creed{
+  font-family:Georgia,"Songti SC","Noto Serif SC","Source Han Serif SC",serif;
+  font-size:12.5px;font-weight:700;line-height:1.2;letter-spacing:.2em;
+  color:#1e3a5f;white-space:nowrap;
+  margin-left:4px;padding-left:14px;border-left:1px solid #cbd5e1;
+  font-feature-settings:"palt";
+}
+@supports (background-clip:text) or (-webkit-background-clip:text){
+  .brand-creed{
+    background:linear-gradient(90deg,#1e3a5f 8%,#0f766e 92%);
+    -webkit-background-clip:text;background-clip:text;
+    -webkit-text-fill-color:transparent;color:transparent;
+  }
+}
 @supports (background-clip:text) or (-webkit-background-clip:text){
   .brand-mark{
     background:linear-gradient(96deg,#0b1b30 4%,#12596b 54%,#10a391 98%);
@@ -981,11 +999,19 @@ table.grid.growth td.muted,table.grid.growth span.muted{color:var(--muted);font-
 /* 财报列：链接 + 一颗"复制路径"。为什么还要复制路径——页内路由只能用浏览器
    内置阅读器看，想用本机 PDF 软件（Okular / Adobe / 预览）就得有真实路径。 */
 .pdf-cell{white-space:nowrap}
+/* 财报列是这一页唯一的"行动点"（名称已不做跳转）：给成有边界的按钮，
+   点到哪儿都能开，而不是一处带虚下划线的小字。 */
 .pdf-link{
+  display:inline-flex;align-items:center;gap:4px;
   font-size:12.5px;font-weight:600;color:var(--teal);
-  border-bottom:1px dotted rgba(15,118,110,.45);text-decoration:none;
+  padding:4px 9px;border-radius:8px;border:1px solid #99f6e4;
+  background:var(--ok-bg);text-decoration:none;
+  transition:background .15s ease,border-color .15s ease,box-shadow .15s ease;
 }
-.pdf-link:hover{text-decoration:none;border-bottom-style:solid}
+.pdf-link:hover{
+  text-decoration:none;border-color:var(--teal);
+  box-shadow:0 4px 12px rgba(15,118,110,.12);
+}
 .pdf-copy{
   margin-left:6px;padding:1px 5px;border-radius:6px;cursor:pointer;
   border:1px solid var(--line);background:#fff;color:var(--muted);

@@ -1,7 +1,7 @@
 # stock_value_invest_tool
 
 个人价值投资量化工具箱：周五收盘后跑一遍 **选股 → 周期弹性 → 质量初筛 → 估值与机构预期 → 顶部判断 → A股大势**，
-结论进 `results.db`，`./run.py web` 看板读；买入后按需单只查顶部。
+结论进 `results.db`，`./run.py runweb` 看板读；买入后按需单只查顶部。
 
 > **改这个仓库的任何文件（AI 或人）之前，先读 [`AGENTS.md`](AGENTS.md)**——它把你按到
 > [`ARCHITECTURE.md`](ARCHITECTURE.md)：四条分层原则（`shared.db` 只放原件、`results.db`
@@ -11,7 +11,7 @@
 
 ```bash
 ./run.py all     # 全流程：日历 → 财报预热 → 选股 → 周期 → 质量 → 估值 → 顶部 → 大势（20 分钟起），跑完即止，默认不起看板
-./run.py web     # 看结果
+./run.py runweb     # 看结果
 ```
 
 财报季（4 月底 / 8 月底 / 10 月底）另跑一次 **`./run.py getfinancial`**：算全 A 的营收与扣非同比、

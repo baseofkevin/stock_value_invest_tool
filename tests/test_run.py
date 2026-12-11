@@ -463,7 +463,7 @@ class ParserTest(unittest.TestCase):
     def test_subcommands_exist(self) -> None:
         p = run.build_parser()
         for name in ("all", "weekly", "select", "cycle", "quality", "top",
-                     "extreme", "trend", "backup", "web", "menu"):
+                     "getextreme", "gettrend", "backup", "runweb", "menu"):
             self.assertIn(name, p._subparsers._group_actions[0].choices)
 
     def test_growth_is_an_alias_of_getfinancial(self) -> None:
@@ -508,18 +508,18 @@ class ParserTest(unittest.TestCase):
         """`trend --json x.json` 的开关和值不能被拆散——拆散了 argparse 会报
         "expected one argument"，整步退出码 2。"""
         _a, unknown = run.build_parser().parse_known_args(
-            ["trend", "--json", "/tmp/x.json", "--recompute"])
+            ["gettrend", "--json", "/tmp/x.json", "--recompute"])
         self.assertEqual(unknown, ["--json", "/tmp/x.json", "--recompute"])
 
     def test_extreme_accepts_single_code(self) -> None:
         """`extreme --code` 要由 argparse 吃下，不能漏进 extra 变成子进程参数错。"""
         a = run.build_parser().parse_args(
-            ["extreme", "--code", "002096", "--date", "2026-11-03"])
+            ["getextreme", "--code", "002096", "--date", "2026-11-03"])
         self.assertEqual(a.code, "002096")
         self.assertEqual(a.date, "2026-11-03")
         self.assertEqual(a.extra, [])
         self.assertTrue(run.build_parser()
-                        .parse_args(["extreme", "--code", "sz002096"]).code)
+                        .parse_args(["getextreme", "--code", "sz002096"]).code)
 
     def test_calendar_is_not_a_subcommand(self) -> None:
         """日历不再单列：它只是全流程的第 0 步，单列只会让人不知道怎么用。
@@ -531,11 +531,18 @@ class ParserTest(unittest.TestCase):
         self.assertNotIn("calendar", p._subparsers._group_actions[0].choices)
 
     def test_web_debug_default_on(self) -> None:
-        """`run.py web` 默认等同旧 `--debug`；要关得显式 --no-debug。"""
+        """`run.py runweb` 默认等同旧 `--debug`；要关得显式 --no-debug。"""
         p = run.build_parser()
-        self.assertTrue(p.parse_args(["web"]).debug)
-        self.assertTrue(p.parse_args(["web", "--debug"]).debug)
-        self.assertFalse(p.parse_args(["web", "--no-debug"]).debug)
+        self.assertTrue(p.parse_args(["runweb"]).debug)
+        self.assertTrue(p.parse_args(["runweb", "--debug"]).debug)
+        self.assertFalse(p.parse_args(["runweb", "--no-debug"]).debug)
+
+    def test_old_command_names_still_map(self) -> None:
+        """旧名 `web` / `trend` / `extreme` → 新名，映射发生在 `main()` 解析之前；
+        帮助里只出现新名（`build_parser()` 直连解析不认旧名，命令行入口是 `main()`）。"""
+        self.assertEqual(run._CMD_RENAMES,
+                         {"web": "runweb", "trend": "gettrend",
+                          "extreme": "getextreme"})
 
     def test_all_is_full_pipeline(self) -> None:
         """全流程 = 日历 → 选股 → 周期 → 质量 → 顶部 → 大势，默认不含看板。"""
