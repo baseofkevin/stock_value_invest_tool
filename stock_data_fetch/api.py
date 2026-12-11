@@ -432,7 +432,8 @@ def _segment_groups(hub, domain: str, todo: list[str], need: Need, now, out: Bat
 
 
 def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
-                now: dt.datetime | None = None, force: bool = False) -> Batch:
+                now: dt.datetime | None = None, force: bool = False,
+                rounds: int = 3) -> Batch:
     """组级批量预取：把**整批**一次交给源（westock MCP 的 `data_kline` 40 只/请求）。
 
     为什么需要它（2026-11-15）：`ensure` 的语义是"单只股票的覆盖/补洞/加锁"，
@@ -555,7 +556,7 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
         else:
             sub = replace(need, start=seg_start, end=seg_end)
         try:
-            got, spec = _fetch_split(rtr, domain, codes, sub)
+            got, spec = _fetch_split(rtr, domain, codes, sub, rounds=rounds)
         except Exception as e:                       # noqa: BLE001 - 单组失败收进 failed
             # **不能让它抛出去**（2026-11-15 踩到）：`ensure_bulk` 的契约是
             # "能取多少取多少"，调用方（kline_screen 的 [4/6] 阶段）靠 `failed`
@@ -803,7 +804,7 @@ def _span_bars(cal, start, end, need: Need) -> int:
 
 
 def _fetch_split(rtr: R.Router, domain: str, codes: list[str], need: Need,
-                 *, depth: int = 0):
+                 *, depth: int = 0, rounds: int = 3):
     """整批取一次；**大面积丢码**时把缺的拆半再取（最多 2 层）。
 
     为什么不是"整批重试 + 冷却"（`router._fetch_with_retry` 的做法）：服务端限频的
@@ -813,13 +814,14 @@ def _fetch_split(rtr: R.Router, domain: str, codes: list[str], need: Need,
     为什么只对"大面积"拆：少数几只没回多半是停牌/次新，再问一次还是空。
     不设比例阈值的话，3000 只停牌股会变成 3000 次重取，比不重试更糟。
     """
-    got, spec = rtr.fetch(domain, codes, need)
+    got, spec = rtr.fetch(domain, codes, need, rounds=rounds)
     missing = [c for c in codes if c not in got.rows]
     if not missing or depth >= 2 or len(missing) * 2 < len(codes):
         return got, spec
     half = max(1, len(missing) // 2)
     for i in range(0, len(missing), half):
-        part, _ = _fetch_split(rtr, domain, missing[i:i + half], need, depth=depth + 1)
+        part, _ = _fetch_split(rtr, domain, missing[i:i + half], need,
+                               depth=depth + 1, rounds=rounds)
         got.extend(part)
     return got, spec
 

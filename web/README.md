@@ -1,7 +1,9 @@
 # web — results.db 的本地看板（Flask + Chart.js）
 
-把 `results.db` 渲染成一组页面：批次总览、五个工具的结论页、综合评估、冷热极点、
-A股大势历史、个股合并页。**只读**——网站不写库，工具照旧把结果写进去，刷新页面即最新。
+把 `results.db` 渲染成一组页面：批次总览、五个工具的结论页、综合评估、超级成长、
+冷热极点、A股大势历史、个股合并页。**只读**——工具照旧把结果写进去，刷新页面即最新；
+唯一的写是两处**人在页面上产生的**东西：`excluded`（排除名单）与 `growth_note`
+（读财报的笔记），都不落盘就白写了。
 
 ```bash
 ./run.py web                  # 常用入口；默认 127.0.0.1:5000 + debug
@@ -34,8 +36,11 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
   的 `_migrate`）。
 - `tests/test_web.py` 里有 `TestReadOnly` 专门守着这条（2 项）。
 
-**例外只有一处：`/exclude`。** 选股页的「排除」要把票记下来，必须落地，
-于是 `results.db` 里多一张 `excluded` 表（`symbol` 主键 + `name` + `created_at`）：
+**例外只有两处：`/exclude` 与 `/growth/note`。** 都是"不落地就没了"的人工内容，
+重跑工具算不出来：
+
+1. **`/exclude`**：选股页的「排除」要把票记下来，`results.db` 里多一张 `excluded`
+   表（`symbol` 主键 + `name` + `created_at`）：
 
 - 写只走 `connect_rw()`：一次 UPSERT / DELETE，写完立刻关。WAL 下写不挡读，
   工具那边该写还写。
@@ -44,7 +49,19 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 - 表不存在（老库、从没排过）时读的一侧按空处理，页面照常开；
   建表发生在第一次点「排除」的时候。
 
-## 页面地图（18 条路由）
+2. **`/growth/note`**（2026-12-11 加）：读财报的笔记。**SQL 不在 `db.py`，
+  在 `stock_super_growth/store.py`**——这张表连同 `growth_result` / `growth_report`
+   都是那个包建的，`db.py` 只把 `growth_save_note()` 五行的薄壳（
+   `growth_connect()` / `growth_seasons()` / `growth_rows()` …）透传过去。
+
+- 写只走 `growth_connect()`（同一个 `connect_rw()` 路径），一次 UPSERT 立刻关。
+- 只写 `growth_note` 一张；`growth_result` / `growth_report` 由 `getfinancial` 独占。
+- 名单外的 `(period, symbol)` 一律 404（`growth_has_row()` 先判），不让页面
+  变成"任意键值都能写"的入口；正文上限 20 万字符，超了 413。
+- 为什么笔记不进 `shared.db`：那是数据层的地盘（原则四），所以按用户 2026-12-11
+  的取舍放结果库，`ARCHITECTURE.md` §6 记了这笔账。
+
+## 页面地图（22 条路由）
 
 | 路由 | 页面 | 数据来源 | 备注 |
 |---|---|---|---|
@@ -59,6 +76,10 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/top` | 顶部 | `top_result` | 距 250 日高点的横条 + 四因子状态矩阵 |
 | `/review` | 评估 | `db.merged()` + `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算；「提示」列的订单那条复用 `finance` 里的合同负债 |
 | `/extreme` | 冷热极点 | `shared.db` 的 `price` / `index_price` + `results.db.price_stat` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
+| `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块），有数据 302 到最新季 |
+| `/growth/<period>` | 同上 | `growth_result` + `growth_report` + `growth_note` | 报告期（`2026-09-30`）；不是表里的季就 404，不静默退回最新 |
+| `/growth/pdf/<id>` | — | `growth_report.path` → 磁盘 | `send_file(conditional=True)`，浏览器内置阅读器；路径不在 `report_root` 内就 403（防目录穿越） |
+| `/growth/note` | — | 写/读 `results.db.growth_note` | `?period=&symbol=` GET 取正文；POST 存正文；名单外 404、超 20 万字符 413、`no-store` |
 | `/trend` | A股大势 | `results.db.market_regime` + `shared.db.market_index_week` / `market_index_day` | 全量历史表 + 量能曲线（周/日两个视图，各自可翻历史区间） |
 | `/trend/week.json` | 同上 | `shared.db.market_index_week` | 周视图翻页/换跨度/跳日期时按需取的一段（JSON） |
 | `/trend/day.json` | 同上 | `shared.db.market_index_day` | 日视图翻页/换跨度/跳日期时按需取的一段（JSON） |
@@ -68,8 +89,8 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/dataflow` | 代码流程 | 仓库根目录的 `dataflow.html` | 图由 `scripts/gen_dataflow.py` 生成；**只读根目录那一份**，不往 `static/` 存副本（副本最容易忘记更新） |
 | `/dataflow` | 代码执行流程 | 仓库根的 `dataflow.html` | 同上，补另一个配色的浮标 |
 
-导航（`nav`，10 项，写在 `context_processor` 里）：
-首页 / 选股 / 周期 / 质量 / 估值 / 顶部 / 评估 / A股大势 / 冷热极点 / 原书学习。
+导航（`nav`，11 项，写在 `context_processor` 里）：
+首页 / 选股 / 周期 / 质量 / 估值 / 顶部 / 评估 / **超级成长** / A股大势 / 冷热极点 / 原书学习。
 
 `/` 与 `/dataflow` **不在**导航里：前者只是跳转，后者是"给自己看的流程图"。
 高亮判据是 `request.path == href` 或 `request.path.startswith(href)`
@@ -437,14 +458,15 @@ mtime 一变缓存自然失效，不用手工清。
 web/
   __init__.py        11 行，导出 create_app / main
   __main__.py        4 行，python3 -m web 的入口
-  app.py           应用工厂 + 18 条路由 + 格式化工具
-  db.py            1228 行：所有 SQL 与页面数据组装（**路由里不写 SQL**）
+  app.py           1288 行：应用工厂 + 22 条路由 + 格式化工具
+  db.py            1391 行：所有 SQL 与页面数据组装（**路由里不写 SQL**）
+                    末尾 100 行是超级成长的薄壳（SQL 在 stock_super_growth/store.py）
   report.py         实时渲染单股报告：子进程隔离 + 按代码指纹缓存
   render_worker.py  子进程入口（python3 render_worker.py <tool> ← stdin JSON）
   review.py          14 行：兼容层，规则已搬到 stock_review_assess/
-  templates/        19 个 Jinja 模板（1 个壳 + 18 个整页/片段）
+  templates/        20 个 Jinja 模板（1 个壳 + 19 个整页/片段）
   static/           style.css / chart.umd.min.js / chart-filter.js /
-                    stock-jump.js / price-history.js / 书页 HTML
+                    stock-jump.js / price-history.js / growth-note.js / 书页 HTML
 ```
 
 模板分两类：`base.html` 是所有页面的壳（顶栏 + 导航 + 《股市真规则》五条规则 +
@@ -546,9 +568,12 @@ db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML�
    搬回模块之后那条断言连同副本一起删了——**改阈值只改 `rules.py` 一处**。
 6. **`/book` 依赖一个 5.5MB 的生成文件**。仓库里没有这个文件时该页 404，
    导航里那一项照样在。
-7. **除了「排除」那一个开关，没有别的写操作**；也没有登录和分页。
+7. **除了「排除」与「笔记」两处，没有别的写操作**；也没有登录和分页。
    `/batches` 最多 52 批、`/extreme` 一次拉一天的全市场（约 5500 行），
    图表靠前端过滤（`chart-filter.js`）。
+8. **笔记没有版本历史**：`growth_note` 一行一版（`updated_at` 只留最后一次），
+   覆盖就是覆盖。草稿在浏览器 `localStorage` 里，换机器看不到——
+   这是"实时保存"换来的代价，想留历史得自己往 `notes/` 里存。
 
 ## 测试
 
@@ -557,30 +582,38 @@ cd /home/kevin/MyData/stock_value_invest_tool
 STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 ```
 
-**149 项，2026-12-07 实跑全绿**（`tests/test_web.py`，不是一个包内的 tests 目录）。
+**179 项，2026-12-11 实跑全绿**（`tests/test_web.py`，不是一个包内的 tests 目录）。
 按类拆开：
 
 | 类 | 项数 | 盯什么 |
 |---|---|---|
-| `TestExtremePage` | 15 | 五种 `shape`、排序白名单、区间筛选、坏值排最后 |
-| `TestNavAndLinks` | 10 | 10 项导航、高亮、链接不 404 |
+| `TestReviewRules` | 31 | 综合评估规则本身（借 `from web import review` 引，规则在 `stock_review_assess/`） |
+| `TestExtremePage` | 16 | 五种 `shape`、排序白名单、区间筛选、坏值排最后 |
+| `TestStockReports` | 12 | gzip payload 解压、`?run=` 定位、缺失时 404 |
+| `TestPages` | 11 | 五个工具页能开、空库不炸 |
+| `TestGrowthPage` | 11 | **超级成长**：空状态、选季、名单与门槛、笔记写读、`/pdf` 出流与目录穿越、读页面不建表 |
 | `TurnoverSeriesTest` | 9 | 三条线逐周重算、窗口不足、`partial_index`、**与 `rules` 常量对齐** |
+| `TestNavAndLinks` | 9 | 11 项导航、高亮、链接不 404 |
+| `TestExclude` | 8 | 「排除」开关（唯一那处写库的边界） |
 | `TestBatches` | 8 | 批次分组、缺步提示、`n_tools/4` |
-| `TestStockReports` | 8 | gzip payload 解压、`?run=` 定位、缺失时 404 |
-| `TestPages` | 7 | 五个工具页能开、空库不炸 |
-| `DemandSuffixTest` | 5 | 合同负债限定语的 6 种措辞与门限 |
-| `TestRegimeBanner` | 4 | 横幅三路/缺一路/表不存在 |
+| `WeekWindowTest` | 6 | 周线区间浏览：四种口子、滚动线向左多取一个窗口 |
 | `TestStockDetail` | 6 | 个股页五边并排、`?focus=` |
+| `TestReviewFundamentalBottom` | 6 | 「基本面底」列：位置、确认/恶化/未确认、实时重算、三组读数、供需已下线 |
+| `TestBatchFollow` | 6 | 批次跟着人走：cookie 记住/清掉/过期退回最新 |
+| `TestRegimeBanner` | 5 | 横幅三路/缺一路/表不存在 |
+| `TestFridayBatches` | 5 | 正式批次只认周五基准日 |
+| `DemandSuffixTest` | 5 | 合同负债限定语的 6 种措辞与门限 |
+| `DaySeriesTest` | 5 | 日线视图：区间、分位按自己的 252 天算 |
+| `TestRegimeHistory` | 4 | 闭区间筛选、卡片不受筛选影响 |
 | `TestLabels` | 4 | 状态词 → 中文 / 色调 |
 | `TestReviewPage` | 3 | 综合评估页能开 |
 | `ContractLiabilityTest` | 3 | 合同负债取数与同比 |
-| `TestRegimeHistory` | 2 | 闭区间筛选、卡片不受筛选影响 |
-| `TestReadOnly` | 2 | **不写库** |
+| `TestReadOnly` | 2 | **不写库**（页面 GET 不改库文件大小与 mtime） |
 | `AnnotationStateTest` | 2 | 垄断性标注降级 |
 | `TestStockHistorySections` | 1 | 去掉的"历次结果"没有回来 |
-| `TestReviewRules` | 26 | 综合评估规则本身（借 `from web import review` 引，规则在 `stock_review_assess/`） |
 | `TestReviewQvTips` | 1 | Q / V 两格的悬停真的挂上了（渲染层漏 `data-tip` 时页面看着一切正常） |
-| `TestReviewFundamentalBottom` | 6 | 「基本面底」列：位置、确认/恶化/未确认、实时重算、三组读数、供需已下线 |
 
-合计 280（`python3 -m unittest discover -s tests -t .` 跑的是 `tests/` 整个目录）。每个用例在 `setUp()` 里 `tempfile.mkdtemp()` 造一个临时 `results.db`
+合计 317（`python3 -m unittest discover -s tests -t .` 跑的是 `tests/` 整个目录）。
+每个用例在 `setUp()` 里 `tempfile.mkdtemp()` 造一个临时 `results.db`
 并把 `STOCK_RESULTS_DB` 指过去，不碰仓库里那两份真库；`tearDown()` 复原环境变量。
+`TestGrowthPage` 还额外把 `STOCK_REPORT_DIR` 指到临时目录（PDF 那份也要造）。

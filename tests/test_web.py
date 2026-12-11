@@ -1454,7 +1454,7 @@ class TestNavAndLinks(WebCase):
         html = self.client().get("/review").get_data(as_text=True)
         self.assertEqual(self.nav_labels(html),
                          ["首页", "选股", "周期", "质量", "估值", "顶部", "评估",
-                          "A股大势", "冷热极点", "原书学习"])
+                          "超级成长", "A股大势", "冷热极点", "原书学习"])
         self.assertNotIn("运行记录", html)
 
     def test_book_page_is_served_whole_with_back_home(self):
@@ -2682,6 +2682,196 @@ class TestBatchFollow(WebCase):
         self._two_batches()
         resp = client.get("/select")
         self.assertNotIn("batch_date=", resp.headers.get("Set-Cookie", ""))
+
+
+class TestGrowthPage(WebCase):
+    """超级成长页（2026-12-11 加）：按财报季导航、PDF 出流、笔记实时保存。
+
+    这一页是看板**第二处会写库**的地方（第一处是 `/exclude`），所以除了正常渲染，
+    还要守住五条边界：名单外的票不能写、超长正文 413、脏参数 404、
+    读页面不建表、`path` 跑出报告目录时不许出流（那是任意文件读取）。
+    """
+
+    PERIOD = "2026-09-30"
+    SYMBOL = "sz000762"
+
+    def setUp(self):
+        super().setUp()
+        self._old_dir = os.environ.get("STOCK_REPORT_DIR")
+        self.report_root = Path(self.tmp) / "reports"
+        self.report_root.mkdir(exist_ok=True)
+        os.environ["STOCK_REPORT_DIR"] = str(self.report_root)
+
+    def tearDown(self):
+        if self._old_dir is None:
+            os.environ.pop("STOCK_REPORT_DIR", None)
+        else:
+            os.environ["STOCK_REPORT_DIR"] = self._old_dir
+        super().tearDown()
+
+    def _seed(self, *, pdf: bool = True) -> int:
+        """一季两只票：一只带当期 PDF，一只没有（"还没下 / 巨潮没给"）。"""
+        from stock_super_growth import store as grow
+        conn = grow.connect(self.db_path)
+        try:
+            grow.replace_season(conn, self.PERIOD, [
+                {"symbol": self.SYMBOL, "name": "西藏矿业", "industry": "有色",
+                 "rev_yoy_q": 63.5, "cut_yoy_q": 128.4,
+                 "rev_q": 2.1e8, "cut_q": 3.4e7, "cut_ttm": 1.1e8,
+                 "mv_yi": 180.3, "close": 21.4},
+                {"symbol": "sh600519", "name": "贵州茅台", "industry": "白酒",
+                 "rev_yoy_q": 41.2, "cut_yoy_q": -12.0,
+                 "rev_q": 4.1e10, "cut_q": 2.0e10, "cut_ttm": 8.9e10,
+                 "mv_yi": 18200.0, "close": 1453.9},
+            ])
+            if not pdf:
+                return 0
+            path = self.report_root / "2026-09-30" / "sz000762_西藏矿业_2026年三季报.pdf"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"%PDF-1.4\n% test\n")
+            grow.save_reports(conn, [{
+                "period": self.PERIOD, "symbol": self.SYMBOL, "role": "base",
+                "kind": "三季报", "title": "2026年第三季度报告",
+                "ann_id": "1223456789", "url": "http://static.cninfo.com.cn/x.PDF",
+                "path": str(path), "bytes": path.stat().st_size}])
+            row = conn.execute("select id from growth_report").fetchone()
+            return int(row[0])
+        finally:
+            conn.close()
+
+    # ---------------------------------------------------------------- 页面
+
+    def test_empty_state_tells_how_to_run(self):
+        """从没跑过 getfinancial：一句"为什么它不在 all 里" + 该敲的命令，不是 404。"""
+        html = self.client().get("/growth").get_data(as_text=True)
+        self.assertIn("还没有任何财报季的扫描结果", html)
+        self.assertIn("./run.py getfinancial", html)
+        self.assertIn("不在", html)
+
+    def test_index_redirects_to_latest_season(self):
+        self._seed()
+        resp = self.client().get("/growth")
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(resp.headers["Location"].endswith(f"/growth/{self.PERIOD}"))
+
+    def test_season_page_renders_rows_and_gate(self):
+        self._seed()
+        html = self.client().get(f"/growth/{self.PERIOD}").get_data(as_text=True)
+        self.assertIn("2026年三季报", html)                  # 与文件名同一句
+        self.assertIn("西藏矿业", html)
+        self.assertIn("贵州茅台", html)
+        self.assertIn("两条都要 ≥ 40%", html)                 # 与 /review 的「或」分开写明
+        self.assertIn("128.4", html)                          # 扣非同比
+        # 没有 PDF 的那只也要在表里（名单是判定出来的，不是下载出来的）
+        self.assertIn("—", html)
+
+    def test_unknown_period_and_bad_params_are_404(self):
+        self._seed()
+        client = self.client()
+        for url in ("/growth/2026-06-30",      # 合法写法、这一季没跑
+                    "/growth/2026-09-29",      # 不是报告期末
+                    "/growth/2026Q3",          # 写法不对
+                    "/growth/pdf",             # 少一段
+                    "/growth/pdf/99"):         # 没这条索引
+            with self.subTest(url=url):
+                self.assertEqual(client.get(url).status_code, 404)
+
+    def test_note_roundtrip_and_is_not_cached(self):
+        self._seed()
+        client = self.client()
+        payload = {"period": self.PERIOD, "symbol": self.SYMBOL,
+                   "body": "单季营收 2.1 亿，扣非 3400 万。锂价见底？"}
+        resp = client.post("/growth/note", json=payload)
+        self.assertEqual(resp.status_code, 200)
+        saved = resp.get_json()
+        self.assertTrue(saved["ok"])
+        self.assertEqual(saved["chars"], len(payload["body"]))
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+
+        got = client.get(f"/growth/note?period={self.PERIOD}&symbol={self.SYMBOL}")
+        self.assertEqual(got.status_code, 200)
+        self.assertEqual(got.headers["Cache-Control"], "no-store")
+        self.assertEqual(got.get_json()["body"], payload["body"])
+
+        # 页面上的字数跟着走（抽屉自己那份由 JS 更新，行内按钮这份是服务端渲染的）
+        html = client.get(f"/growth/{self.PERIOD}").get_data(as_text=True)
+        self.assertIn(f"{saved['chars']} 字", html)
+
+    def test_note_outside_the_list_is_refused(self):
+        """名单外的 (period, symbol) 不许写——不留孤儿笔记，也不让接口变成任意 KV 存储。"""
+        self._seed()
+        client = self.client()
+        for payload in ({"period": self.PERIOD, "symbol": "sh600000", "body": "x"},
+                        {"period": "2026-06-30", "symbol": self.SYMBOL, "body": "x"},
+                        {"period": self.PERIOD, "symbol": "600519", "body": "x"}):
+            with self.subTest(payload=payload):
+                self.assertEqual(
+                    client.post("/growth/note", json=payload).status_code, 404)
+
+    def test_note_too_long_is_413(self):
+        self._seed()
+        client = self.client()
+        body = "长" * 200_001
+        resp = client.post("/growth/note",
+                           json={"period": self.PERIOD, "symbol": self.SYMBOL,
+                                 "body": body})
+        self.assertEqual(resp.status_code, 413)
+        self.assertFalse(resp.get_json()["ok"])
+
+    # ---------------------------------------------------------------- PDF
+
+    def test_pdf_is_served_for_the_browser_reader(self):
+        rid = self._seed()
+        resp = self.client().get(f"/growth/pdf/{rid}")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers["Content-Type"], "application/pdf")
+        self.assertTrue(resp.get_data().startswith(b"%PDF"))
+        resp.close()
+
+    def test_pdf_missing_on_disk_is_404(self):
+        """库里有索引、磁盘上那份没了（删了 / 换了机器）：404，不是 500。
+
+        页面提示拿不到——`error.html` 只有 `code` + 一句固定文案（见
+        `web/README.md` 的"已知边界"），`abort(description=...)` 那条只有日志有用。
+        """
+        rid = self._seed()
+        (self.report_root / "2026-09-30"
+         / "sz000762_西藏矿业_2026年三季报.pdf").unlink()
+        self.assertEqual(self.client().get(f"/growth/pdf/{rid}").status_code, 404)
+
+    def test_pdf_outside_report_root_is_refused(self):
+        """库里 `path` 被改成报告目录之外的文件：不许出流（任意文件读取）。"""
+        from stock_super_growth import store as grow
+        outside = Path(self.tmp) / "secret.pdf"
+        outside.write_bytes(b"%PDF-1.4\n")
+        rid = self._seed()
+        conn = grow.connect(self.db_path)
+        try:
+            conn.execute("update growth_report set path=? where id=?", (str(outside), rid))
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(self.client().get(f"/growth/pdf/{rid}").status_code, 404)
+
+    # ---------------------------------------------------------------- 只读
+
+    def test_reading_pages_does_not_create_tables(self):
+        """`/growth` 的读页面不许建表：页面只读，建表归 `getfinancial`。"""
+        import sqlite3
+        self.client()                              # 造演示数据（不含 growth_*）
+        before = Path(self.db_path).stat()
+        html = self.client(with_data=False).get("/growth").get_data(as_text=True)
+        self.assertIn("还没有任何财报季的扫描结果", html)
+        after = Path(self.db_path).stat()
+        self.assertEqual(before.st_size, after.st_size)
+        self.assertEqual(before.st_mtime_ns, after.st_mtime_ns)
+        conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
+        try:
+            names = {r[0] for r in conn.execute(
+                "select name from sqlite_master where type='table'")}
+        finally:
+            conn.close()
+        self.assertFalse({"growth_result", "growth_report", "growth_note"} & names)
 
 
 if __name__ == "__main__":

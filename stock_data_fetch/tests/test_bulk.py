@@ -83,13 +83,18 @@ class RecordingRouter:
 
     def __init__(self, bar_for, drop_first=False, raise_on=None):
         self.calls: list[tuple[list[str], object]] = []
+        self.rounds: list[int] = []
         self.bar_for = bar_for
         self.drop_first = drop_first
         self.raise_on = raise_on or (lambda syms: False)
         self.spec = sources.get("westock")
 
-    def fetch(self, domain, codes, need):
+    def fetch(self, domain, codes, need, *, rounds=3):
+        # `rounds` 必须跟着真 `Router.fetch` 的签名走（2026-12-11 加：`warm_market`
+        # 传 `rounds=1` 关掉重试/冷却）。桩不认这个 kwarg，`_fetch_split` 会抛
+        # TypeError、被 `ensure_bulk` 当成"上游没回"，症状是 `calls` 恒为 0。
         self.calls.append((list(codes), need))
+        self.rounds.append(rounds)
         if self.raise_on(codes):
             raise RuntimeError("假装上游这次没回（偶发）")
         got = sources.Got()

@@ -1300,3 +1300,92 @@ def union_symbols(conn, date: str | None = None) -> list[dict]:
             if not item.get("name") and r.get("name"):
                 item["name"] = r["name"]
     return sorted(seen.values(), key=lambda x: x["symbol"])
+
+# ---------------------------------------------------------------- 超级成长
+
+#: 这三张表归 `stock_super_growth` 所有，读法（连同"哪几列、怎么联表"）也写在那边。
+#: 这里只做一层薄壳：路由不写 SQL，模块不知道看板存在——依赖方向还是 web → 模块。
+#: 唯一的例外是 `growth_save_note()`：它是看板**第二张**会写的表（第一张是
+#: `excluded`），见 `ARCHITECTURE.md` §6。
+
+def growth_connect(db: str | Path | None = None, *, create: bool = False):
+    """开一个 `results.db` 连接（行工厂 = `sqlite3.Row`，`store` 那套查询要用）。
+
+    库不存在时**照旧抛 `FileNotFoundError`**，让 `app.py` 那个
+    "先跑 ./run.py all" 的 500 页面兜住——不在这里悄悄建一个空库。
+
+    `create` 只在**写笔记**时为真：读页面不跑 DDL，页面才是真的只读
+    （`tests/test_web.py::TestReadOnly` 守着这条）。表都还没建的时候
+    （从没跑过 `getfinancial`）由 `_growth_read()` 兜成空值，不是 500。
+    """
+    from stock_super_growth import store as growth_store
+    p = Path(db or RESULTS_DB)
+    if not p.exists():
+        raise FileNotFoundError(p)
+    return growth_store.connect(p, create=create)
+
+
+def _growth_read(fn, empty, *args, db: str | Path | None = None):
+    """跑一个只读查询；表不存在（还没跑过 getfinancial）时给 `empty`。
+
+    判的是 `OperationalError` 而不是 `sqlite3.OperationalError` 的 message：
+    老库缺 `growth_*` 三张表就是 "no such table"，其余 OperationalError
+    （锁超时等）也是同一类"这会儿读不了"，一律按空处理比 500 页体面。
+    """
+    from stock_super_growth import store as growth_store
+    conn = growth_connect(db)
+    try:
+        return fn(conn, *args)
+    except sqlite3.OperationalError:
+        return empty
+    finally:
+        conn.close()
+
+
+def growth_seasons(db: str | Path | None = None) -> list[dict]:
+    """导航用的财报季列表（新→旧），每项带命中数 / 已下 PDF 数 / 已写笔记数。"""
+    from stock_super_growth import store as growth_store
+    return _growth_read(growth_store.seasons, [], db=db)
+
+
+def growth_season(period: str, db: str | Path | None = None):
+    """一季的统计（命中数等）；这一季没跑过 → `None`。"""
+    from stock_super_growth import store as growth_store
+    return _growth_read(growth_store.season_stat, None, period, db=db)
+
+
+def growth_rows(period: str, db: str | Path | None = None) -> list[dict]:
+    """一季的全部命中行（含两份 PDF 的指针、笔记字数；正文另取）。"""
+    from stock_super_growth import store as growth_store
+    return _growth_read(growth_store.rows, [], period, db=db)
+
+
+def growth_report(rid: int, db: str | Path | None = None):
+    """一条 PDF 索引。`/growth/pdf/<id>` 拿它决定端哪个文件。"""
+    from stock_super_growth import store as growth_store
+    return _growth_read(growth_store.report, None, rid, db=db)
+
+
+def growth_note(period: str, symbol: str, db: str | Path | None = None) -> dict:
+    """读一条笔记。表不在 / 从没写过时给 `store.note()` 同一个空形状，页面只认一套键。"""
+    from stock_super_growth import store as growth_store
+    empty = {"period": str(period), "symbol": str(symbol), "body": "",
+             "chars": 0, "updated_at": None}
+    return _growth_read(growth_store.note, empty, period, symbol, db=db)
+
+
+def growth_save_note(period: str, symbol: str, body: str,
+                     db: str | Path | None = None) -> dict:
+    """保存一条读财报笔记。**这是看板唯一新增的写操作**（自动保存每 1.5 秒最多一次）。"""
+    from stock_super_growth import store as growth_store
+    conn = growth_connect(db, create=True)
+    try:
+        return growth_store.save_note(conn, period, symbol, body)
+    finally:
+        conn.close()
+
+
+def growth_has_row(period: str, symbol: str, db: str | Path | None = None) -> bool:
+    """这一季名单里有没有这只票（笔记写入前的闸）。"""
+    from stock_super_growth import store as growth_store
+    return _growth_read(growth_store.has_row, False, period, symbol, db=db)

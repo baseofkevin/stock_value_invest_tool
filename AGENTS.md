@@ -14,7 +14,7 @@
 
 | 这段代码在干什么 | 该放哪 | 不许放哪 |
 |---|---|---|
-| 发 HTTP / 解析上游返回 | `stock_data_fetch/`（个股 `hub.py` + `sources/`，市场级 `market.py`） | 任何 `stock_*` 模块包里 |
+| 发 HTTP / 解析上游返回 | `stock_data_fetch/`（个股 `hub.py` + `sources/`，市场级 `market.py`，公告 PDF 走 `cninfo.py`） | 任何 `stock_*` 模块包里 |
 | 从上游数据算结论（指标 / 档位 / 评分 / 摘要） | 对应模块包内（`rules.py` / `metrics_*.py` / `stat.py` / `review.py`），**纯函数、不连库** | `web/db.py` |
 | 决定"要不要联网取、取多少、写库" | 数据层 `api.py` / `hub.py`，或旁路包自己的 `cli.py` | 路由里 |
 | 页面要哪些数字、怎么排列 | `web/db.py`（取数） + `web/templates/`（画） | `web/app.py` 里写 SQL |
@@ -24,7 +24,7 @@
 
 1. **这段代码发请求了吗？** 发了 → 必须在 `stock_data_fetch/`（唯一例外：`scripts/` 下的一次性脚本，见 §6 例外表）。
 2. **是在算还是在画？** 算 → 模块包内纯函数，入参是行、出参是结论、能单测；画 → `web/templates/`。
-3. **我要写哪个库？** `shared.db` 只有数据层（原件 + `coverage`/`watermark`/`meta` 三本账，同事务）和两个旁路包（各自的 `market_*` / `price`）能写；`web` 只许写 `results.db.excluded` 一张。
+3. **我要写哪个库？** `shared.db` 只有数据层（原件 + `coverage`/`watermark`/`meta` 三本账，同事务）和两个旁路包（各自的 `market_*` / `price`）能写；`web` 只许写 `results.db` 的两张人工表：`excluded` 与 `growth_note`。
 
 ## 3. 五条红线（§5 三笔旧账换来的，别再欠第四笔）
 
@@ -45,12 +45,14 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 # ② 路由里没有 SQL：应零命中
 grep -rn "SELECT \|INSERT \|UPDATE " web/app.py
 
-# ③ 七套测试全绿（看板 / run.py / 跨模块 + 六个工具包）
+# ③ 九套测试全绿（看板 / run.py / 跨模块 + 八个工具包）
 python3 -m unittest discover -s tests -t .
 python3 -m stock_extreme_point.tests && python3 -m stock_data_fetch.tests
 python3 -m stock_kline_screen.tests && python3 -m stock_judge_top.tests
+python3 -m stock_super_growth.tests
 (cd stock_cycle_elastic && python3 -m unittest discover -s tests -t .)
 (cd stock_quality_screen && python3 -m unittest discover -s tests -t .)
+(cd stock_valuation_screen && python3 -m unittest discover -s tests -t .)
 ```
 
 **测试红了不许交付**，也不许用"跟这次改动无关"绕过——先确认是不是你引起的，再解释。

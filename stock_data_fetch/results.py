@@ -466,12 +466,20 @@ def _warn(msg: str) -> None:
 #     同时 import 三个工具做不到（见 `web/report.py`）。
 #   * 旧行没有 `report_src`：看板退回这段 HTML，页面照常能看，只是不随代码更新。
 def pack_html(text: str | None) -> str:
-    """渲染好的报告 HTML → 可入 JSON 的紧凑串（gzip+base64）。"""
+    """渲染好的报告 HTML → 可入 JSON 的紧凑串（gzip+base64）。
+
+    `mtime=0`（2026-12-11 加）：`gzip.compress()` 默认把**当前时间**写进头 4 字节，
+    于是同一份内容的两次打包会得到不同字节——payload 不再是"内容的指纹"，
+    而且跨秒跑两次的结论比对会假失败（`stock_cycle_elastic/tests/test_cli.py::
+    test_bundle_snapshot_is_stable` 就这样偶发红过：同一份 bundle 跑两次，
+    只有 base64 里那几个字节不同）。固定 mtime 让打包变成纯函数。
+    """
     if not text:
         return ""
     import base64
     import gzip
-    return base64.b64encode(gzip.compress(text.encode("utf-8"), 6)).decode("ascii")
+    return base64.b64encode(
+        gzip.compress(text.encode("utf-8"), 6, mtime=0)).decode("ascii")
 
 
 def unpack_html(blob: str | None) -> str:
@@ -499,7 +507,9 @@ def pack_json(obj) -> str:
     import gzip
     try:
         raw = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
-        return base64.b64encode(gzip.compress(raw, 6)).decode("ascii")
+        # `mtime=0` 的理由同 `pack_html()`：入参相同 → 字节相同，比对才有意义。
+        return base64.b64encode(
+            gzip.compress(raw, 6, mtime=0)).decode("ascii")
     except (TypeError, ValueError):
         return ""
 

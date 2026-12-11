@@ -514,6 +514,47 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 升级/排错：先 `--recompute` 排除网络问题；四路数据源见
 `stock_market_trend/source.py` 顶部的注释（中证那一路是官方估值，滞后 1–2 个交易日）。
 
+### 超级成长（命令 `getfinancial`，别名 `growth`，独立包 `stock_super_growth`）
+
+财报季动作，**不在 `all` 里**：判全是**单季营收同比与单季扣非同比两条都 ≥ 40%**，
+筛完全市场后把当期原始财报 PDF 拉到本地，看板 `/growth` 按季读、逐只写笔记。
+
+```bash
+./run.py getfinancial                    # 最新已披露的财报季（按今天推：4/8/10 月底为限）
+./run.py getfinancial --period 2026Q3    # 指定财报季（也认 2026-09-30）
+./run.py getfinancial --no-pdf           # 只出名单，不下 PDF
+./run.py getfinancial --skip-fetch       # 不联网，只用库里现成的财报
+./run.py growth --period 2026Q3          # 同一个命令的别名写法，二选一
+```
+
+`growth` 只是 `getfinancial` 的别名；参数完全一致，命令词之后的参数原样透传。
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--period X` | 推出来的最新季 | `2026Q3` / `2026-09-30` 都认；不在两份之外就退 2 |
+| `--limit N` | 全池 | 只跑池子里前 N 只，调参用 |
+| `--skip-fetch` | 关 | 跳过取数，只重算 + 下 PDF（库里有数据时最快） |
+| `--no-pdf` | 关 | 跳过下载 |
+| `--force` | 关 | 财报重取、PDF 重下（默认文件在就完全不碰巨潮） |
+| `--prior` / `--no-retry` / `--dry-run` | — | 下上年同期 / 关掉补一轮 / 只打印不写库 |
+| `--pdf-dir` / `--results-db` / `--shared-db` | `data/reports` … | 换目录（等价的环境变量 `STOCK_REPORT_DIR` 等） |
+
+**为什么只取 6 期**（`finance.LIGHT_PERIODS`）：判定只要最新一行的两个同比字段，
+6 期是顺带算四季单季扣非用的。代价对比：6 期 ≈ 150 MB / 几分钟，
+43 期 ≈ 1 GB / 15~30 分钟。这**不会毒害别的工具**——`coverage.hit()` 是
+`cov.n >= need.min_points`，本包按实际深度记 `n=6`，质量（20 期）/周期（40 期）
+命中不了会自己补。数据层为此只开了一个口子 `finance.warm_market()`，
+`rounds=1`（不重试、不冷却），理由见 `stock_super_growth/README.md` §2。
+
+池子是 `shared.db.stock` 的沪深全 A（约 4900 只），**剔 ST/退市整理**（靠巨潮
+全市场清单的 `zwjc`——库里三个名称来源都把 ST 前缀剥了）、**剔金融**（三路并集）。
+次新不判：`list_date` 只覆盖 568/5031，靠它判会漏九成，"缺去年同期"自然落到
+「未核实」落选。
+
+跑挂了先看 `logs/run-*.log`：上游降级（`data_finance` 只回一两张表）会让那一季
+「未核实」变多，重跑一次就补上（覆盖命中的跳过）。名单是**整期替换**，
+PDF 幂等，一季跑三遍只有第一遍有流量。
+
 ### 冷热极点（命令 `extreme`，独立工具 `stock_extreme_point`）
 
 | 参数 | 说明 |
@@ -538,10 +579,11 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 
 ### `/dataflow`：代码执行流程那页（由脚本生成）
 
-看板一共有 **18 条路由**，其中 **10 项在导航里**（首页 / 选股 / 周期 / 质量 / 估值 / 顶部 /
-综合评估 / A股大势 / 冷热极点 / **`/book` 原书学习**），`/dataflow` 和
+看板一共有 **22 条路由**，其中 **11 项在导航里**（首页 / 选股 / 周期 / 质量 / 估值 / 顶部 /
+综合评估 / **超级成长** / A股大势 / 冷热极点 / **`/book` 原书学习**），`/dataflow` 和
 `/stock/<代码>`（从表格里点名称进去）**不在导航里**；另有 `/exclude`（排除一只票）、
-`/mvcap`（市值区间开关）和 `/trend/{week,day}.json` 三个非页面路由。
+`/mvcap`（市值区间开关）、`/trend/{week,day}.json` 两个 JSON 路由，以及超级成长那三个
+（`/growth/<季>` 选季、`/growth/pdf/<id>` 出 PDF、`/growth/note` 读写笔记）。
 
 `/dataflow` 是那份「数据从哪来、落哪张表、被哪条阈值筛」的说明书，首页 hero
 右上角那个入口就是它。

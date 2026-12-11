@@ -14,14 +14,18 @@
 ./run.py web     # 看结果
 ```
 
+财报季（4 月底 / 8 月底 / 10 月底）另跑一次 **`./run.py getfinancial`**：算全 A 的营收与扣非同比、
+筛出都 ≥40% 的，再把当年原始财报 PDF 拉到本地，看板「超级成长」按季读。它不进 `all`——
+跑一次共享库只多 150 MB 上下，但依赖「报告期」而非「交易日」，跟行情链不同频。
+
 裸跑 `./run.py` 只打印帮助；屏幕上只有进度条，**逐只失败与报表只进 `logs/run-<时间戳>.log`**。
 单跑一步、补跑某批、吃自己的 CSV、单只随手看、定时任务 → [`USAGE.md`](USAGE.md)。
 
 ## 结构
 
 选股是名单的源头（写 `select_result`）；周期 / 质量 / 估值 / 顶部批量时读同一基准日的名单，
-那天没跑选股就退 2。冷热极点、A股大势、综合评估不在链上——前者看某日全市场，
-后两者只做背景板与排序参考。
+那天没跑选股就退 2。冷热极点、A股大势、综合评估、超级成长不在链上——冷热极点看某日全市场，
+大势与综合评估只做背景板与排序参考，超级成长按**财报季**走（`getfinancial`），跟行情日历无关。
 
 | 模块 | 干什么 | 入口 |
 |---|---|---|
@@ -31,6 +35,7 @@
 | `stock_valuation_screen` | 估值与机构预期：V（历史分位 + 机构预期 + 现金底线综合）+ 目标价 / 预测 / 评级 + Q×V 结论 | `valuation` |
 | `stock_judge_top` | 顶部判断：动量 / 换手 / 业绩 / 量价四因子 | `top` |
 | `stock_review_assess` | 综合评估：赔率分排序（页面现算，不落库） | `review` |
+| `stock_super_growth` | 超级成长：财报季营收与扣非同比**都** ≥40%，并下当年原始财报 PDF | `getfinancial`（别名 `growth`） |
 | `stock_extreme_point` | 冷热极点：某日全市场价 / PE / PB / PS | `extreme` |
 | `stock_market_trend` | A股大势：趋势 / ERP 赔率 / 破净+量能 | `trend` |
 
@@ -40,7 +45,7 @@
 
 ## 文档与测试
 
-口径、阈值、踩过的坑都在各模块自己的 `README.md` 里（八个工具包 + `stock_data_fetch` + `web`）；
+口径、阈值、踩过的坑都在各模块自己的 `README.md` 里（九个工具包 + `stock_data_fetch` + `web`）；
 `notes/` 是投资笔记，`dataflow.html` 是生成物（`scripts/gen_dataflow.py`），别手改。
 
 Python 3.13，只有看板需要 Flask。各包自带离线测试：
@@ -49,8 +54,12 @@ Python 3.13，只有看板需要 Flask。各包自带离线测试：
 python3 -m stock_data_fetch.tests          # 数据层
 python3 -m stock_kline_screen.tests        # 选股
 python3 -m stock_judge_top.tests           # 顶部
+python3 -m stock_super_growth.tests        # 超级成长（56 条，不联网）
 python3 -m unittest discover -s tests -t . # 入口 / 看板 / 综合评估 / 大势
 ```
+
+其余四个包（周期 / 质量 / 估值 / 冷热极点）在自己的目录里跑 `discover`，
+九套全绿的清单在 `ARCHITECTURE.md` §4。
 
 备份、体检、清理：`./run.py backup`、`python3 -m stock_data_fetch.doctor`、
 `python3 -m stock_data_fetch.maintain --apply`（细节在 `USAGE.md`）。

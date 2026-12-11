@@ -27,6 +27,21 @@
 少要就补不回来），返回时再截到调用方要的期数。**深度由数据层保证，
 视野由调用方决定**。
 
+**唯一例外：市场级季度扫描（`warm_market`，2026-12-11 加）。**
+
+全市场 5000 只按 43 期拉一遍是 +1 GB、十几分钟，而"营收/扣非同比 ≥ 40%"
+这个判定**只需要最新一期那一行**（同比是上游直接给的字段，不是我们算的）。
+所以给"一次扫全市场、只为筛出一份名单"的场景开了一个浅口子：
+
+* 只向上游要 `LIGHT_PERIODS`（6 期）；
+* 覆盖账本按**实际拿到的深度**记（`n=6`）。
+
+**为什么这样不会掉进本文开头那个坑**：`coverage.hit()` 判的是
+`cov.n >= need.min_points`——拿**库里的深度**跟**消费者自己声明的门槛**比。
+所以浅库存只会让质量（20 期）/周期（40 期）判 miss、自己去补到 43 期，
+绝不会像"quality 先跑只有 20 期"那样被当成够用。这条依赖写在
+`coverage.hit` 里，改那边之前先回来看这段。
+
 **2. 空表必须有明确结局。**
 
 `api._pull()` 把空表当终态（无法区分"次新股/停牌"和"上游这次抽风"），
@@ -75,6 +90,29 @@ def need(target: str, periods: int | None = None, *, min_points: int = 1) -> N.N
     """
     want = int(periods or PERIODS)
     return N.want.finance(target, periods=max(want, PERIODS), min_points=min_points)
+
+
+LIGHT_PERIODS = 6
+"""市场级季度扫描的深度（`warm_market`）。**不是"够不够用"的妥协，是"要不要"的取舍。**
+
+6 期 = 最新一期 + 四季单季 + 去年同期。判"营收/扣非同比 ≥ 40%"只用最新一期
+（同比字段是上游直接给的），多要四季是为了还能顺手算单季扣非、将来加判据时
+不必重拉。要 43 期是为了周期弹性的 40 个周转率样本——那是周期页的事，
+不该让"扫一遍全市场找高增长"替它付这份存储与配额。
+
+按 5031 只估算：6 期约 **150 MB / 2~4 分钟**；43 期约 **1 GB / 15~30 分钟**。
+"""
+
+
+def market_need(target: str, periods: int = LIGHT_PERIODS) -> N.Need:
+    """市场级扫描的 `Need`：**不套 `max(periods, PERIODS)`**。
+
+    `min_points` 取 `periods` 本身（不是 1）：这份浅库存只该服务"要 6 期"的消费者。
+    抬高门槛的后果只是让别的工具重取（正确），压低门槛的后果是把 6 期当 43 期用
+    （模块头那个坑）。
+    """
+    p = max(1, int(periods))
+    return N.want.finance(target, periods=p, min_points=p)
 
 
 def pull(hub, symbol: str, *, periods: int | None = None, min_points: int = 1,
@@ -206,3 +244,30 @@ def warm(hub, symbols, *, periods: int | None = None,
     """
     nd = need(target or hub.target, periods, min_points=min_points)
     return api.ensure_bulk(hub, "finance", list(symbols), nd)
+
+
+def warm_market(hub, symbols, *, periods: int = LIGHT_PERIODS,
+                target: str | None = None, force: bool = False) -> api.Batch:
+    """全市场浅拉：只要最近 `periods` 期，给"季度扫一遍找高增长"用。
+
+    与 `warm()` 的两处差别，**都是有意**的：
+
+    * 走 `market_need()`，**不套 `max(periods, PERIODS)`**——这是唯一不按 43 期
+      取数的入口（为什么允许，见模块头"唯一例外"那一段）；
+    * `min_points = periods`：覆盖账本按实际深度记，别的工具要更深的会自己补。
+
+    仍然走 `api.ensure_bulk()`，所以锁、覆盖、节流、盘中闸、组级批量、逐只
+    独立事务一条都没绕开；`force=True` 清掉覆盖重取（换口径或补漏时用）。
+
+    **不返回异常**：`Batch` 的 `failed` 里是这次上游没给的票（停牌/次新/限频），
+    调用方按"缺数据 → 名单里标未核实"处理，不该让一只票拦停整轮扫描。
+
+    **`rounds=1`（不重试）也是有意**：`router` 的重试会先 `penalize` 冷却（30 秒起、
+    连续触发翻倍到 240/300 秒），而这里一批 40 只，缺表/停牌的票在每一批里都可能
+    出现一两只——整轮 120 多批，只要每批都罚一次冷却，扫描就会从"几分钟"变成
+    "一小时还没跑完"（2026-12-11 实测：40 只的小样本就吃了一次 240 秒冷却）。
+    对"扫一遍找高增长"来说，**个别票这次没取到就标未核实**，比让整轮卡着等冷却
+    合理得多；缺的票重跑一次 `--skip-fetch` 之外的自然会补（覆盖命中即跳过）。
+    """
+    nd = market_need(target or hub.target, periods)
+    return api.ensure_bulk(hub, "finance", list(symbols), nd, force=force, rounds=1)

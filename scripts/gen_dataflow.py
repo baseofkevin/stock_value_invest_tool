@@ -497,6 +497,57 @@ def s_trend():
                "rules.split_partial() 把它摘掉，改用上一完整周判，页面上画空心点标「未走完」"])
 
 
+# ---------------------------------------------------------------- ⑨ 旁路③
+def s_growth():
+    return Section(
+        "s9", "⑨", "旁路③：超级成长 stock_super_growth",
+        "按**财报季**扫全市场：两条同比都 ≥40% 的票 + 当期原文 PDF 落本地 + 页面写笔记 · "
+        "./run.py getfinancial [--period 2026Q3]",
+        nav="⑨ 旁路③", tone="bypass",
+        after="明细：各工具的口径与阈值",
+        rows=[
+            Row([
+                Block("股票池 pool.py", [
+                    ("b", "shared.db.stock（沪深 5031 只）"),
+                    ("b", "剔 ST / 退：巨潮清单的 zwjc"),
+                    ("b", "剔金融：is_financial ∪ 行业词 ∪ 名称词"),
+                    ("b", "次新不判：list_date 只覆盖 568 只"),
+                ], sub="约剩下 4900 只，纯函数可单测", tone="bypass"),
+                Block("取财报 warm_market()", [
+                    ("b", "finance：只要 6 期（LIGHT_PERIODS）"),
+                    ("b", "market_need() 不套 max(periods, 43)"),
+                    ("b", "rounds=1：不重试，不触发冷却"),
+                    ("b", "失败过半 → 隔 20s 只补这批"),
+                ], sub="6 期 ≈150MB/几分钟；43 期 ≈1GB/15~30 分", tone="bypass"),
+                Block("判定 screen.py", [
+                    ("b", "单季营收同比 ≥ 40%"),
+                    ("b", "单季扣非同比 ≥ 40%（**且**）"),
+                    ("b", "两条都要；缺一条即「未核实」"),
+                    ("b", "数字与 /review 同一份解析"),
+                ], sub="关系不同：评估页是「或」，这里「且」", tone="rule"),
+                Block("下原文 cninfo.py", [
+                    ("b", "hisAnnouncement 按报告期检索"),
+                    ("b", "排除摘要 / 英文 / 取消，首发优先"),
+                    ("b", "当期 + 上年同期（年报基期不下）"),
+                    ("b", "先写 .part 再原子换名，校验 %PDF"),
+                ], sub="巨潮是第三条链路：只打它，不写库不落盘", tone="bypass"),
+                Block("落库 / 落盘 / 页面", [
+                    ("b", "growth_result：整期替换（名单会缩）"),
+                    ("b", "growth_report：一份财报一行索引"),
+                    ("b", "data/reports/&lt;报告期末&gt;/*.pdf"),
+                    ("b", "/growth：/pdf/&lt;id&gt; 出流 + 复制路径"),
+                    ("b", "growth_note：笔记停 1.5s 就落库"),
+                ], sub="PDF 本体在磁盘，库里只存路径与字节数", tone="web"),
+            ]),
+        ],
+        notes=["为什么不在 ./run.py all 里：all 是周五盘后那一批的链（按交易日走），"
+               "这一步按财报季走、一季跑一次；两者不同频，混进去会让 all 的时间不可控",
+               "取 6 期不会毒害别的工具：coverage.hit() 判的是 cov.n ≥ need.min_points，"
+               "本包按实际深度记 n=6，质量（20 期）/ 周期（40 期）命中不了会自己补到 43 期",
+               "已知局限：东财这类券商名字里没有金融词、industry 又被标成信息技术（三路并集也拦不住）；"
+               "池子不含北交所；笔记按「股票 × 财报季」一份，上年同期那份 PDF 没有独立笔记位"])
+
+
 # ---------------------------------------------------------------- ⑨ 明细
 #: （标题, 副标题, 条目）。前五块讲五个工具的判据，后面讲综合评估 / 标识 /
 #: 冷热口径 / 大势口径——按「看结论时最先被追问的那几条」排序。
@@ -614,14 +665,14 @@ def s_details():
         # 第二行起换暖色底，读起来有分段感（也提示「后半段讲的是各工具自己的口径」）
         rows.append(Row(blocks, tone=None if i == 0 else "bypass"))
     return Section(
-        "s9", "⑨", "筛选条件明细",
+        "s10", "⑩", "筛选条件明细",
         "阈值集中在各包 config.py 与 stock_review_assess/，改一处即可；这一节只列会改变结论的数",
-        nav="⑨ 明细", tone="rule", rows=rows)
+        nav="⑩ 明细", tone="rule", rows=rows)
 
 
 def sections() -> list[Section]:
     return [s_upstream(), s_layer(), s_shared_db(), s_tools(), s_results_db(),
-            s_web(), s_extreme(), s_trend(), s_details()]
+            s_web(), s_extreme(), s_trend(), s_growth(), s_details()]
 
 
 # ================================================================ 渲染

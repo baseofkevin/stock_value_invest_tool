@@ -434,6 +434,44 @@ class ParserTest(unittest.TestCase):
                      "extreme", "trend", "backup", "web", "menu"):
             self.assertIn(name, p._subparsers._group_actions[0].choices)
 
+    def test_growth_is_an_alias_of_getfinancial(self) -> None:
+        """`./run.py growth` 是 `getfinancial` 的别名；分发要按真名走。"""
+        self.assertEqual(run._ALIASES.get("growth"), "getfinancial")
+        self.assertIn("getfinancial",
+                      run.build_parser()._subparsers._group_actions[0].choices)
+
+    def test_growth_passthrough_keeps_every_argument_in_order(self) -> None:
+        """`extra` 与 `unknown` 分开拼会把 `--limit 1` 拆成 `1 --limit`。"""
+        tail = run._tail_after(
+            ["growth", "--dry-run", "--skip-fetch", "--limit", "1"], "growth")
+        self.assertEqual(tail, ["--dry-run", "--skip-fetch", "--limit", "1"])
+
+    def test_growth_alias_reaches_step_growth_without_touching_calendar(self) -> None:
+        """别名没归一就会掉进通用分支去碰 `args.date`（2026-12-12 实测 AttributeError）。"""
+        from unittest import mock
+
+        calls = []
+
+        class _FakeTee:
+            path = "fake.log"
+            def line(self, *_a, **_k): pass
+            def alert(self, *_a, **_k): pass
+            def close(self): pass
+
+        def fake_step_growth(tee, extra):
+            calls.append(list(extra))
+            return 0
+
+        cal = mock.MagicMock()
+        with mock.patch.object(run, "step_growth", fake_step_growth), \
+                mock.patch.object(run, "ensure_calendar", cal), \
+                mock.patch.object(run, "Tee", lambda *a, **k: _FakeTee()), \
+                mock.patch.object(run, "say", lambda *a, **k: None):
+            rc = run.main(["growth", "--dry-run", "--skip-fetch", "--limit", "1"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [["--dry-run", "--skip-fetch", "--limit", "1"]])
+        cal.assert_not_called()
+
     def test_trend_passthrough_keeps_order(self) -> None:
         """`trend --json x.json` 的开关和值不能被拆散——拆散了 argparse 会报
         "expected one argument"，整步退出码 2。"""

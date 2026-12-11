@@ -31,6 +31,7 @@ from pathlib import Path
 from stock_data_fetch import annotation as A
 from stock_data_fetch import db as hub_db
 from stock_data_fetch import finance as fin
+from stock_data_fetch import quarter
 from stock_data_fetch.config import Config
 
 from . import config as cfg
@@ -98,9 +99,44 @@ def _last_year(period: str) -> str:
     return f"{int(period[:4]) - 1}{period[4:]}"
 
 
+def _flatten(items: list[dict], period: str) -> dict | None:
+    """把一只票的行（新→旧）按 `period` 拼成扁平字典；那一期不在 → `None`。
+
+    **这是"单季营收同比 / 单季扣非同比"口径的唯一实现。** `financials()`（最新一期）、
+    `financials_at()`（指定历史期）和 `stock_super_growth`（按财报季筛名单）都走这里——
+    `ARCHITECTURE.md` 案例二就是"同一个指标在 `/review` 一个数、在 `/cycle` 另一个数"，
+    40% 这条线现在有两个页面在判（评估用"或"、超级成长用"且"），
+    数字必须出自同一段解析，只让**关系**不同。
+    """
+    latest = next((r for r in items if r["period"] == period), None)
+    if latest is None:
+        return None
+    by_period = {r["period"]: r for r in items}
+    inc = _js(latest["raw_json"]).get("income") or {}
+    # 落在 `period` 及之前的连续四季（新→旧）：`cut_ttm` 要它们四个
+    window = [r for r in items if r["period"] <= period][:4]
+    cut_qs = [_num(_js(r["raw_json"]).get("cashflow", {})
+                   .get("NPDeductNonRecurringPL_Q")) for r in window]
+    cut_ttm = (sum(cut_qs) if len(cut_qs) == 4
+               and all(x is not None for x in cut_qs) else None)
+    prev = by_period.get(_last_year(period)) or {}
+    return {
+        "period": period,
+        "rev_yoy_q": _num(inc.get("OperatingRevenueGrowRate_Q")),
+        "cut_yoy_q": _num(inc.get("NPParentCompanyCutYOY_Q")),
+        "cut_cum": _num(inc.get("NPDeductNonRecurringPL")),
+        "np_cum": _num(inc.get("NPParentCompanyOwners")),
+        "cut_q": next((x for x in cut_qs if x is not None), None),
+        "cut_ttm": cut_ttm,
+        "rev_q": _num(latest.get("OperatingRevenue_Q")),
+        "cl": _num(latest.get("ContractLiability")),
+        "cl_prev": _num(prev.get("ContractLiability")),
+    }
+
+
 def financials(symbols, db: str | Path | None = None,
                periods: int = FIN_PERIODS) -> dict[str, dict]:
-    """`{symbol: fin}`——硬门槛要的那几个数。
+    """`{symbol: fin}`——硬门槛要的那几个数（**每只票各自的最新一期**）。
 
     把 `raw_json` 里那几个**只在原始字段里才有**的数（单季营收同比、单季扣非
     同比、累计扣非）挖出来，拼成一个扁平字典：
@@ -128,26 +164,67 @@ def financials(symbols, db: str | Path | None = None,
         conn.close()
 
     for sym, items in by_sym.items():
-        latest = items[0]                   # `load()` 已按 period 倒序
-        by_period = {r["period"]: r for r in items}
-        inc = _js(latest["raw_json"]).get("income") or {}
-        cut_qs = [_num(_js(r["raw_json"]).get("cashflow", {})
-                       .get("NPDeductNonRecurringPL_Q")) for r in items[:4]]
-        cut_ttm = (sum(cut_qs) if len(cut_qs) == 4
-                   and all(x is not None for x in cut_qs) else None)
-        prev = by_period.get(_last_year(latest["period"])) or {}
-        out[sym] = {
-            "period": latest["period"],
-            "rev_yoy_q": _num(inc.get("OperatingRevenueGrowRate_Q")),
-            "cut_yoy_q": _num(inc.get("NPParentCompanyCutYOY_Q")),
-            "cut_cum": _num(inc.get("NPDeductNonRecurringPL")),
-            "np_cum": _num(inc.get("NPParentCompanyOwners")),
-            "cut_q": next((x for x in cut_qs if x is not None), None),
-            "cut_ttm": cut_ttm,
-            "rev_q": _num(latest["OperatingRevenue_Q"]),
-            "cl": _num(latest["ContractLiability"]),
-            "cl_prev": _num(prev.get("ContractLiability")),
-        }
+        fin_row = _flatten(items, items[0]["period"])   # `load()` 已按 period 倒序
+        if fin_row is not None:
+            out[sym] = fin_row
+    return out
+
+
+def _quarters_back(period: str, count: int) -> list[str]:
+    """`period` 往前数 `count` 个报告期（含自己），新→旧。
+
+    走 `stock_data_fetch.quarter.prev_period()`，不在这里手算季末：
+    那份表已经定义了"上一期"（`06-30` → `03-31`、`03-31` → 去年 `12-31`），
+    两边各算一份迟早会差一个季度。
+    """
+    out = [str(period)]
+    for _ in range(max(0, int(count) - 1)):
+        nxt = quarter.prev_period(out[-1])
+        if not nxt:
+            break
+        out.append(nxt)
+    return out
+
+
+def financials_at(symbols, period: str, db: str | Path | None = None, *,
+                  quarters: int = FIN_PERIODS) -> dict[str, dict]:
+    """`{symbol: fin}`——**指定报告期**，形状与 `financials()` 完全一致。
+
+    与 `financials()` 的差别只有"取哪一期"：那个是每只票各自最新，这个是
+    横着对齐到同一个报告期（超级成长按财报季筛名单要的就是后者——同一季里
+    一只票的最新期若是 `2026-06-30`，它不该混进 `2026-09-30` 的名单）。
+
+    只读、不联网，缺的票**不出现在返回值里**（调用方按「未核实」处理）。
+    取 `quarters` 期是为了 `cut_ttm` 那四个单季；同比本身只需要 `period` 这一行
+    （字段是上游算好的）。
+    """
+    out: dict[str, dict] = {}
+    syms = [str(s).lower() for s in (symbols or []) if s]
+    if not syms:
+        return out
+    conn = _read(db)
+    if conn is None:
+        return out
+    periods = _quarters_back(period, quarters)
+    marks = ",".join("?" * len(syms))
+    pmarks = ",".join("?" * len(periods))
+    try:
+        rows = conn.execute(
+            f"SELECT symbol, period, raw_json, ContractLiability, OperatingRevenue_Q "
+            f"FROM finance WHERE symbol IN ({marks}) AND period IN ({pmarks}) "
+            f"ORDER BY symbol, period DESC",
+            (*syms, *periods)).fetchall()
+    finally:
+        conn.close()
+
+    by_sym: dict[str, list[dict]] = {}
+    for r in rows:
+        d = dict(r)
+        by_sym.setdefault(str(d["symbol"]).lower(), []).append(d)
+    for sym, items in by_sym.items():
+        fin_row = _flatten(items, str(period))
+        if fin_row is not None:
+            out[sym] = fin_row
     return out
 
 

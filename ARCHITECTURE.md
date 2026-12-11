@@ -39,9 +39,10 @@
 
 **判据**：重跑一遍就有吗？有 → 结果库。没有 → 原件库。
 
-现在是 **9 张表**：五个工具各一张（`select_result` / `cycle_result` /
+现在是 **12 张表**：五个工具各一张（`select_result` / `cycle_result` /
 `quality_result` / `valuation_result` / `top_result`）+ 台账 `run` +
-大势周记 `market_regime` + 全市场摘要 `price_stat` + 看板的个人排除名单 `excluded`。
+大势周记 `market_regime` + 全市场摘要 `price_stat` + 看板的个人排除名单 `excluded` +
+超级成长三张（`growth_result` 名单 / `growth_report` PDF 台账 / `growth_note` 笔记）。
 
 **绝不允许**的是"顺手复制一份原件过来"。这是最容易被说服自己的一条：
 "看板要读，原件库那边连接麻烦，复制一份省事"——省的那点事，代价是
@@ -70,8 +71,9 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 看板的职责是一件事：**把两个库里已经算好的东西画出来**。
 
 * 读：`shared.db`（价格原件、`annotation`）+ `results.db`（所有结论），一律 `mode=ro`；
-* 写：**只允许**写 `results.db`，而且只写自己的表（现在只有 `excluded` 一张，
-  是人在页面上点出来的、不落盘就白点了）；
+* 写：**只允许**写 `results.db`，而且只写自己的表（现在两张：`excluded`
+  是人在页面上点出来的勾，`growth_note` 是人写在页面上的笔记——两张都是
+  "不落盘就白写了"的人工判断，重跑算不出来；见第 6 节第 5 行）；
 * **不许**写 `shared.db`：数据层的覆盖表 / 水位 / 同事务不变量一被旁人写，
   整套覆盖判定就失效了；
 * **不许**在路由里写 SQL：取数逻辑在 `web/db.py`，路由只关心"页面要哪些数字"；
@@ -111,6 +113,9 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 | 大势四个原件 | `shared.db.market_*` | `stock_market_trend` | 大势自己的 `rules` |
 | 人工垄断标注 | `shared.db.annotation` | `stock_data_fetch.annotation`（CLI）| `stock_review_assess.load` |
 | 五个工具的结论 | `results.db` 五张结果表 | 各工具 | `web/db.py` |
+| 超级成长名单与 PDF 台账 | `results.db.growth_result` / `growth_report` | `stock_super_growth` | `/growth` |
+| 原始财报 PDF 本体 | 磁盘 `data/reports/<报告期末>/`（不在库里，只存路径） | `stock_super_growth`（走 `stock_data_fetch.cninfo`） | `/growth/pdf/<id>` 出流、复制路径给本机阅读器 |
+| 读财报的笔记 | `results.db.growth_note` | `web`（与 `excluded` 同一笔例外） | `/growth` |
 | 全市场每日摘要 | `results.db.price_stat` | `stock_extreme_point`（`--sync` / `--restat` 也能补）| `/extreme` |
 | 排除名单 | `results.db.excluded` | `web`（唯一允许的写）| 各工具页 |
 
@@ -136,10 +141,11 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 # ② 路由里没有 SQL（应该零命中）
 grep -rn "SELECT \|INSERT \|UPDATE " web/app.py
 
-# ③ 八套测试全绿（看板 / run.py / 跨模块 + 七个工具包）
+# ③ 九套测试全绿（看板 / run.py / 跨模块 + 八个工具包）
 python3 -m unittest discover -s tests -t .            # 看板 / run.py / 跨模块
 python3 -m stock_extreme_point.tests && python3 -m stock_data_fetch.tests
 python3 -m stock_kline_screen.tests && python3 -m stock_judge_top.tests
+python3 -m stock_super_growth.tests                    # 超级成长（56 条，不联网）
 (cd stock_cycle_elastic && python3 -m unittest discover -s tests -t .)
 (cd stock_quality_screen && python3 -m unittest discover -s tests -t .)
 (cd stock_valuation_screen && python3 -m unittest discover -s tests -t .)
@@ -193,7 +199,9 @@ python3 -m stock_kline_screen.tests && python3 -m stock_judge_top.tests
 |---|---|---|---|
 | `scripts/` 七个标注脚本 | 直连巨潮 / 东财 F10 取公告，直写 `shared.db.annotation` | 一次性工具，取的是**公告正文与 PDF**（不是行情数据），跑完即弃，不进任何主流程 | 不参与 `run.py`，不进测试，坏了不修只重跑 |
 | 两个旁路包不 import hub | 只借文件路径约定 | 横截面形状与个股覆盖口径不同，也不该被 schema 版本闸连坐 | 取数仍必须走 `stock_data_fetch.market` |
-| `web` 写 `excluded` | 看板唯一的写 | 人在页面上点出来的勾，不落盘就白点了 | 只写这一张表，只走 `connect_rw()`，一次 UPSERT 就关 |
+| `web` 写 `excluded` / `growth_note` | 看板唯一的写 | 人在页面上点出来的勾、敲出来的笔记，不落盘就白写了；重跑算不出来 | 只写这两张表，只走 `connect_rw()` / `growth_connect()`，一次 UPSERT 就关 |
+| `stock_data_fetch/cninfo.py` 自己发 HTTP | 巨潮公告检索与 PDF 下载 | 是数据层**内部**的实现文件（不是模块自起炉灶）：`stock_data_fetch/api.py` 的行情域管的是"按代码取数"，公告按\*\*报告期\*\*检索、二进制落盘，形状不同 | 只有它打巨潮；不写库、不落盘，落盘与写库由 `stock_super_growth` 决定 |
+| 超级成长只取 6 期 | `finance.market_need()` / `warm_market()` 不套 `max(periods, PERIODS)` | 判据只要最新一期那两个同比字段；43 期是 15~30 分钟 / +1 GB，6 期是几分钟 / +150 MB | 按实际深度记 `cov.n=6`，`coverage.hit()` 会让 20 期 / 40 期的消费者自己补，不毒害别人 |
 | `stock_review_assess` 不连库 | 由 `web/db.py` 把行传进去 | 让它可单测 | 所以它读 shared 的事交给 `load.py`（只读、打不开返回 None） |
 
 ---

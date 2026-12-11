@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% block title %}超级成长{% endblock %}
+{% block body %}
+
+{# 这一页与 /review 的关系要写在最前面：两页都判"40%"，但关系不同
+   （评估页是「营收或扣非」，这里是「营收且扣非」）。不说清楚，
+   用户拿同一只票在两页看到两种结论，只会怀疑其中一页算错了。 #}
+<section class="hero">
+  <div class="eyebrow">stock_super_growth</div>
+  <h1>超级成长 · 两条腿都跑起来的那一季</h1>
+  <p>
+    按<b style="color:#fff">财报季</b>扫全市场：<b style="color:#fff">单季营收同比</b>与
+    <b style="color:#fff">单季扣非同比</b>，<b style="color:#fff">两条都要 ≥ 40%</b>。
+    数字取自数据库里现成的财报（与「评估」页同一份解析），
+    缺一条就标「未核实」、不进名单——不猜，也不拿另一条顶上。
+    {% if period %}当前财报季 <strong style="color:#fff">{{ period|season }}</strong>
+    （报告期末 {{ period }}）。{% endif %}
+  </p>
+  <p class="sub" style="color:#cbd5e1">
+    与「<a href="{{ url_for('review_page') }}" style="color:#7dd3fc">评估</a>」页刻意不同：
+    那边是「营收<b>或</b>扣非」过 40% 就标一个标识，为的是「值得看的票别漏」；
+    这一页要求「<b>且</b>」，要的是两条一起爆的那种。同一组数字、两种关系，
+    各自写在页面上。
+  </p>
+</section>
+
+{% if not seasons %}
+<section class="panel">
+  <h2>还没有任何财报季的扫描结果</h2>
+  <p class="sub">
+    这一页的数据由 <code>./run.py getfinancial</code> 生成（它<b>不在</b>
+    <code>./run.py all</code> 里：<code>all</code> 是周五盘后那一批的链，
+    这一步按财报季走、一季跑一次）。
+  </p>
+  <pre class="note-cmd">./run.py getfinancial                    # 最新已披露财报季
+./run.py getfinancial --period 2026Q3    # 指定某一季
+./run.py getfinancial --no-pdf           # 只筛名单，不下载 PDF</pre>
+  <p class="sub">
+    跑完之后回到这一页刷新即可。名单会写进 <code>results.db</code>，
+    财报 PDF 落到仓库下的 <code>data/reports/&lt;报告期末&gt;/</code>。
+  </p>
+</section>
+{% else %}
+
+{% set kinds = {'03-31': '一季报', '06-30': '半年报', '09-30': '三季报', '12-31': '年报'} %}
+<section class="panel">
+  <h2>财报季 <span class="tag">按报告期末</span></h2>
+  <p class="sub">
+    一个财报季 = 一个报告期末（{{ kinds | join(' / ') }}）。点哪一季就看哪一季的名单；
+    新的一季由 <code>./run.py getfinancial</code> 跑出来。
+  </p>
+  <div class="season-pills">
+    {% for s in seasons %}
+    <a class="season-pill{{ ' on' if s.period == period }}"
+       href="{{ url_for('growth_season', period=s.period) }}"
+       title="报告期末 {{ s.period }} · 判定于 {{ s.judged_at|clock }}">
+      <b>{{ s.period[:4] }}年{{ kinds[s.period[5:]] }}</b>
+      <span>命中 {{ s.n }} · 财报 {{ s.n_pdf }} · 笔记 {{ s.n_note }}</span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+
+{% if stat %}
+<section class="panel">
+  <h2>{{ period|season }} · 命中 {{ stat.n }} 只</h2>
+  <p class="sub">
+    判定于 <b>{{ stat.judged_at|clock }}</b>；这一季有 <b>{{ stat.n_pdf }}</b> 份财报已落到本地，
+    <b>{{ stat.n_note }}</b> 只写好了笔记。
+    门槛是<b>财报季口径</b>：单季营收同比 ≥ 40% <b>且</b> 单季扣非同比 ≥ 40%
+    （单季 = 当季三个月，不是年初至今累计；同比 = 与去年同季比）。
+  </p>
+
+  {% if not rows %}
+  <p class="sub">这一季没有两只腿都过线的票。</p>
+  {% else %}
+  <div class="table-scroll">
+    <table class="grid growth">
+      <thead>
+        <tr>
+          <th>代码</th><th>名称</th><th>行业</th>
+          <th class="n">营收同比</th><th class="n">扣非同比</th>
+          <th class="n">单季营收</th><th class="n">单季扣非</th><th class="n">市值</th>
+          <th>当期财报</th><th>上年同期</th><th>读财报的笔记</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        <tr data-period="{{ period }}" data-symbol="{{ r.symbol }}" data-name="{{ r.name }}">
+          <td class="code">{{ r.symbol }}</td>
+          <td class="name"><a href="{{ url_for('stock', symbol=r.symbol) }}">{{ r.name or '—' }}</a></td>
+          <td>{{ r.industry or '—' }}</td>
+          <td class="n hot">{{ '%+.1f'|format(r.rev_yoy_q) }}%</td>
+          <td class="n hot">{{ '%+.1f'|format(r.cut_yoy_q) }}%</td>
+          <td class="n">{{ r.rev_q|yi }}</td>
+          <td class="n">{{ r.cut_q|yi }}{% if r.cut_q is not none %} <small>亿</small>{% endif %}</td>
+          <td class="n">{{ r.mv_yi|num(0) }}{% if r.mv_yi %} <small>亿</small>{% endif %}</td>
+          <td class="pdf-cell">
+            {% if r.base %}
+            <a class="pdf-link" href="{{ url_for('growth_pdf', rid=r.base.id) }}"
+               target="_blank" rel="noopener"
+               title="{{ r.base.title }} · {{ (r.base.bytes or 0)|filesize }}">{{ r.base.kind }} ↗</a>
+            <button class="pdf-copy" type="button" data-path="{{ r.base.path }}" title="复制本地路径">⧉</button>
+            {% else %}<span class="muted">未下载</span>{% endif %}
+          </td>
+          <td class="pdf-cell">
+            {% if r.prior %}
+            <a class="pdf-link" href="{{ url_for('growth_pdf', rid=r.prior.id) }}"
+               target="_blank" rel="noopener"
+               title="{{ r.prior.title }} · {{ (r.prior.bytes or 0)|filesize }}">{{ r.prior.kind }} ↗</a>
+            <button class="pdf-copy" type="button" data-path="{{ r.prior.path }}" title="复制本地路径">⧉</button>
+            {% else %}<span class="muted">—</span>{% endif %}
+          </td>
+          <td>
+            {# 笔记按钮只带"这本书叫什么"，正文由抽屉打开时现取（一期几百行，
+               正文全塞进首屏就是几 MB 的 HTML）。 #}
+            <button class="note-btn{{ ' has' if r.note.chars }}" type="button"
+                    data-pdf="{{ url_for('growth_pdf', rid=r.base.id) if r.base else '' }}"
+                    data-path="{{ r.base.path if r.base else '' }}"
+                    data-chars="{{ r.note.chars }}"
+                    title="{{ '上次保存：' + (r.note.updated_at|clock) if r.note.updated_at else '还没写过' }}">
+              {{ '已写 %d 字'|format(r.note.chars) if r.note.chars else '写笔记' }}
+            </button>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{# 笔记抽屉：一页只一个，内容随点击填。放在表格之后、页尾纪律之前，
+   fixed 定位，不占正文流。 #}
+<aside class="note-drawer" id="note-drawer" hidden aria-label="读财报的笔记">
+  <div class="note-top">
+    <div class="note-title">
+      <b id="note-name">—</b>
+      <span id="note-meta">—</span>
+    </div>
+    <div class="note-actions">
+      <span class="note-status" id="note-status"></span>
+      <button type="button" id="note-close" title="关闭（内容已自动保存）">×</button>
+    </div>
+  </div>
+  <div class="note-restore" id="note-restore" hidden>
+    <span>发现了上次没提交的草稿</span>
+    <button type="button" id="note-restore-yes">恢复到输入框</button>
+    <button type="button" id="note-restore-no">丢弃草稿</button>
+  </div>
+  <textarea id="note-body" placeholder="读完这份财报，写下：收入与利润为什么涨/跌、增长是量还是价、现金流跟得上吗、下个季度看什么…&#10;&#10;（输入会自动保存，不用点保存按钮）"
+            spellcheck="false"></textarea>
+  <div class="note-foot">
+    <span>字数 <b id="note-chars">0</b></span>
+    <a id="note-pdf" href="#" target="_blank" rel="noopener" hidden>打开这份财报 ↗</a>
+    <button type="button" id="note-copy" hidden>复制本地路径</button>
+    <button type="button" id="note-flush">立即保存</button>
+  </div>
+</aside>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if seasons %}<script src="{{ url_for('static', filename='growth-note.js') }}" defer></script>{% endif %}
+{% endblock %}

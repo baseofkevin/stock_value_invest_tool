@@ -131,6 +131,36 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 | `UA` 必须像真浏览器 | 旧的 `Mozilla/5.0 (stock_data_fetch.market)` 被乐咕判成机器人直接 403；换 Chrome UA 后**同一个 URL、同一个 token** 立刻 200。**看到 403 先别怀疑 token** |
 | `RETRY=3` + `RETRY_WAIT=(0.8s, 2.0s)` | 原来是 2 次**零等待**：撞在同一个限流窗口里等于没重试。4xx 仍然不重试——那是"问错了"，重试一百次也是同一个 4xx |
 
+### 2.5 第三个入口：`cninfo.py`（按**报告期**取公告 PDF）
+
+个股走 `Hub`、市场走 `market.py`，公告走 `cninfo.py`——三者形状互不兼容，
+硬套任意一个都是把方的塞进圆的：
+
+| | `Hub` / `ensure` | `market.py` | `cninfo.py` |
+|---|---|---|---|
+| 键是什么 | 股票 + 域 | 某一天 / 某一周 | **股票 + 报告期** |
+| 回来什么 | 结构化行（写库） | 结构化行（不写库） | **二进制 PDF**（落磁盘） |
+| 有覆盖表吗 | 有 | 没有 | **没有**：幂等靠"文件在不在"（`reports.ensure()` 判） |
+| 谁调它 | 各工具 | 大势 / 冷热极点 | `stock_super_growth` |
+| 打哪个站 | 东财 / 腾讯 / westock | 乐咕 / 中证 / 东财 | **巨潮 `cninfo`** |
+
+三件事都是它一个人做，**不写库、不落盘**（落盘与记账由调用方决定）：
+
+1. `org_id(symbol)`：巨潮的 `topSearch/query` 要的是 `orgId`，按 **6 位代码**缓存；
+2. `reports(symbol, period)`：`hisAnnouncement/query` 按 `category_ndbg_szsh`（年报）/
+   `bndbg` / `yijdbg` / `sjdbg`（季报）检索，披露窗口 = 报告期 ~ +150 天；
+3. `download(url, dest)`：先写 `.part` 再 `os.replace`，校验 `%PDF` 头（防止
+   存下一张 HTML 错误页当地财报）。
+
+`pick()` 的四条规则值得记一下：排除摘要 / 英文版 / "已取消"，优先"标题带年份 + 类型"
+的，**首发优先于更正版**——财报更正后巨潮会多一条 `修订版`，读第一版的人反而
+拿到的是原始的（要更正版得自己改 `pick()`）。
+
+还有一份额外收获：`market_list()` 拉巨潮的 `szse_stock.json` + `bj_stock.json`
+（6271 + 610 条），**带 `zwjc` 简称**——库里 `stock.name` / `price.name` / `scan.name`
+三个来源都把 ST 前缀剥掉了（5031 只里带 `ST` 的 0 只），只有这份清单能判 ST。
+`seed_org()` 顺手把 `orgId` 种进缓存，省掉每只票一次检索请求。
+
 ---
 
 ## 3. 数据模型
@@ -1212,6 +1242,7 @@ hub = preflight()
 |---|---|---|---|
 | `kline` | `want.kline(cal, end, bars=750, min_bars=71)` | 要 750 根（库保留 800） | kline-screen（71）、judge-top（30） |
 | `finance` | `(periods=44)` | 44 期（上游实际最多回 43 期） | cycle（44）、quality（20）、judge（60） |
+| `finance`（浅口径） | `market_need(want.finance, periods=6)` | **6 期**（`LIGHT_PERIODS`） | 只有 `stock_super_growth`（`warm_market()`） |
 | `dividend` | `(since = kline 起点 − 1 年)` | 覆盖 K 线全程 | judge-top |
 | `valuation` | `(years=10, min_weeks=430)` | **430 周 ≈ 8.3 年**（上游上限 454 周） | quality-screen |
 | `quote` | `(target_date)` | 当期 | kline-screen / quality / judge |
@@ -1249,6 +1280,20 @@ hub = preflight()
 **`profile` 刻意不带 `end`**：元数据一年也变不了一次，按交易日判过期意味着 quality 每次跑
 都要把候选池的行业全重取一遍。`end=None` 在 `hit()` 里等于"不看过期"，取过就够；
 真要刷新用 `ensure(..., force=True)`。
+
+**`finance` 有个浅口径的第二条路（2026-12-11 加，只给超级成长）。** 先前所有工具都走
+`want.finance()`，它把期数夹在 `max(periods, 43)`——43 是全市场首次就要 15~30 分钟 /
+`shared.db` 增 1 GB 的量。但「营收与扣非同比都 ≥40%」只用得上**最新一期那一行**，
+于是新增两个函数：
+
+| 函数 | 干什么 | 为什么不会毒害别人 |
+|---|---|---|
+| `finance.market_need(target, periods=6)` | 造一个 `min_points=periods` 的浅 need | `coverage.hit()` 判的是 `cov.n >= need.min_points`——消费 20 期 / 40 期的工具拿它命中不了，会自己补到 43 期 |
+| `finance.warm_market(hub, symbols, periods=6)` | `ensure_bulk(..., rounds=1)` | 不重试→不触发冷却（实测 40 只小样本就吃过一次 240 秒） |
+
+这两个是**唯一**不套 `max(periods, PERIODS)` 的入口，理由写在 `finance.py` 模块头；
+`ARCHITECTURE.md` §6 记了这笔例外。别的域不许照抄这个口子：K 线 / 估值的门槛是
+"点数够不够"，期数不足真的会算错；财报的同比是上游算好的**单期字段**，浅了只是"少几期历史"。
 
 **`snapshot` 的 `as_of` 记的是"哪一天问的"，不是 `mainop` 报告期**：`mainop.as_of` 是
 报告期末（内容属性），拿它去跟交易日比会永远"末端不足"，每次运行都重取。

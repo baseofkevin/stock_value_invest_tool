@@ -754,6 +754,23 @@ def step_top(tee: Tee, day: str, codes: list[str], extra: list[str],
     return 0
 
 
+def step_growth(tee: Tee, extra: list[str]) -> int:
+    """超级成长：按财报季扫全市场，把"营收与扣非同比都 ≥ 40%"的票和它们当期
+    的原始财报 PDF 一起收回来。
+
+    **不跟基准日走**：它的坐标是"财报季"（`--period 2026Q3`），不是"这一周哪一批"。
+    所以这一步不进 `all`、不读 any 批次名单、也不数"入库几只"——`run.py all` 是
+    周五盘后那条链，这里是一季一次的动作（`USAGE.md` 写了为什么）。
+
+    真正的活在 `stock_super_growth/cli.py`：圈池子 → 拉财报（数据层 6 期浅拉）
+    → 判定 → 下 PDF → 写 `results.db`。
+    """
+    argv = py_module("stock_super_growth") + list(extra)
+    rc, _ = run_step(tee, "超级成长 stock_super_growth（按财报季扫全市场）",
+                     argv, ROOT, short="超级成长")
+    return rc
+
+
 def step_extreme(tee: Tee, day: str | None, extra: list[str],
                stock_code: str | None = None) -> int:
     """冷热极点：`price` + `price_stat` + `index_price`，一天一份。
@@ -984,8 +1001,32 @@ def cmd_all(args, tee: Tee) -> int:
     return step_web(args, tee)
 
 
+#: 子命令别名 → 真名。目前只有一个：`getfinancial` 也叫 `growth`
+#: （财报季这个词在命令行里两种写法都顺口）。**分发要按真名走**，
+#: 否则别名的分支永远进不去。
+_ALIASES = {"growth": "getfinancial"}
+
+
 def cmd_single(action: str):
+    # 别名要先归一：`args.cmd` 拿到的是**敲进去的那个词**（`growth`），
+    # 而不是 `getfinancial`。不归一的话 `./run.py growth` 会掉进通用分支，
+    # 去访问它没有的 `args.date`（2026-12-12 实测：AttributeError）。
+    action = _ALIASES.get(action, action)
+
     def run(args, tee: Tee) -> int:
+        if action == "getfinancial":
+            # 财报季是它自己的坐标，不需要交易日历（`--period` 缺省时由包内按
+            # 法定披露期限推最新一期），所以这一步放在 `ensure_calendar` 之前。
+            # `--period` 是**这里**声明的（要出现在 `--help` 里），得显式转给子进程。
+            extra = list(getattr(args, "extra", []) or [])
+            period = getattr(args, "period", None)
+            # 正常分发时 extra 已经是命令词之后的**原样**参数（含 --period），
+            # 再补一次就重复了；只有直接构造 args 调 cmd_single（旧调用/测试）
+            # 才需要把 argparse 吃掉的 --period 还原到子进程参数里。
+            if period and not any(x == "--period" or x.startswith("--period=")
+                                  for x in extra):
+                extra = ["--period", str(period)] + extra
+            return step_growth(tee, extra)
         if action == "extreme" and (getattr(args, "restat", False)
                                   or getattr(args, "sync", False)):
             # 纯本地动作（重算摘要 / 原始库补到结果库）：不联网、不需要日历，
@@ -1409,6 +1450,7 @@ def build_parser() -> argparse.ArgumentParser:
   ./run.py top     600519                 # 顶部判断
   ./run.py extreme --date 2026-11-17    # 冷热极点快照（价 + PE + PB + PS）
   ./run.py extreme --code 002096 --date 2026-11-03  # 只补这一只
+  ./run.py getfinancial --period 2026Q3   # 超级成长：按财报季扫全市场 + 拉原始财报 PDF
   ./run.py web                            # 只打开看板（读 results.db，只读）
   ./run.py backup                         # 备份数据库（VACUUM INTO + 保留 7 份）
   ./run.py all --web                      # 全流程跑完顺便起看板（默认不起）
@@ -1603,6 +1645,25 @@ price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）—�
                     help="按 shared.db 已有价格重算 results.db 的 price_stat（不联网）")
     sp.add_argument("extra", nargs="*", default=[], help="透传给 stock_extreme_point 的参数")
 
+    sp = sub.add_parser("getfinancial", aliases=["growth"],
+                        help="超级成长：按财报季扫全市场，挑「单季营收与扣非同比都 ≥40%%」"
+                             "的票，并把它们的原始财报 PDF 拉回本地",
+                        formatter_class=argparse.RawDescriptionHelpFormatter,
+                        epilog="""示例：
+  ./run.py getfinancial                    # 最新已披露财报季（全市场）
+  ./run.py getfinancial --period 2026Q3    # 指定财报季
+  ./run.py getfinancial --skip-fetch       # 不联网取财报，只用库里现成的
+  ./run.py getfinancial --no-pdf           # 只筛名单，不下载 PDF
+  ./run.py getfinancial --limit 20         # 只跑前 20 只（调参）
+  ./run.py getfinancial --force            # 财报重取、PDF 重下
+
+它**不进 all**：`all` 是"周五盘后那一批"的链，而这一步按财报季走、一季一次。
+跑完看名单：./run.py web → 导航「超级成长」。""")
+    sp.add_argument("--period", default=None,
+                    help="报告期：2026-09-30 或 2026Q3；默认按法定披露期限推最新一期")
+    sp.add_argument("extra", nargs="*", default=[],
+                    help="透传给 stock_super_growth 的参数（--no-pdf / --limit …）")
+
     sp = sub.add_parser("backup", help="备份 shared.db / results.db 到 backup/（VACUUM INTO）")
     sp.add_argument("--dir", default=None,
                     help="备份目录，默认 backup/（可用绝对路径，如 ~/MyData/backups）")
@@ -1627,6 +1688,19 @@ price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）—�
 
 def split_passthrough(text: str) -> list[str]:
     return [x for x in text.split() if x]
+
+
+#: `extra` 必须**原样顺延**的命令（含别名）。这些命令的开关由子进程自己解析，
+#: 入口只认命令词，后面的每个参数都不重排、不丢。
+_VERBATIM_EXTRA = {"getfinancial", "growth"}
+
+
+def _tail_after(argv: list[str], cmd: str) -> list[str]:
+    """取命令词之后的原样参数；argv 里没有这个词就返回空列表。"""
+    for i, tok in enumerate(argv):
+        if tok == cmd:
+            return list(argv[i + 1:])
+    return []
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1657,6 +1731,10 @@ def main(argv: list[str] | None = None) -> int:
         if unknown:
             say(f"❌ {args.cmd} 不认识这些参数：{' '.join(unknown)}")
             return 2
+    elif args.cmd in _VERBATIM_EXTRA:
+        # 不能拿 `extra`（positional）+ `unknown`（以 - 开头）拼：`--limit 1`
+        # 会被拆成 `1 --limit`，子进程 argparse 报错退出 2。
+        args.extra = _tail_after(argv, args.cmd)
     else:
         args.extra = list(getattr(args, "extra", []) or []) + list(unknown)
 

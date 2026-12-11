@@ -1,0 +1,110 @@
+"""路径与可调数值。**阈值只有这一个出处**（`REV_YOY_MIN` / `CUT_YOY_MIN`）。
+
+与 `stock_review_assess` 平级的第八个模块：按财报季把全市场扫一遍，挑出
+「单季营收同比 ≥ 40% 且 单季扣非同比 ≥ 40%」的票，把它们当期（和上年同期）
+的原始财报 PDF 拉回本地，并在看板上给每份财报配一页可实时保存的读书笔记。
+
+三件事的归属，按 `ARCHITECTURE.md` 的判断树分：
+
+| 这件事 | 谁做 |
+|---|---|
+| 判定要的数字 | `stock_data_fetch.finance`（原件）+ `stock_review_assess.load`（解析口径） |
+| 巨潮检索 / PDF 下载（HTTP） | `stock_data_fetch.cninfo`（唯一联网入口） |
+| 筛谁、下哪份、放哪、记什么账 | 本包（`screen.py` / `reports.py` / `store.py`） |
+| 页面 | `web/`（只读 + 只写笔记） |
+
+**本包不写 `shared.db` 一个字**：原件（财报数字）与原件索引（`growth_report` 里的
+URL / 公告号）都归数据层；本包只把"这一季筛出了谁、这些 PDF 落在磁盘哪里"写进
+`results.db`——那些丢了重跑一遍就有。
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from stock_data_fetch.finance import LIGHT_PERIODS
+
+ROOT = Path(__file__).resolve().parents[1]
+
+ENV_SHARED_DB = "STOCK_SHARED_DB"
+ENV_RESULTS_DB = "STOCK_RESULTS_DB"
+
+# ---------------------------------------------------------------- 两条门槛
+
+REV_YOY_MIN = 40.0
+"""单季营收同比门槛（%）。上游字段 `OperatingRevenueGrowRate_Q`。"""
+
+CUT_YOY_MIN = 40.0
+"""单季扣非同比门槛（%）。上游字段 `NPParentCompanyCutYOY_Q`。"""
+
+GATE_RELATION = "and"
+"""两门槛的关系：**且**（2026-12-11 由用户定）。
+
+与 `/review` 的 `gates.gate_growth()` 刻意不同——那边是「或」：
+评估页要"值得看的票尽量不漏"，超级成长要"两条都跑起来的那种"。
+同一组数字、两种关系，两页各自写明，`README.md` 记了为什么不同。
+"""
+
+PERIODS = LIGHT_PERIODS
+"""每次全市场扫描要几期。与数据层 `LIGHT_PERIODS` 是同一个数，不另立一个。"""
+
+# ---------------------------------------------------------------- 股票池
+
+EXCLUDE_ST = True
+"""剔 ST / 退市整理。名称取自最新一天的 `price.name`（`stock.name` 不带 ST 前缀）。"""
+
+EXCLUDE_FINANCIAL = True
+"""剔金融。银行/保险/券商的"营业收入"与"扣非"跟实业的量价含义不可比。"""
+
+FIN_INDUSTRIES = ("银行", "非银金融", "金融", "保险", "证券", "多元金融", "信托")
+"""行业词表。库里 `industry` 是通达信口径，同一个意思有三种写法（见 `pool.py`）。"""
+
+FIN_NAME_WORDS = ("银行", "证券", "保险", "信托", "期货", "金控", "金融")
+"""名称兜底：`is_financial` 标注不全是**已核实的已知问题**（招商银行标的是 0），
+所以按名称再过一遍。宁可错剔一只"XX金融"，不可漏进一家银行。"""
+
+# ---------------------------------------------------------------- PDF
+
+REPORT_DIR = "data/reports"
+"""PDF 落地根目录（仓库内，已进 `.gitignore`）。原件在磁盘，索引在 `results.db`。"""
+
+DOWNLOAD_PRIOR = True
+"""命中一季，除了当期主报告，是否顺手下**上年同期**那份。
+
+要它是因为读财报必然要同比：只给当期，翻到"营业收入同比 +43%"时手边没有基期。
+季报/半年报一份 0.2~1 MB，几百只也就几百 MB；
+年报一份 3~8 MB，所以年报基期另有开关（`DOWNLOAD_PRIOR_ANNUAL`）。
+"""
+
+DOWNLOAD_PRIOR_ANNUAL = False
+"""年报季要不要连上年年报一起下。默认**不**：一份几 MB，几百只就是几个 GB，
+而年报同比在正文里本来就有一张三年对照表。"""
+
+PDF_PAUSE = 0.35
+"""两份 PDF 之间的间隔（秒）。巨潮没有公开的限频，但一季几百份连着拖并不礼貌；
+0.35 秒 × 400 份 ≈ 2~3 分钟，比被掐断后重试便宜。"""
+
+# ---------------------------------------------------------------- 路径
+
+
+def shared_db(explicit: str | Path | None = None) -> Path:
+    if explicit:
+        return Path(explicit).expanduser()
+    env = os.environ.get(ENV_SHARED_DB)
+    return Path(env).expanduser() if env else ROOT / "shared.db"
+
+
+def results_db(explicit: str | Path | None = None) -> Path:
+    if explicit:
+        return Path(explicit).expanduser()
+    env = os.environ.get(ENV_RESULTS_DB)
+    return Path(env).expanduser() if env else ROOT / "results.db"
+
+
+def report_root(explicit: str | Path | None = None) -> Path:
+    """PDF 根目录。`STOCK_REPORT_DIR` 是给"拿副本调试 / 放外置盘"用的。"""
+    if explicit:
+        return Path(explicit).expanduser()
+    env = os.environ.get("STOCK_REPORT_DIR")
+    return Path(env).expanduser() if env else ROOT / REPORT_DIR

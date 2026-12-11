@@ -45,12 +45,13 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from flask import (Flask, Response, abort, g, jsonify, redirect,
-                   render_template, request, url_for)
+from flask import (Flask, Response, abort, current_app, g, jsonify,
+                   redirect, render_template, request, send_file, url_for)
 
 from . import db, report as report_lib, review, tips
 from stock_review_assess import config as review_config
@@ -70,6 +71,9 @@ from stock_cycle_elastic.cycle import readings as _cycle_readings
 # 量能曲线（周/日两条序列 + 三条档位线）是 trend 的派生结果，看板只负责画：
 # 口径必须与 rules 判定一致，所以算法只存在 `series.py` 一处（见 ARCHITECTURE.md §2）。
 from stock_market_trend import series as trend_series
+# 超级成长的 PDF 目录属于那个包：看板只问它"文件该在哪"，不在路由里重写一遍路径规则。
+from stock_super_growth import config as growth_config
+from stock_super_growth import reports as growth_reports
 
 
 def _cycle_reads(detail):
@@ -490,6 +494,75 @@ BACK_HOME = """
 """
 
 
+#: 笔记正文的字数上限。**不是存储上限，是"一次 POST 别拖垮页面"的上限**：
+#: 一篇手写财报笔记通常是几千字，20 万字只有粘贴整份年报时才可能到。
+NOTE_MAX = 200_000
+
+_GROWTH_ENDS = ("03-31", "06-30", "09-30", "12-31")
+_SYMBOL_RE = re.compile(r"^(sh|sz|bj)\d{6}$")
+
+
+def _growth_period(raw: str) -> str:
+    """校验报告期。脏参数一律 404——这一页的参数只可能来自自己的链接，
+    走到这里的错误值说明是手敲或者被改过，没有"容错后继续"的意义。"""
+    s = str(raw or "").strip()
+    if len(s) != 10 or s[4] != "-" or s[7] != "-" or s[5:] not in _GROWTH_ENDS:
+        abort(404, description=f"报告期写法不对：{raw!r}（要 2026-09-30 这种）")
+    return s
+
+
+def _growth_symbol(raw: str) -> str:
+    s = str(raw or "").strip().lower()
+    if not _SYMBOL_RE.match(s):
+        abort(404, description=f"股票代码写法不对：{raw!r}")
+    return s
+
+
+def _note_target_exists(period: str, symbol: str) -> bool:
+    """笔记只写给"这一季名单里有的票"。名单里没有 → 404，不留孤儿笔记。
+
+    为什么要拦：名单是整期替换的，孤儿笔记永远不会有人再打开它，而它会让
+    "已写笔记 N 篇"这个计数虚高。
+    """
+    return db.growth_has_row(period, symbol, current_app.config["DB_PATH"])
+
+
+def _inside(path: Path, root: Path) -> bool:
+    """`path` 是否真的在 `root` 底下（挡 `..` 与符号链接逃逸）。
+
+    `growth_report.path` 是库里的一列，库被人改过就成了一次任意文件读取。
+    解析符号链接后再比一次，两个口子一起堵。
+    """
+    try:
+        p = path.resolve()
+        p.relative_to(root)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _fmt_bytes(n, digits: int = 0):
+    """PDF 体积。财报从 200 KB 的季报到 8 MB 的年报都有，统一换成能读的单位。"""
+    try:
+        v = float(n)
+    except (TypeError, ValueError):
+        return "—"
+    if v >= 1 << 20:
+        return f"{v / (1 << 20):.1f} MB"
+    if v >= 1024:
+        return f"{v / 1024:.0f} KB"
+    return f"{v:.0f} B"
+
+
+def _season_label(period):
+    """`2026-09-30` → `2026年三季报`。**与命令行、文件名同一句**（`reports.label_of`），
+    页面自己再拼一遍就会出现"文件叫三季报、页面叫第三季度"这种小事。"""
+    try:
+        return growth_reports.label_of(str(period))
+    except (KeyError, ValueError):
+        return str(period)
+
+
 def _with_back_home(html: str, snippet: str = BACK_HOME) -> str:
     """在整页 HTML 收尾前插一段浮标；找不到 `</body>` 就原样返回（宁可不加，也不弄坏页面）。"""
     at = html.rfind("</body>")
@@ -538,7 +611,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                  pe=_fmt_pe, pos=_fmt_pos, quoteurl=_quote_url,
                                  poslabel=_poslabel, cycle_state=_cycle_state,
                                  detail=_detail, hasreport=_has_report,
-                                 cyclereads=_cycle_reads)
+                                 cyclereads=_cycle_reads, season=_season_label,
+                                 filesize=_fmt_bytes)
     app.jinja_env.globals.update(TOOLS=db.TOOLS, ORDER=db.ORDER, TODAY=dt.date.today,
                                  KIND_LABEL=db.KIND_LABEL, tips=tips)
 
@@ -596,7 +670,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         return {"nav": [
             ("/batches", "首页"), ("/select", "选股"),
             ("/cycle", "周期"), ("/quality", "质量"), ("/valuation", "估值"), ("/top", "顶部"),
-            ("/review", "评估"), ("/trend", "A股大势"),
+            ("/review", "评估"), ("/growth", "超级成长"), ("/trend", "A股大势"),
             ("/extreme", "冷热极点"), ("/book", "原书学习"),
         ], "excluded": getattr(g, "excluded", {}) or {}}
 
@@ -771,6 +845,92 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                    summary=db.summary(c, date),
                                    counts=db.counts(c, date),
                                    mv=mv, mv_hidden=hidden)
+
+    # ------------------------------------------------------------ 超级成长
+
+    @app.route("/growth")
+    def growth_index():
+        """有财报季就直接进最新一季；一次都没跑过就显示空状态（不是 404）。
+
+        空状态比 404 有用：它得告诉人"这一步为什么不在 all 里、该敲哪条命令"。
+        """
+        seasons = db.growth_seasons(app.config["DB_PATH"])
+        if not seasons:
+            return render_template("growth.html", seasons=[], period=None,
+                                   stat=None, rows=[], note_max=NOTE_MAX)
+        return redirect(url_for("growth_season", period=seasons[0]["period"]))
+
+    @app.route("/growth/<period>")
+    def growth_season(period: str):
+        """一季的名单：命中行 + 两份 PDF + 笔记入口。
+
+        `period` 只认报告期末。`/growth/pdf`（少一段）会落到这里，校验直接 404——
+        比给它一个"参数错误"页面省事，也避免和 `/growth/pdf/<id>` 抢路由。
+        """
+        period = _growth_period(period)
+        seasons = db.growth_seasons(app.config["DB_PATH"])
+        stat = db.growth_season(period, app.config["DB_PATH"])
+        if stat is None:
+            abort(404, description=f"没有 {period} 这一季的扫描结果（先跑 "
+                                   f"./run.py getfinancial --period {period}）")
+        rows = db.growth_rows(period, app.config["DB_PATH"])
+        return render_template("growth.html", seasons=seasons, period=period,
+                               stat=stat, rows=rows, note_max=NOTE_MAX)
+
+    @app.route("/growth/pdf/<int:rid>")
+    def growth_pdf(rid: int):
+        """把本地那份 PDF 端给浏览器（内置阅读器直接翻，`conditional` 支持拖进度条）。
+
+        为什么不给 `file://` 链接：http 页面里点 `file://` 会被 Chrome/Edge/Firefox
+        一起拦掉（`Not allowed to load local resource`），那是浏览器安全策略，
+        没有开关可关。所以"点开就能看"只能走这条路；想用本机阅读器，页面另给了
+        「复制路径」。
+
+        **必须确认文件在报告目录里**：`path` 是库里的一列，库被人改过就成了一次
+        任意文件读取。`_inside()` 挡掉 `../`。
+        """
+        row = db.growth_report(rid, app.config["DB_PATH"])
+        if not row:
+            abort(404)
+        path = Path(str(row.get("path") or ""))
+        root = Path(growth_config.report_root()).resolve()
+        if not path.is_file() or not _inside(path, root):
+            abort(404, description="这份财报的本地文件不在了（删了？换机器了？）"
+                                   "——重跑 ./run.py getfinancial 会补回来")
+        return send_file(path, mimetype="application/pdf", as_attachment=False,
+                         download_name=path.name, conditional=True,
+                         max_age=0)
+
+    @app.route("/growth/note", methods=["GET", "POST"])
+    def growth_note():
+        """读 / 实时保存笔记。**看板第二个写入口**（第一个是 `/exclude`）。
+
+        `GET  ?period=&symbol=` → `{period, symbol, body, chars, updated_at}`
+        `POST {period, symbol, body}` → 同上（保存后的那一份）
+
+        自动保存是前端每 1.5 秒最多发一次（`static/growth-note.js` 里 debounce），
+        所以这里不做任何节流；`no-store` 让浏览器别缓存 GET 的结果，
+        否则刚保存完再打开会读到上一次的正文。
+        """
+        if request.method == "POST":
+            data = request.get_json(silent=True) or {}
+            period = _growth_period(str(data.get("period") or ""))
+            symbol = _growth_symbol(str(data.get("symbol") or ""))
+            body = str(data.get("body") or "")
+            if len(body) > NOTE_MAX:
+                return jsonify({"ok": False, "error": f"正文太长（上限 {NOTE_MAX} 字）"}), 413
+            if not _note_target_exists(period, symbol):
+                return jsonify({"ok": False, "error": "这一季的名单里没有这只票"}), 404
+            saved = db.growth_save_note(period, symbol, body, app.config["DB_PATH"])
+            resp = jsonify({"ok": True, **saved})
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+
+        period = _growth_period(request.args.get("period") or "")
+        symbol = _growth_symbol(request.args.get("symbol") or "")
+        resp = jsonify(db.growth_note(period, symbol, app.config["DB_PATH"]))
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.route("/extreme")
     def extreme_page():
