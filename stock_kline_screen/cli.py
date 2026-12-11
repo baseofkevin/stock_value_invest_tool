@@ -53,7 +53,7 @@ def build_parser():
                     help="本次顺带把 K 线回补到 KLINE_BARS(750) 根（幂等；"
                          "全量首补约 40 分钟，日常请用 scripts/deepen_kline.py）")
     ap.add_argument("--db", help="共享库路径（默认 STOCKHUB_DB 或 "
-                                 "stock_value_invest_tool/shared.db）")
+                                 "stock_value_invest_tool/data/shared.db）")
     ap.add_argument("--quiet", action="store_true",
                     help="不打名单表、剔除明细和行业分布，只报「候选池 → 入选」"
                          "（全流程里名单去看板看）")

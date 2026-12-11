@@ -227,7 +227,7 @@ class TestBatchList(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="quality_cli_")
         self.names = []
-        # 这些用例会真的写结果库：必须指到临时文件，绝不能污染仓库根的 results.db。
+        # 这些用例会真的写结果库：必须指到临时文件，绝不能污染 `data/results.db`（真实结果库）。
         self._old_db = os.environ.get("STOCK_RESULTS_DB")
         os.environ["STOCK_RESULTS_DB"] = os.path.join(self.tmp, "results.db")
 

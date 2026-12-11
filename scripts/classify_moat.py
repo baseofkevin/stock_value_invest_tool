@@ -59,7 +59,7 @@ sys.path.insert(0, str(ROOT))
 
 from stock_data_fetch import annotation as A  # noqa: E402
 
-DB = ROOT / "shared.db"
+DB = ROOT / "data" / "shared.db"
 DAY = "2026-12-06"
 NOTE = "规则粗判（经营范围关键词，{day} 修订版），未读公告——模糊判定，仅供粗筛"
 

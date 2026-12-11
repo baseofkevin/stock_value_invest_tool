@@ -104,7 +104,8 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
       → 模块自己（output / report），看板只解压 payload、不重画
 ```
 
-配套的"东西放哪"对照表：
+配套的"东西放哪"对照表。库文件本身都在 `data/`：`data/shared.db`（原件）、
+`data/results.db`（派生）、`data/reports/`（财报 PDF）；下表沿用逻辑名：
 
 | 东西 | 放哪 | 谁写 | 谁读 |
 |---|---|---|---|

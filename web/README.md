@@ -76,7 +76,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/top` | 顶部 | `top_result` | 距 250 日高点的横条 + 四因子状态矩阵 |
 | `/review` | 评估 | `db.merged()` + `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算；「提示」列的订单那条复用 `finance` 里的合同负债 |
 | `/extreme` | 冷热极点 | `shared.db` 的 `price` / `index_price` + `results.db.price_stat` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
-| `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块），有数据 302 到最新季 |
+| `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302） |
 | `/growth/<period>` | 同上 | `growth_result` + `growth_report` + `growth_note` | 报告期（`2026-09-30`）；不是表里的季就 404，不静默退回最新 |
 | `/growth/pdf/<id>` | — | `growth_report.path` → 磁盘 | `send_file(conditional=True)`，浏览器内置阅读器；路径不在 `report_root` 内就 403（防目录穿越） |
 | `/growth/note` | — | 写/读 `results.db.growth_note` | `?period=&symbol=` GET 取正文；POST 存正文；名单外 404、超 20 万字符 413、`no-store` |
@@ -543,7 +543,7 @@ db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML�
                      （或者改 web/db.py 认的 STOCK_RESULTS_DB 再走 -m web）
 ```
 
-`./run.py runweb` 永远读仓库根那份 `results.db`。共用 `STOCK_RESULTS_DB` 的是
+`./run.py runweb` 永远读 `data/results.db`。共用 `STOCK_RESULTS_DB` 的是
 `run.py` 里另一处（`_price_count()` 那行提示），别混淆。
 
 `--host 0.0.0.0` 能让局域网访问，但那意味着把持仓和结论摊给同网段所有人——

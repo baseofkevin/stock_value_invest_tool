@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT))
 
 from stock_data_fetch import annotation as A  # noqa: E402
 
-DB = ROOT / "shared.db"
+DB = ROOT / "data" / "shared.db"
 VERIFIED = "2026-11-16"
 NOTE = "批量初标（按主营业务与行业判断），市占率等细节待人工复核"
 

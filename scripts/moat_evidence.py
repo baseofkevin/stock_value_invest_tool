@@ -44,7 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # scripts 不是包�
 
 from verify_moat import KEYWORDS, hits  # noqa: E402
 
-DB = ROOT / "shared.db"
+DB = ROOT / "data" / "shared.db"
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 

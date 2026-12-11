@@ -86,7 +86,7 @@ def main(argv=None):
     ap.add_argument("--progress", action="store_true",
                     help="只打逐只进度行 `[ 3/38] …`（给 run.py 画进度条用；"
                          "不打印后面的报告表格）")
-    ap.add_argument("--db", help="共享库路径（默认 STOCKHUB_DB 或项目内 shared.db）")
+    ap.add_argument("--db", help="共享库路径（默认 STOCKHUB_DB 或 data/shared.db）")
     a = ap.parse_args(argv)
 
     configure(quiet=a.quiet or not a.verbose,

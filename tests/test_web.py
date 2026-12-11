@@ -158,7 +158,7 @@ class WebCase(unittest.TestCase):
         self._old = os.environ.get("STOCK_RESULTS_DB")
         os.environ["STOCK_RESULTS_DB"] = self.db_path
         # 价格 2026-12-04 起只存 shared.db，看板那个模块级常量要指到临时库，
-        # 否则用例会去读项目根的真实 shared.db。
+        # 否则用例会去读 `data/shared.db`（真实原件库）。
         from web import db as _webdb
         self._old_shared = _webdb.SHARED_DB
         _webdb.SHARED_DB = Path(self.shared_path)

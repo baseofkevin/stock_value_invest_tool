@@ -49,7 +49,7 @@ sys.path.insert(0, str(ROOT))
 
 from stock_data_fetch import annotation as A  # noqa: E402
 
-DB = ROOT / "shared.db"
+DB = ROOT / "data" / "shared.db"
 SEARCH = "http://www.cninfo.com.cn/new/fulltextSearch/full"
 PDF = "http://static.cninfo.com.cn/"
 

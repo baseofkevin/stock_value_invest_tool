@@ -219,7 +219,7 @@ def check_segments(con, full=False) -> Finding:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="K 线价格口径体检（只读）")
-    ap.add_argument("--db", default="shared.db", help="共享库路径")
+    ap.add_argument("--db", default="data/shared.db", help="共享库路径")
     ap.add_argument("--full", action="store_true", help="逐票扫描最长标尺段")
     ap.add_argument("--report", action="store_true", help="打印结论段")
     a = ap.parse_args(argv)

@@ -59,7 +59,7 @@ sys.path.insert(0, str(ROOT))
 
 from stock_data_fetch import annotation as A  # noqa: E402
 
-DB = ROOT / "shared.db"
+DB = ROOT / "data" / "shared.db"
 TODAY = dt.date.today().isoformat()
 
 SURVEY = "https://emweb.securities.eastmoney.com/PC_HSF10/CompanySurvey/PageAjax?code={code}"

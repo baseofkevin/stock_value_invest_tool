@@ -67,7 +67,7 @@ sys.path.insert(0, str(ROOT))
 
 from stock_data_fetch import annotation as A  # noqa: E402
 
-DB = ROOT / "shared.db"
+DB = ROOT / "data" / "shared.db"
 CACHE = ROOT / "state" / "moat_web_cache.jsonl"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")

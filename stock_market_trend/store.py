@@ -60,6 +60,7 @@ def connect(path: str | Path | None = None, *, create: bool = True) -> sqlite3.C
     p = Path(path or config.results_db())
     if not p.exists() and not create:
         raise FileNotFoundError(p)
+    p.parent.mkdir(parents=True, exist_ok=True)   # 全新克隆里 data/ 可能不存在
     conn = sqlite3.connect(str(p))
     conn.execute("pragma journal_mode=wal")
     conn.execute(f"pragma busy_timeout={BUSY_TIMEOUT_MS}")

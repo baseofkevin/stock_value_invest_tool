@@ -27,6 +27,10 @@ BUSY_TIMEOUT_MS = 5000
 def connect(path: Path | str, *, readonly: bool = False) -> sqlite3.Connection:
     """打开连接并落实 PRAGMA。`isolation_level=None` 让事务边界由我们显式控制。"""
     p = Path(path)
+    if not readonly:
+        # `data/` 在全新克隆里可能不存在（整个目录被 .gitignore）。不先 mkdir 的话
+        # sqlite3.connect 会报 "unable to open database file"，而且报错发生在很后面。
+        p.parent.mkdir(parents=True, exist_ok=True)
     if readonly:
         if not p.exists():
             raise HubNotReady(f"库不存在：{p}")

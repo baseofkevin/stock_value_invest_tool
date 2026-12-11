@@ -66,7 +66,9 @@ ROOT = Path(__file__).resolve().parent
 #: 运行日志。原来放在 `output/logs/`，而 `output/` 下只剩这一个用处，
 #: 于是把目录本身删掉、日志直接落在仓库根的 `logs/`（文件名带时间戳，好翻）。
 LOG_DIR = ROOT / "logs"
-DB_PATH = ROOT / "results.db"
+DATA_DIR = ROOT / "data"
+"""所有 SQLite 库与财报 PDF 都在这里（2026-12-12 从项目根移入）。"""
+DB_PATH = DATA_DIR / "results.db"
 """派生结果库：各工具的结论落在这里，看板也读它。"""
 
 CLOSE_GRACE = (15, 5)
@@ -820,7 +822,8 @@ def _price_count(day: str) -> int:
     `STOCK_SHARED_DB` / 默认 `shared.db`——与 `stock_extreme_point` 写的那份一致。
     """
     try:
-        path = Path(os.environ.get("STOCK_SHARED_DB") or ROOT / "shared.db").expanduser()
+        path = Path(os.environ.get("STOCK_SHARED_DB")
+                    or DATA_DIR / "shared.db").expanduser()
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
             row = conn.execute("SELECT COUNT(*) FROM price WHERE date=?", (day,)).fetchone()
@@ -1209,6 +1212,7 @@ def cmd_web(args) -> int:
 #: 是老版本留下的回滚点，一律不删——删掉别人手写的文件不是"清理"，是事故。
 BACKUP_RE = re.compile(r"^(shared|results)\.db\.(\d{8}-\d{6})$")
 DB_FILES = (("shared", "shared.db"), ("results", "results.db"))
+"""库文件名：实际读取在 `DATA_DIR` 下（`data/`），备份仍落在 `backup/`。"""
 
 
 def _backup_dir(arg: str | None) -> Path:
@@ -1292,7 +1296,7 @@ def _backup_one(tee: Tee, name: str, src: Path, where: Path, stamp: str,
 def cmd_backup(args, tee: Tee) -> int:
     where = _backup_dir(args.dir)
     keep = max(0, args.keep)
-    todo = [(n, ROOT / f) for n, f in DB_FILES if args.only in (None, n)]
+    todo = [(n, DATA_DIR / f) for n, f in DB_FILES if args.only in (None, n)]
     if args.list_only:
         tee.line(f"备份目录：{where}")
         found = False

@@ -57,9 +57,9 @@ from pathlib import Path
 
 from .clock import market_now
 
-#: 结果库路径：默认仓库根目录的 results.db，可用 `STOCK_RESULTS_DB` 覆盖。
+#: 结果库路径：默认 `data/results.db`，可用 `STOCK_RESULTS_DB` 覆盖。
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_PATH = ROOT / "results.db"
+DEFAULT_PATH = ROOT / "data" / "results.db"
 
 TOOLS = ("select", "cycle", "quality", "valuation", "top")
 

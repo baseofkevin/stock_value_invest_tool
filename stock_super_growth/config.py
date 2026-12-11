@@ -99,18 +99,22 @@ PDF_PAUSE = 0.35
 # ---------------------------------------------------------------- 路径
 
 
+#: 库统一放在 `data/` 下（2026-12-12 从项目根移入）。
+DATA_DIR = ROOT / "data"
+
+
 def shared_db(explicit: str | Path | None = None) -> Path:
     if explicit:
         return Path(explicit).expanduser()
     env = os.environ.get(ENV_SHARED_DB)
-    return Path(env).expanduser() if env else ROOT / "shared.db"
+    return Path(env).expanduser() if env else DATA_DIR / "shared.db"
 
 
 def results_db(explicit: str | Path | None = None) -> Path:
     if explicit:
         return Path(explicit).expanduser()
     env = os.environ.get(ENV_RESULTS_DB)
-    return Path(env).expanduser() if env else ROOT / "results.db"
+    return Path(env).expanduser() if env else DATA_DIR / "results.db"
 
 
 def report_root(explicit: str | Path | None = None) -> Path:

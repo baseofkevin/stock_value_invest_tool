@@ -107,7 +107,7 @@ def window_at(arr, sym, end_i, W, robust):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="重标定 ⑧ 的 r/lr 阈值")
-    ap.add_argument("--db", default="shared.db")
+    ap.add_argument("--db", default="data/shared.db")
     ap.add_argument("--results", default="results.db")
     ap.add_argument("--dates", help="逗号分隔的基准日；默认取结果库最近 5 个 select 基准日")
     ap.add_argument("--windows", default="250,500,750")

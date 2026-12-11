@@ -827,11 +827,16 @@ class BackupEndToEndTest(unittest.TestCase):
         conn.execute("pragma user_version=6")
         conn.commit()
         conn.close()
+        # 备份读的是 `run.DATA_DIR`（库已收进 data/），只换 ROOT 已经不够；
+        # 两个都指到临时目录，测试才能不碰真实库。
         self._real_root = run.ROOT
+        self._real_data = run.DATA_DIR
         run.ROOT = self.dir
+        run.DATA_DIR = self.dir
 
     def tearDown(self):
         run.ROOT = self._real_root
+        run.DATA_DIR = self._real_data
         self.tmp.cleanup()
 
     def _tee(self):

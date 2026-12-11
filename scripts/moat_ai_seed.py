@@ -33,7 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 from stock_data_fetch import annotation as A  # noqa: E402
 
-DB = ROOT / "shared.db"
+DB = ROOT / "data" / "shared.db"
 NOTE = "AI 判断（模型知识，未联网逐条核）——{day}"
 
 #: 名称 → (类型, 一句话依据)。只收辨识度高的，宁缺毋滥。

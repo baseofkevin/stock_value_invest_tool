@@ -206,12 +206,18 @@ HUB_ROOT = PKG.parent
 改了名就跑不起来。推导出来的路径会跟着目录走，改名/换机器/软链都不受影响。
 """
 
-DEFAULT_DB = HUB_ROOT / "shared.db"
-"""数据库在**代码之外**（不在 `stock_data_fetch/` 包里），但仍在项目根下。
+DATA_DIR = HUB_ROOT / "data"
+"""所有 SQLite 库与财报 PDF 都收在这一层（2026-12-12 从项目根移入）。
 
-放包内的话 `pip install` 会把它带进 site-packages，一份代码配一份库，
-换台机器就有两套数据。放项目根则「一个项目 = 一份库 + 一份产物」。
+放包内的话 `pip install` 会把库带进 site-packages，一份代码配一份库；
+放项目根又会让 `ls` 一眼看到三个几百 MB 的 `*.db`（外加 `-wal` / `-shm`），
+分不清哪个是原件、哪个能删。现在根目录只留代码与文档，
+`data/shared.db`（原件）、`data/results.db`（派生）、`data/reports/`（PDF）各归其位，
+整个 `data/` 也在 `.gitignore` 里——备份、搬家、换机器都是搬一个目录。
 """
+
+DEFAULT_DB = DATA_DIR / "shared.db"
+"""原件库。目录不存在时连接层会先建（`db.connect`）。"""
 
 DEFAULT_STATE = HUB_ROOT / "state"
 

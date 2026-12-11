@@ -28,12 +28,16 @@ ENV_SHARED_DB = "STOCK_SHARED_DB"
 ENV_RESULTS_DB = "STOCK_RESULTS_DB"
 
 
+#: 库统一放在 `data/` 下（2026-12-12 从项目根移入）。
+DATA_DIR = ROOT / "data"
+
+
 def shared_db(explicit: str | Path | None = None) -> Path:
     """原件层。本项目里它已经放着 kline / valuation / quote，这一层再加三张表。"""
     if explicit:
         return Path(explicit).expanduser()
     env = os.environ.get(ENV_SHARED_DB)
-    return Path(env).expanduser() if env else ROOT / "shared.db"
+    return Path(env).expanduser() if env else DATA_DIR / "shared.db"
 
 
 def results_db(explicit: str | Path | None = None) -> Path:
@@ -41,4 +45,4 @@ def results_db(explicit: str | Path | None = None) -> Path:
     if explicit:
         return Path(explicit).expanduser()
     env = os.environ.get(ENV_RESULTS_DB)
-    return Path(env).expanduser() if env else ROOT / "results.db"
+    return Path(env).expanduser() if env else DATA_DIR / "results.db"

@@ -225,7 +225,7 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 #### 另一份库：`results.db`（8 张表，本层只管它的台账命令）
 
 本层的 `shared.db` 只放**上游原件**；各工具算出来的结论在**另一个文件**里
-（`STOCK_RESULTS_DB`，默认仓库根 `results.db`）。分开的理由见 `ARCHITECTURE.md`
+（`STOCK_RESULTS_DB`，默认 `data/results.db`）。分开的理由见 `ARCHITECTURE.md`
 原则二：`shared.db` 有不变量（只追加 raw、覆盖与数据同事务），`maintain --apply`
 会 VACUUM 并清 coverage，结论若也在里面，一次清理就可能把上周的名单一起带走。
 

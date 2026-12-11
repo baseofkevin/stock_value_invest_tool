@@ -40,12 +40,13 @@ from pathlib import Path
 from stock_data_fetch.clock import market_now
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DB = ROOT / "results.db"
-SHARED_DB = Path(os.environ.get("STOCK_SHARED_DB") or ROOT / "shared.db")
+#: 库都在 `data/` 下（2026-12-12 从项目根移入），与 `run.py` / 数据层同一套默认值。
+DEFAULT_DB = Path(os.environ.get("STOCK_RESULTS_DB") or ROOT / "data" / "results.db")
+SHARED_DB = Path(os.environ.get("STOCK_SHARED_DB") or ROOT / "data" / "shared.db")
 """共享库（原件层）。看板只读它两处：`price` / `index_price`（冷热极点页的价格）
 和 `annotation`（垄断标注，经 `stock_review_assess.load` 读）。
 
-环境变量是为了"拿副本调试"，与 `STOCK_RESULTS_DB` 同一个用途——线上默认就是项目根那份。
+环境变量是为了"拿副本调试"，与 `STOCK_RESULTS_DB` 同一个用途——线上默认就是 `data/` 那份。
 **这个库看板一个字都不写**：它的覆盖表 / 水位 / 同事务不变量一被旁人写，整套覆盖判定就失效。"""
 
 RESULTS_DB = Path(os.environ.get("STOCK_RESULTS_DB") or DEFAULT_DB)

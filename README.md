@@ -36,10 +36,11 @@
 | `stock_judge_top` | 顶部判断：动量 / 换手 / 业绩 / 量价四因子 | `top` |
 | `stock_review_assess` | 综合评估：赔率分排序（页面现算，不落库） | `review` |
 | `stock_super_growth` | 超级成长：财报季营收与扣非同比**都** ≥40%，并下当年原始财报 PDF | `getfinancial`（别名 `growth`） |
-| `stock_extreme_point` | 冷热极点：某日全市场价 / PE / PB / PS | `extreme` |
-| `stock_market_trend` | A股大势：趋势 / ERP 赔率 / 破净+量能 | `trend` |
+| `stock_extreme_point` | 冷热极点：某日全市场价 / PE / PB / PS | `getextreme` |
+| `stock_market_trend` | A股大势：趋势 / ERP 赔率 / 破净+量能 | `gettrend` |
 
-`shared.db` 是上游原件（丢了只能重新联网抓），`results.db` 是派生结论（重跑就有）。
+`data/shared.db` 是上游原件（丢了只能重新联网抓），`data/results.db` 是派生结论（重跑就有）；
+库文件与财报 PDF 统一收在 `data/`（已进 `.gitignore`），备份/搬家/换机器只搬这一个目录。
 表结构、命中判定、节流与六道闸见 [`stock_data_fetch/README.md`](stock_data_fetch/README.md)，
 看板路由与页面要点见 [`web/README.md`](web/README.md)。
 
