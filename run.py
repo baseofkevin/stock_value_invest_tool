@@ -1212,13 +1212,13 @@ def cmd_web(args) -> int:
 #: 是老版本留下的回滚点，一律不删——删掉别人手写的文件不是"清理"，是事故。
 BACKUP_RE = re.compile(r"^(shared|results)\.db\.(\d{8}-\d{6})$")
 DB_FILES = (("shared", "shared.db"), ("results", "results.db"))
-"""库文件名：实际读取在 `DATA_DIR` 下（`data/`），备份仍落在 `backup/`。"""
+"""库文件名：实际读取在 `DATA_DIR` 下（`data/`），备份同目录的 `data/backup/`。"""
 
 
 def _backup_dir(arg: str | None) -> Path:
     if arg:
         return Path(arg).expanduser().resolve()
-    return ROOT / "backup"
+    return DATA_DIR / "backup"
 
 
 def _existing_backups(where: Path, name: str) -> list[Path]:
@@ -1682,9 +1682,9 @@ price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）—�
     sp.add_argument("extra", nargs="*", default=[],
                     help="透传给 stock_super_growth 的参数（--no-pdf / --limit …）")
 
-    sp = sub.add_parser("backup", help="备份 shared.db / results.db 到 backup/（VACUUM INTO）")
+    sp = sub.add_parser("backup", help="备份 shared.db / results.db 到 data/backup/（VACUUM INTO）")
     sp.add_argument("--dir", default=None,
-                    help="备份目录，默认 backup/（可用绝对路径，如 ~/MyData/backups）")
+                    help="备份目录，默认 data/backup/（可用绝对路径，如 ~/MyData/backups）")
     sp.add_argument("--keep", type=int, default=7,
                     help="每个库保留最近几份，默认 7（只删本命令生成的，手改的不动）")
     sp.add_argument("--only", choices=["shared", "results"], default=None,

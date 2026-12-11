@@ -864,6 +864,10 @@ class BackupEndToEndTest(unittest.TestCase):
         conn.close()
         self.assertTrue(any("完整性 ok" in x for x in tee.lines))
 
+    def test_default_dir_is_under_data(self):
+        # 备份目录跟着库一起搬到 data/backup，不再在仓库根新建 backup/。
+        self.assertEqual(run._backup_dir(None), self.dir / "backup")
+
     def test_missing_db_is_skipped(self):
         (self.db).unlink()
         tee = self._tee()

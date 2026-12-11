@@ -291,7 +291,7 @@ python3 -c "import json;d=json.load(open('state/trading_calendar.json'));print(d
 ### J. 备份与清理
 
 ```bash
-./run.py backup                    # shared.db + results.db → backup/，保留最近 7 份
+./run.py backup                    # shared.db + results.db → data/backup/，保留最近 7 份
 ./run.py backup --list             # 看已有备份
 ./run.py backup --only results     # 只备份结论库（几 MB，很快）
 ./run.py backup --dir ~/MyData/backups --keep 14

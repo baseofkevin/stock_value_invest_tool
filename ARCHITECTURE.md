@@ -105,7 +105,8 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 ```
 
 配套的"东西放哪"对照表。库文件本身都在 `data/`：`data/shared.db`（原件）、
-`data/results.db`（派生）、`data/reports/`（财报 PDF）；下表沿用逻辑名：
+`data/results.db`（派生）、`data/reports/`（财报 PDF）、`data/backup/`（库备份）；
+下表沿用逻辑名：
 
 | 东西 | 放哪 | 谁写 | 谁读 |
 |---|---|---|---|

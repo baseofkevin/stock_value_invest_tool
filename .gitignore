@@ -5,7 +5,6 @@ shared.db-shm
 *.db
 *.db-wal
 *.db-shm
-backup/
 output/
 
 # 超级成长下回来的财报 PDF（原件在磁盘，索引在 results.db）
