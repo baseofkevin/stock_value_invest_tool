@@ -62,6 +62,7 @@
       </p>
     </div>
     {% if r %}
+    {% set temp = temperature %}
     {#- 主词是**基准日**（你跑的那天），不是 `data_asof`。
         `data_asof` 取的是三路里最旧的一天：趋势/估值能到当天，情绪那路（破净、
         周换手）要等乐咕一天 + 本周收盘，所以常年比基准日早一天甚至更久。
@@ -82,7 +83,11 @@
   <div class="cards regime-cards">
 
     <div class="card">
-      <div class="k">趋势 · 沪深300 周线</div>
+      <div class="k">趋势 · 沪深300 周线
+        {%- if temp and temp.wind_all_a is not none %}
+        <span class="k-alt" title="有知有行 {{ temp.date }} · 万得全A 收盘">万得全A {{ '%.0f'|format(temp.wind_all_a) }}</span>
+        {%- endif %}
+      </div>
       <div class="v">
         <span class="chip {{ 'warn' if tstate in ('空头确认', '偏弱') else ('good' if tstate == '偏强' else 'muted') }}">{{ tstate }}</span>
       </div>
@@ -122,6 +127,22 @@
       <div class="bar"><i class="info" style="width:{{ r.below_na_pct or 0 }}%"></i></div>
     </div>
 
+    {% if temp %}
+    {# 第四张卡：温度只作背景，所以卡里两处都写明"不参与三路判定"，
+       避免被读成趋势 / 估值 / 情绪之外的第四路。 #}
+    <div class="card">
+      <div class="k">温度 · 全市场</div>
+      <div class="v">
+        {{ temp.degree }}°
+        <span class="chip {{ 'good' if temp.band == 'low' else ('warn' if temp.band == 'high' else 'muted') }}">{{ temp.band_label }}</span>
+        <span class="when">{{ temp.date }}</span>
+      </div>
+      <div class="s">0–100 · 30 以下低估 / 70 以上高估</div>
+      <div class="s">只作背景，不参与三路判定 · 有知有行</div>
+      <div class="bar"><i class="{{ 'good' if temp.band == 'low' else ('bad' if temp.band == 'high' else 'warn') }}" style="width:{{ temp.degree }}%"></i></div>
+    </div>
+    {% endif %}
+
   </div>
 
   <details class="regime-hist">
@@ -131,19 +152,27 @@
         <thead>
           <tr>
             <th>基准日</th>
-            <th class="tip" title="{{ regime.head_tips.trend }}">趋势</th>
+            <th class="tip" title="{{ regime.head_tips.trend }}">沪深300</th>
+            <th class="n tip" title="万得全A 周线收盘（有知有行）· 与沪深300 同窗口，不参与三路判定">万得全A</th>
             <th class="n tip" title="{{ regime.head_tips.erp }}">ERP 分位</th>
             <th class="n tip" title="{{ regime.head_tips.below }}">破净分位</th>
+            <th class="n tip" title="全市场温度 0–100（有知有行）· 只作背景，不参与三路判定">温度</th>
             <th class="tip" title="{{ regime.head_tips.volume }}">量能</th>
           </tr>
         </thead>
         <tbody>
           {% for w in regime.weeks %}
+          {% set tm = temp_map.get(w.date) %}
           <tr>
             <td class="name">{{ w.date }}<small style="color:#94a3b8;margin-left:4px">{{ w.date|weekday }}</small></td>
-            <td class="tip" title="{{ w.tips.trend }}"><span class="chip {{ 'warn' if w.trend_state in ('空头确认', '偏弱') else ('good' if w.trend_state == '偏强' else 'muted') }}">{{ w.trend_state or '—' }}</span></td>
+            <td class="tip" title="{{ w.tips.trend }}">
+              <span class="chip {{ 'warn' if w.trend_state in ('空头确认', '偏弱') else ('good' if w.trend_state == '偏强' else 'muted') }}">{{ w.trend_state or '—' }}</span>
+              <div class="cell-sub">{{ w.trend_close if w.trend_close is not none else '—' }}</div>
+            </td>
+            <td class="n tip" title="万得全A 收盘（有知有行 {{ w.date }}）">{{ '%.0f'|format(tm.wind_all_a) if tm and tm.wind_all_a is not none else '—' }}</td>
             <td class="n tip" title="{{ w.tips.erp }}">{{ w.erp_pct if w.erp_pct is not none else '—' }}{% if w.erp_pct is not none %}%{% endif %}</td>
             <td class="n tip" title="{{ w.tips.below }}">{{ w.below_na_pct if w.below_na_pct is not none else '—' }}{% if w.below_na_pct is not none %}%{% endif %}</td>
+            <td class="n tip" title="全市场温度 {{ tm.degree if tm else '—' }}（0–100）· {{ tm.band_label if tm else '无数据' }} · 有知有行 {{ w.date }}">{% if tm %}<span class="temp-deg {{ tm.band }}">{{ tm.degree }}°</span>{% else %}—{% endif %}</td>
             <td class="tip" title="{{ w.tips.volume }}">{% if w.volume_state %}<span class="chip {{ w.volume_state|tone }}">{{ w.volume_state }}</span>{% if w.partial_week %} <span class="chip partial">未走完</span>{% endif %}{% elif w.volume_dry is none %}—{% else %}{{ '地量' if w.volume_dry else '未地量' }}{% endif %}</td>
           </tr>
           {% endfor %}

@@ -144,7 +144,8 @@
     <div>
       <h2>全部记录</h2>
       <p class="sub">
-        趋势、估值、情绪三路分开看；<b>数据截至</b>取三路里最旧的一天，
+        趋势、估值、情绪三路分开看；沪深300 / 万得全A / 温度是**同期的读数**，
+        只并排摆出来，不进三路判定。<b>数据截至</b>取三路里最旧的一天，
         每格悬停可看明细。<b>一行 = 你跑过一次的那一天</b>，不是每周都有一行——
         隔几周没跑，这里就直接跳过去，中间那几周看图，不看表。
       </p>
@@ -175,11 +176,13 @@
         <tr>
           <th>基准日</th>
           <th>数据截至</th>
-          <th class="tip" title="{{ regime.head_tips.trend }}">趋势</th>
+          <th class="tip" title="{{ regime.head_tips.trend }}">沪深300</th>
+          <th class="n tip" title="万得全A 周线收盘（有知有行）· 与沪深300 同窗口，不参与三路判定">万得全A</th>
           <th class="n tip" title="{{ regime.head_tips.erp }}">ERP 分位</th>
           <th class="n tip" title="{{ regime.head_tips.pe }}">PE(TTM)</th>
           <th class="n tip" title="{{ regime.head_tips.bond }}">10Y 国债</th>
           <th class="n tip" title="{{ regime.head_tips.below }}">破净分位</th>
+          <th class="n tip" title="全市场温度 0–100（有知有行）· 只作背景，不参与三路判定">温度</th>
           <th class="tip" title="{{ regime.head_tips.volume }}">量能</th>
           <th>计算于</th>
         </tr>
@@ -200,9 +203,12 @@
             {{ w.data_asof or '—' }}
             {% if w.stale %}<span class="chip warn">沿用上次</span>{% endif %}
           </td>
+          {% set tm = temp_map.get(w.date) %}
           <td class="tip" title="{{ w.tips.trend }}">
             <span class="chip {{ 'warn' if w.trend_state in ('空头确认', '偏弱') else ('good' if w.trend_state == '偏强' else 'muted') }}">{{ w.trend_state or '—' }}</span>
+            <div class="cell-sub">{{ w.trend_close if w.trend_close is not none else '—' }}</div>
           </td>
+          <td class="n tip" title="万得全A 收盘（有知有行 {{ w.date }}）">{{ '%.0f'|format(tm.wind_all_a) if tm and tm.wind_all_a is not none else '—' }}</td>
           <td class="n tip" title="{{ w.tips.erp }}">
             {{ w.erp_pct if w.erp_pct is not none else '—' }}{% if w.erp_pct is not none %}%{% endif %}
           </td>
@@ -211,6 +217,7 @@
           <td class="n tip" title="{{ w.tips.below }}">
             {{ w.below_na_pct if w.below_na_pct is not none else '—' }}{% if w.below_na_pct is not none %}%{% endif %}
           </td>
+          <td class="n tip" title="全市场温度 {{ tm.degree if tm else '—' }}（0–100）· {{ tm.band_label if tm else '无数据' }} · 有知有行 {{ w.date }}">{% if tm %}<span class="temp-deg {{ tm.band }}">{{ tm.degree }}°</span>{% else %}—{% endif %}</td>
           <td class="tip" title="{{ w.tips.volume }}">
             {% if w.volume_state %}<span class="chip {{ w.volume_state|tone }}">{{ w.volume_state }}</span>
             {%- elif w.volume_dry is none %}—{% else %}{{ '地量' if w.volume_dry else '未地量' }}{% endif %}

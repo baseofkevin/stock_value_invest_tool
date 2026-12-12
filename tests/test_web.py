@@ -241,6 +241,52 @@ class TestRegimeBanner(WebCase):
         self.assertIn("基准日 <b>2026-11-20</b>", head)
         self.assertIn("数据截至 2026-11-19", head)
 
+    def _temp_db(self, rows):
+        """临时 shared.db：只有 `market_temp_week`，够表格按日期查。"""
+        import sqlite3
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("create table market_temp_week(date text primary key, "
+                         "degree integer, wind_all_a real, src text, "
+                         "updated_at text not null)")
+            conn.executemany(
+                "insert into market_temp_week values(?,?,?,?,?)",
+                [(d, deg, wa, "youzhiyouxing", d) for d, deg, wa in rows])
+            conn.commit()
+        finally:
+            conn.close()
+        return path
+
+    def _with_shared(self, path, url):
+        from stock_market_trend import series as webdb
+        old = webdb.config.shared_db
+        webdb.config.shared_db = lambda explicit=None: Path(path)
+        try:
+            self._seed()
+            return self.client().get(url).get_data(as_text=True)
+        finally:
+            webdb.config.shared_db = old
+
+    def test_temperature_label_shows_latest_degree(self):
+        """横幅上多一条市场温度标签：数字取最近一期非空值，分档给中文。"""
+        path = self._temp_db([("2026-12-04", 29, 5400.0),
+                              ("2026-12-11", 33, 5460.0),
+                              ("2026-12-18", None, 5500.0)])
+        try:
+            html = self._with_shared(path, "/batches")
+        finally:
+            os.remove(path)
+        self.assertIn("温度 · 全市场", html)
+        self.assertIn("万得全A 5460", html)               # 趋势卡标题后也挂万得全A
+        self.assertIn("33°", html)
+        self.assertIn("中估", html)
+        self.assertIn("不参与三路判定", html)
+        self.assertIn("2026-12-11", html)
+        self.assertNotIn("2026-12-18", html)          # 空行不能顶上来
+
+
     def test_rerun_same_day_overwrites(self):
         self._seed()
         self._seed()          # 同一周五跑两次
@@ -1604,7 +1650,6 @@ class TestNavAndLinks(WebCase):
                          for h in re.findall(r"<h2>(.*?)</h2>", html, re.S)]
                 # 标题后面可能跟 <span class="tag">，所以只比前缀
                 self.assertTrue(heads[0].startswith(first), heads)
-
 
 
 def _demo_report(title: str, body: str) -> str:
@@ -3195,6 +3240,69 @@ class TestReviewNotes(WebCase):
         html = client.get(f"/growth/{self.PERIOD}").get_data(as_text=True)
         self.assertIn(f"已写 {len(body)} 字", html)
 
+
+class TestHistoryColumns(WebCase):
+    """两张历史表都要按列拆开：沪深300 / 万得全A / ERP / 破净 / 温度 / 量能。
+
+    万得全A 与温度按**基准日**精确查 `market_temp_week`：周内补跑的那几行
+    查不到就是「—」，不能拿邻近周顶替（否则一行里两个日期悄悄错开）。
+    """
+
+    RESULT = TestRegimeBanner.RESULT
+
+    def test_batches_and_trend_split_columns(self):
+        from stock_market_trend import store
+        import sqlite3
+        fd, path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute("create table market_temp_week(date text primary key, "
+                         "degree integer, wind_all_a real, src text, "
+                         "updated_at text not null)")
+            conn.executemany(
+                "insert into market_temp_week values(?,?,?,?,?)",
+                [("2026-11-20", 29, 5194.0, "youzhiyouxing", "2026-11-20"),
+                 ("2026-11-27", 31, 5423.0, "youzhiyouxing", "2026-11-27")])
+            conn.commit()
+        finally:
+            conn.close()
+        conn = store.connect(self.db_path)
+        try:
+            store.save(conn, "2026-11-20", self.RESULT)
+            store.save(conn, "2026-11-27", self.RESULT)
+        finally:
+            conn.close()
+
+        from stock_market_trend import series as webdb
+        old = webdb.config.shared_db
+        webdb.config.shared_db = lambda explicit=None: Path(path)
+        try:
+            client = self.client()
+            batches = client.get("/batches").get_data(as_text=True)
+            trend = client.get("/trend").get_data(as_text=True)
+        finally:
+            webdb.config.shared_db = old
+            os.remove(path)
+        for html, name in ((batches, "/batches"), (trend, "/trend")):
+            with self.subTest(page=name):
+                self.assertIn(">沪深300</th>", html)
+                self.assertIn(">万得全A</th>", html)
+                self.assertIn(">温度</th>", html)
+                self.assertIn("5194", html)        # 11-20 那行的万得全A
+                self.assertIn("29°", html)
+
+    def test_missing_temperature_degrades_to_dash(self):
+        """没有温度表：列头还在，格子里是「—」，不 500。"""
+        from stock_market_trend import store
+        conn = store.connect(self.db_path)
+        try:
+            store.save(conn, "2026-11-20", self.RESULT)
+        finally:
+            conn.close()
+        html = self.client().get("/batches").get_data(as_text=True)
+        self.assertIn(">温度</th>", html)
+        self.assertIn(">万得全A</th>", html)
 
 if __name__ == "__main__":
     unittest.main()

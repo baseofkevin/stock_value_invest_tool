@@ -107,6 +107,45 @@ class TemperatureSeriesTest(unittest.TestCase):
         self.assertEqual(out["n"], 0)
         self.assertEqual(out["degree"], [])
 
+    def test_latest_temperature_picks_last_non_null(self):
+        """标签要的是"最近一期有温度的"，不是"表里最后一行"。"""
+        path = _make_db(self.WEEKS,
+                        {"2026-11-27": 31, "2026-12-04": 29, "2026-12-11": 33})
+        try:
+            out = series.latest_temperature(db=path)
+        finally:
+            os.remove(path)
+        self.assertEqual(out["date"], "2026-12-11")
+        self.assertEqual(out["degree"], 33)
+        self.assertEqual((out["band"], out["band_label"]), ("mid", "中估"))
+        self.assertEqual((out["band_low"], out["band_high"]), (30, 70))
+
+    def test_latest_temperature_falls_back_past_a_null_row(self):
+        """上游最后一行度数为空（首行 2004-12-31 就是这样）→ 回落到上一期。"""
+        path = _make_db(self.WEEKS, {"2026-12-11": 31})
+        conn = sqlite3.connect(path)
+        conn.execute("insert into market_temp_week values(?,?,?,?,?)",
+                     ("2026-12-18", None, 5461.0, "youzhiyouxing", "2026-12-18"))
+        conn.commit()
+        conn.close()
+        try:
+            out = series.latest_temperature(db=path)
+        finally:
+            os.remove(path)
+        self.assertEqual(out["date"], "2026-12-11")
+        self.assertEqual(out["band_label"], "中估")
+
+    def test_latest_temperature_missing_table_is_none(self):
+        path = _make_db(self.WEEKS, {"2026-12-11": 80})
+        conn = sqlite3.connect(path)
+        conn.execute("drop table market_temp_week")
+        conn.commit()
+        conn.close()
+        try:
+            self.assertIsNone(series.latest_temperature(db=path))
+        finally:
+            os.remove(path)
+
     def test_week_payload_shares_the_window(self):
         path = _make_db(self.WEEKS,
                         {"2026-11-13": 40, "2026-11-27": 31, "2026-12-11": 33})

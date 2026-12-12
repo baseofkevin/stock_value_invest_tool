@@ -431,6 +431,78 @@ def temperature_series(n: int = TURNOVER_WEEKS, db: str | Path | None = None,
             "band_low": TEMP_BAND_LOW, "band_high": TEMP_BAND_HIGH}
 
 
+def latest_temperature(db: str | Path | None = None) -> dict | None:
+    """最新一期的全市场温度，给首页横幅上的数字标签用。
+
+    与 `temperature_series()` 同一个库、同一套分档（30 / 70），区别只是这里
+    只要一行。**跳过 `degree is null`**：上游第一行 2004-12-31 没有温度，直接
+    `order by date desc limit 1` 会拿到空值，把整块标签藏掉。
+
+    读不到 / 没表 / 一行都没有 → `None`，页面不摆这块标签，不给 500。
+    """
+    conn = _read(db)
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "select date, degree, wind_all_a from market_temp_week "
+            "where degree is not null order by date desc limit 1").fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if not row:
+        return None
+    degree = int(row[1])
+    if degree < TEMP_BAND_LOW:
+        band, label = "low", "低估"
+    elif degree >= TEMP_BAND_HIGH:
+        band, label = "high", "高估"
+    else:
+        band, label = "mid", "中估"
+    return {"date": str(row[0]), "degree": degree,
+            "wind_all_a": None if row[2] is None else round(float(row[2]), 2),
+            "band": band, "band_label": label,
+            "band_low": TEMP_BAND_LOW, "band_high": TEMP_BAND_HIGH}
+
+
+def temperature_map(db: str | Path | None = None) -> dict[str, dict]:
+    """`date -> {degree, wind_all_a, band, band_label}`，给表格按基准日查。
+
+    首页「近 8 周怎么变的」和历史页「全部记录」都是按**基准日**一行；温度、
+    万得全A 是同一周的另一份读数，键就是那一周的最后交易日。**只按日期精确
+    匹配**：补跑的基准日不是周五、或者上游那周没记录，查不到就是查不到，
+    表格显示「—」，不拿邻近周顶替（那会让一行里两个日期悄悄错开）。
+
+    读不到 / 没表 → 空字典，表格照常显示其它列。
+    """
+    conn = _read(db)
+    if conn is None:
+        return {}
+    try:
+        rows = conn.execute(
+            "select date, degree, wind_all_a from market_temp_week").fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        conn.close()
+    out = {}
+    for d, deg, wa in rows:
+        if deg is None:
+            continue
+        degree = int(deg)
+        if degree < TEMP_BAND_LOW:
+            band, label = "low", "低估"
+        elif degree >= TEMP_BAND_HIGH:
+            band, label = "high", "高估"
+        else:
+            band, label = "mid", "中估"
+        out[str(d)] = {"degree": degree,
+                       "wind_all_a": None if wa is None else round(float(wa), 2),
+                       "band": band, "band_label": label}
+    return out
+
+
 def week_payload(n: int = TURNOVER_WEEKS, db: str | Path | None = None,
                  today: str | None = None, *, start: str | None = None,
                  end: str | None = None) -> dict:
@@ -448,4 +520,5 @@ def week_payload(n: int = TURNOVER_WEEKS, db: str | Path | None = None,
 __all__ = ["turnover_series", "day_series", "temperature_series", "week_payload",
            "TURNOVER_WEEKS", "TURNOVER_DAYS",
            "TURNOVER_DAY_WIN", "TURNOVER_DAY_DRY_LINE", "WEEK_MAX_N", "DAY_MAX_N",
-           "TEMP_BAND_LOW", "TEMP_BAND_HIGH"]
+           "TEMP_BAND_LOW", "TEMP_BAND_HIGH", "latest_temperature",
+           "temperature_map"]

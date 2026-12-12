@@ -1000,6 +1000,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             return render_template("batches.html", batches=db.batches(c),
                                    cur_date=db.batch_date(c), meta=None,
                                    regime=db.regime(c),
+                                   temperature=trend_series.latest_temperature(),
+                                   temp_map=trend_series.temperature_map(),
                                    summary=db.summary(c), counts=db.counts(c),
                                    mv=_mv_range(), batch_note_max=BATCH_NOTE_MAX)
 
@@ -1023,6 +1025,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 # 日线视图是**另一套口径**（252 交易日 / 地量 0.2%），
                 # 只给图用，不参与任何档位判定；拿不到时模板会把"日"置灰。
                 turnover_day=trend_series.day_series(),
+                temp_map=trend_series.temperature_map(),
                 start=start or "", end=end or "",
                 cur_date=db.batch_date(c), batches=db.batches(c), meta=None)
 
