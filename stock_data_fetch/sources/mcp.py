@@ -27,7 +27,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from ..errors import SourceUnavailable
+from ..errors import SourceUnavailable, is_rate_limited
 
 log = logging.getLogger("stock_data_fetch.mcp")
 
@@ -102,8 +102,11 @@ def pick_data(result: dict) -> dict:
     tail = texts[0][:120] if texts else "空"
     # 超时文本走的就是这条路：上游 200 + 一段中文异常，一个 `{` 都没有。
     # 判成瞬态，`McpClient.call` 才会重试、router 才会按瞬断处理。
+    # `rate_limited` 单独标出来：调用方要据此决定"放慢继续"还是"熔断"，
+    # 而这两件事在文案上都只是"这次没拿到"（见 `errors.is_rate_limited`）。
     raise SourceUnavailable("响应里没有可用的数据字段：" + tail,
-                            transient=is_transient(tail))
+                            transient=is_transient(tail),
+                            rate_limited=is_rate_limited(tail))
 
 
 def _json_candidates(text: str):
@@ -151,6 +154,11 @@ class McpClient:
         """上一次失败是不是瞬态（`is_transient` 的判定）。调用方 `try/except` 不了
         `None` 的返回值，靠这个标记决定"要不要把这次失败升级成整天失败"——
         `westock._scan` 就把它原样传给 `SourceUnavailable(transient=…)`。"""
+        self.last_rate_limited: bool = False
+        """上一次失败是不是**上游自报配额/限频**（比 `last_transient` 更窄，2026-12-12 加）。
+
+        瞬态是"重发一次大概率就好"，限频是"这一分钟别问了"——后者要的是放慢与续跑，
+        不是重发。两者都要往上抛，但熔断阈值不一样（见 `errors.is_rate_limited`）。"""
         # 连接复用：一次批量要打几十次 tools/call，每次重新 TLS 握手实测
         # 0.3–2.8s；复用后 0.15–0.35s。每个线程一条连接，Hub 不跨线程。
         parts = urllib.parse.urlsplit(self.url)
@@ -278,6 +286,7 @@ class McpClient:
         """
         self.last_error = ""
         self.last_transient = False
+        self.last_rate_limited = False
         last: Exception | None = None
         for i in range(max(1, tries)):
             if i and delay > 0:
@@ -291,12 +300,14 @@ class McpClient:
                 # （否则 `_scan` 会把已经成功的那天又标成瞬态）。
                 self.last_error = ""
                 self.last_transient = False
+                self.last_rate_limited = False
                 return data
             except SourceUnavailable as e:
                 self.last_error = str(e)
                 if "401" in str(e) or "OAuth" in str(e):
                     raise                 # 确定性错误，交给 router 降级
                 self.last_transient = bool(e.ctx.get("transient")) or is_transient(str(e))
+                self.last_rate_limited = is_rate_limited(e)
                 last = e
             except ValueError as e:       # JSON 解析失败：偶发，可以重试
                 self.last_error = str(e)

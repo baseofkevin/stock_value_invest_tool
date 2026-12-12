@@ -7,9 +7,13 @@
 """
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from stock_super_growth.cli import _fetch_finance, parse_period
+from stock_super_growth import store
+from stock_super_growth.cli import _fetch_finance, _fill_backup, parse_period
 
 
 class TestParsePeriod(unittest.TestCase):
@@ -72,6 +76,100 @@ class TestFetchAbort(unittest.TestCase):
         self.assertTrue(stats["aborted"])
         self.assertEqual(stats["failed"], 3)
         self.assertEqual(len(calls), 1)
+
+
+class TestFillBackup(unittest.TestCase):
+    """备用源合流的三条边界：**只碰本轮池子、force 会重取缓存、空缓存行不算数**。
+
+    这三条都不会写错库，但写错任意一条都会让 CLI 的统计骗人：`--limit 20` 打印
+    "补了 1800 只"、或者一只早就该重问的票永远停在"未核实"。
+    """
+
+    PERIOD = "2026-09-30"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.conn = store.connect(Path(self.tmp.name) / "results.db")
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def _row(self, sym, rev=55.0, cut=66.0):
+        return {"period": self.PERIOD, "rev_yoy_q": rev, "cut_yoy_q": cut,
+                "rev_cum": 1e9, "cut_cum": 2e8, "rev_q": 5e8, "cut_q": 1e8,
+                "cut_ttm": None, "src": "eastmoney_derived"}
+
+    def _cache(self, sym, **kw):
+        store.save_backup(self.conn, {sym: {self.PERIOD: self._row(sym, **kw)}})
+
+    def _calls(self):
+        """打桩 `backup.fetch`，返回 `(返回值, 被问到的票列表)`。"""
+        calls: list[list[str]] = []
+        data = {sym: {self.PERIOD: self._row(sym)}
+                for sym in self.syms_to_return}
+
+        def fake(symbols, **kw):
+            calls.append(list(symbols))
+            return data, {"ok": len(data), "failed": 0, "busy": 0, "size": 8}
+
+        return mock.patch("stock_super_growth.backup.fetch", side_effect=fake), calls
+
+    def test_cache_fills_missing_and_saves_only_this_period(self):
+        self.syms_to_return = ["sh600000"]
+        patcher, calls = self._calls()
+        with patcher:
+            merged, filled = _fill_backup(self.conn, ["sh600000"], self.PERIOD, {},
+                                          source="eastmoney", dry_run=False)
+        self.assertEqual(calls, [["sh600000"]])
+        self.assertEqual(filled, ["sh600000"])
+        self.assertEqual(merged["sh600000"]["rev_yoy_q"], 55.0)
+        # 只存本轮报告期：一只票一行，不是 6 行。
+        self.assertEqual(store.backup_stat(self.conn, self.PERIOD)["n"], 1)
+
+    def test_cache_rows_outside_pool_are_ignored(self):
+        """池子只有一只时，缓存里全市场的票不能算进 `filled`/`fins`。"""
+        self._cache("sh600519")
+        self.syms_to_return = []
+        patcher, _ = self._calls()
+        with patcher:
+            merged, filled = _fill_backup(self.conn, ["sz000001"], self.PERIOD, {},
+                                          source="auto", dry_run=True)
+        self.assertEqual(merged, {})
+        self.assertEqual(filled, [])
+
+    def test_force_refetches_cached(self):
+        self._cache("sh600000", rev=1.0, cut=2.0)
+        self.syms_to_return = ["sh600000"]
+        patcher, calls = self._calls()
+        with patcher:
+            merged, filled = _fill_backup(self.conn, ["sh600000"], self.PERIOD, {},
+                                          source="auto", dry_run=False, force=True)
+        self.assertEqual(calls, [["sh600000"]])
+        self.assertAlmostEqual(merged["sh600000"]["rev_yoy_q"], 55.0)
+        self.assertAlmostEqual(store.backup_at(self.conn, self.PERIOD)["sh600000"]["rev_yoy_q"], 55.0)
+
+    def test_row_without_yoy_is_refetched(self):
+        """两条同比都缺的缓存行不算"已有"——否则这只票永远停在未核实。"""
+        self._cache("sh600000", rev=None, cut=None)
+        self.syms_to_return = ["sh600000"]
+        patcher, calls = self._calls()
+        with patcher:
+            merged, _ = _fill_backup(self.conn, ["sh600000"], self.PERIOD, {},
+                                     source="auto", dry_run=False)
+        self.assertEqual(calls, [["sh600000"]])
+        self.assertAlmostEqual(merged["sh600000"]["rev_yoy_q"], 55.0)
+
+    def test_no_conn_means_no_cache(self):
+        """dry-run 且库不存在时 `conn=None`：不读不写缓存，但照常合流。"""
+        self.syms_to_return = ["sh600000"]
+        patcher, calls = self._calls()
+        with patcher:
+            merged, filled = _fill_backup(None, ["sh600000"], self.PERIOD, {},
+                                          source="auto", dry_run=True)
+        self.assertEqual(calls, [["sh600000"]])
+        self.assertEqual(filled, ["sh600000"])
+        self.assertEqual(merged["sh600000"]["rev_yoy_q"], 55.0)
 
 
 if __name__ == "__main__":

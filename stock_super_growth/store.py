@@ -1,4 +1,7 @@
-"""结果层：`results.db` 的两张表。**SQL 全在这个文件里**，页面只拿整理好的字典。
+"""结果层：`results.db` 的三张表。**SQL 全在这个文件里**，页面只拿整理好的字典。
+
+三张表分别是：`growth_result`（这一季的名单）、`growth_note`（人工笔记）、
+`growth_backup`（备用源的筛选级缓存，2026-12-12 加，见文件末尾）。
 
 ## 为什么不是 `shared.db`
 
@@ -17,7 +20,7 @@
 
 `stock_data_fetch/results.py` 管的是"四个工具的周度批次"：`run` 台账、`*_result`
 表、首页的"N/4 步"。超级成长是**季度动作**，混进周度批次会让首页天天显示
-"第 5 步未跑"。所以本包自己 `create table if not exists`，不跑本包这两张表
+"第 5 步未跑"。所以本包自己 `create table if not exists`，不跑本包这三张表
 就永远不存在，老库零影响——`stock_market_trend/store.py` 先例。
 """
 
@@ -34,6 +37,7 @@ __all__ = [
     "connect", "DDL", "replace_season", "seasons", "rows",
     "note", "note_meta", "save_note", "note_count", "has_row",
     "latest_period", "season_stat",
+    "save_backup", "backup_at", "backup_stat", "BACKUP_COLS",
 ]
 
 BUSY_TIMEOUT_MS = 5000
@@ -66,11 +70,34 @@ create table if not exists growth_note(
 );
 
 create index if not exists ix_growth_result_sym on growth_result(symbol);
+
+-- 备用源（东财 F10 主要指标）的**筛选级**缓存（2026-12-12 加）。
+--
+-- 为什么不进 `shared.db` 的 `finance`：那边一期一行、三表并排，而这里只有
+-- 筛选要的两个单季同比——写进去会用薄 raw_json 覆盖掉 `balance`/`cashflow`，
+-- `/review` 的单季扣非与 `/cycle` 的 TTM 会静默变空（详见 `backup.py` 模块头）。
+--
+-- 主键 (period, symbol) 与 `growth_result` 同形，但**语义不同**：这张表是缓存，
+-- 攒着不删（每轮只补没取到的）；`growth_result` 是"这一季的名单"，整期替换。
+create table if not exists growth_backup(
+    period       text not null,          -- 报告期末 YYYY-MM-DD
+    symbol       text not null,
+    rev_yoy_q    real,                   -- 单季营业总收入同比 %（上游原值 DJD_TOI_YOY）
+    cut_yoy_q    real,                   -- 单季扣非净利润同比 %（上游原值 DJD_DEDUCTDPNP_YOY）
+    rev_cum      real,                   -- 累计营业收入（元）
+    cut_cum      real,                   -- 累计扣非归母（元）
+    rev_q        real,                   -- 单季营业收入（元，相邻累计相减）
+    cut_q        real,                   -- 单季扣非（元，相邻累计相减）
+    cut_ttm      real,                   -- 最近四季单季扣非之和（元，四季不齐为 NULL）
+    src          text not null,          -- 固定 'eastmoney_derived'，见 backup.SOURCE_NAME
+    fetched_at   text not null,
+    primary key(period, symbol)
+);
 """
 
 
 def connect(path: str | Path | None = None, *, create: bool = True) -> sqlite3.Connection:
-    """开 `results.db`。`create=True` 时把两张表建上（幂等）。"""
+    """开 `results.db`。`create=True` 时把三张表建上（幂等）。"""
     p = Path(path or config.results_db())
     if not p.exists() and not create:
         raise FileNotFoundError(p)
@@ -235,6 +262,76 @@ def note_meta(conn: sqlite3.Connection, pairs) -> dict[tuple[str, str], dict]:
 def note_count(conn: sqlite3.Connection) -> int:
     row = conn.execute("select count(*) from growth_note where chars > 0").fetchone()
     return int(row[0]) if row else 0
+
+
+# ---------------------------------------------------------------- 备用源缓存
+
+
+BACKUP_COLS = ("rev_yoy_q", "cut_yoy_q", "rev_cum", "cut_cum",
+               "rev_q", "cut_q", "cut_ttm")
+
+
+def save_backup(conn: sqlite3.Connection, data) -> int:
+    """把备份源取回的 `{symbol: {period: fin}}` 落库，**只增不删**。返回行数。
+
+    为什么不像 `replace_season` 那样整期替换：这是**缓存**，不是结论。
+    一个跑了一半的轮次（被限频挡停）若整期替换，会把上一轮辛苦攒的那 1800 只是
+    全抹掉——下次还得从零再问一遍上游，而配额恰恰是最缺的东西。
+    名单（`growth_result`）才需要"只属于最后一轮"的语义，缓存不需要。
+    """
+    rows = []
+    now = _now()
+    for sym, per in (data or {}).items():
+        for period, r in (per or {}).items():
+            if not period:
+                continue
+            rows.append((str(period), str(sym),
+                         *[r.get(c) for c in BACKUP_COLS],
+                         str(r.get("src") or "eastmoney_derived"), now))
+    if not rows:
+        return 0
+    with conn:
+        conn.executemany(
+            "insert into growth_backup(period, symbol,"
+            " rev_yoy_q, cut_yoy_q, rev_cum, cut_cum, rev_q, cut_q, cut_ttm,"
+            " src, fetched_at)"
+            " values(?,?,?,?,?,?,?,?,?,?,?)"
+            " on conflict(period, symbol) do update set"
+            "   rev_yoy_q=excluded.rev_yoy_q, cut_yoy_q=excluded.cut_yoy_q,"
+            "   rev_cum=excluded.rev_cum, cut_cum=excluded.cut_cum,"
+            "   rev_q=excluded.rev_q, cut_q=excluded.cut_q,"
+            "   cut_ttm=excluded.cut_ttm, src=excluded.src,"
+            "   fetched_at=excluded.fetched_at",
+            rows)
+    return len(rows)
+
+
+def backup_at(conn: sqlite3.Connection, period: str) -> dict[str, dict]:
+    """读一期的备份缓存，形状与 `review_load.financials_at()` 的 `fin` 一致。
+
+    `screen.screen()` 只认 `rev_yoy_q` / `cut_yoy_q`（及几个展示列），所以这里
+    把行直接给出去，不另做一层映射——多一层映射就多一处"两边字段名不一致"的机会。
+    """
+    try:
+        cur = conn.execute(
+            "select symbol, period, rev_yoy_q, cut_yoy_q, rev_cum, cut_cum,"
+            "       rev_q, cut_q, cut_ttm"
+            "  from growth_backup where period=?", (str(period),))
+    except sqlite3.OperationalError:          # 老库还没这张表（connect(create=False)）
+        return {}
+    return {str(r["symbol"]): dict(r) for r in cur.fetchall()}
+
+
+def backup_stat(conn: sqlite3.Connection, period: str) -> dict:
+    """`{n, judged_at}`，给 CLI 打一行"库里已有多少只备份"。没有就 `{n: 0}`。"""
+    try:
+        row = conn.execute(
+            "select count(*) as n, max(fetched_at) as at from growth_backup"
+            " where period=?", (str(period),)).fetchone()
+    except sqlite3.OperationalError:
+        return {"n": 0, "at": None}
+    return {"n": int(row["n"] or 0) if row else 0,
+            "at": (row["at"] if row else None)}
 
 
 def has_row(conn: sqlite3.Connection, period: str, symbol: str) -> bool:

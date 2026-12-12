@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -37,7 +38,8 @@ from . import stmt
 from .clock import market_now, market_today
 from .config import KLINE_KEEP_BARS, SCAN_RETENTION_DAYS
 from .errors import (EmptyResult, HoleUnreachable, InsufficientDepth,
-                     MarketOpenError, PartialData)
+                     MarketOpenError, PartialData, SourceUnavailable,
+                     is_rate_limited)
 from .need import Need, want
 from .throttle import Throttle
 
@@ -108,6 +110,16 @@ class Batch:
     """**熔断**：连续多批一只都没取到，本轮主动停了，`failed` 里剩下的是没再问的
     （2026-12-11 加）。上游限频整段不可用时，硬把 120 多批跑完要几小时（每批还要
     吃 30 秒冷却），而拿到的东西是 0——不如早点停、用库里已有的，重跑再补。"""
+
+    aborted_by: str = ""
+    """熔断原因：`"rate_limit"`（上游连续限频）或 `"failure"`（连不上/鉴权/别的问题）。
+    调用方要分开说给人听：前者是"等会儿再来"，后者是"去看看连接器和令牌"。"""
+
+    limited: int = 0
+    """本轮被判为**上游限频**的批数（`_after_batch` 里累加，2026-12-12 加）。
+
+    只用于给调用方一句诚实的话（"这一轮有 N 批是被限频挡住的，不是没有财报"），
+    不参与任何判定——`failed` 才是"这次没拿到"的唯一出处。"""
 
     def raise_if_any(self) -> None:
         if self.failed:
@@ -439,6 +451,7 @@ def _segment_groups(hub, domain: str, todo: list[str], need: Need, now, out: Bat
 def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
                 now: dt.datetime | None = None, force: bool = False,
                 rounds: int = 3, tries: int = 3, fail_fast: int = 0,
+                rate_fast: int = 0, pace: float = 0.0,
                 on_batch=None) -> Batch:
     """组级批量预取：把**整批**一次交给源（westock MCP 的 `data_kline` 40 只/请求）。
 
@@ -478,6 +491,13 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
     那条保护的不等式（`KLINE_KEEP_BARS > 任何 min_points`）只有在
     「工具想要的历史比 GC 保留深度还深」时才被打破，`force` 就是那个口子：
     调用方自己按 250 根切窗（上游单只单次上限），这里只管取与落库。
+
+    **`rate_fast` / `pace`（2026-12-12 加，给"被限频"用的）**：
+
+    * `pace`：两次批量请求之间至少隔几秒（0 = 不等，保持旧行为）。`throttle`
+      按行数/请求限速，管不住"按分钟算"的配额（`data_finance` 18 行/只）；
+    * `rate_fast`：连续多少批**被上游限频**才熔断。限频批不进 `fail_fast` 的计数
+      ——那是给"连不上"用的，见 `_after_batch` 上方的注释。
     """
     now = now or market_now()
     conn = hub.conn
@@ -550,22 +570,50 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
     # 熔断与进度（2026-12-11 加）。`fail_fast` 是"连续几批一只都没取到就停"，
     # 0 = 不停（保持旧行为）。全市场财报扫描必须开：上游 `data_finance` 整段
     # 限频时，123 批 × 每批 3 次重试 × 30 秒冷却 = 几小时，拿到的东西还是 0。
+    #
+    # **限频单独计数（2026-12-12）**。原来只有 `fail_fast` 一个阈值，于是"上游限频"
+    # 和"上游没了"吃同一把刀：4908 只扫到第 40 只就因为连续 3 批被限频整轮放弃
+    # （实测 `logs/run-20261212-181204.log`——2 分半钟就从"开跑"变成"停止取数"）。
+    # 这两件事的正确处置相反：限频要**放慢然后接着跑**，连不上要**立刻停**。
+    #
+    # 所以限频批**不进** `consecutive_failed`，而是进独立的 `consecutive_limited`
+    # （阈值是宽松得多的 `rate_fast`）。它还会把 `consecutive_failed` 清零：
+    # 上游回了"服务限频"，就证明连接是通的，"连不上"的连续计数该重新开始。
     total_batches = len(plan)
     consecutive_failed = 0
+    consecutive_limited = 0
+    total_limited = 0
 
     def _after_batch(batch_no: int, got_any: bool, exc: Exception | None) -> bool:
         """记一批的结果，必要时熔断。返回 True 表示本轮已停。"""
-        nonlocal consecutive_failed
-        consecutive_failed = 0 if got_any else consecutive_failed + 1
+        nonlocal consecutive_failed, consecutive_limited, total_limited
+        if got_any:
+            consecutive_failed = consecutive_limited = 0
+        elif is_rate_limited(exc):
+            consecutive_limited += 1
+            consecutive_failed = 0
+            total_limited += 1
+        else:
+            consecutive_failed += 1
+            consecutive_limited = 0
         if on_batch is not None:
             on_batch(batch_no, total_batches, len(out.ok), len(out.failed))
-        if not fail_fast or consecutive_failed < fail_fast:
+        hit_hard = bool(fail_fast) and consecutive_failed >= fail_fast
+        hit_rate = bool(rate_fast) and consecutive_limited >= rate_fast
+        if not (hit_hard or hit_rate):
             return False
         out.aborted = True
-        log.error("%s 批量取数连续 %d 批一只都没取到（最后一次：%s），"
-                  "停止本轮，先用库里已有的；稍后重跑会补",
-                  domain, consecutive_failed, exc or "上游没回行")
-        why = exc or RuntimeError("上游连续多批没给数据，本轮已停止取数")
+        if hit_rate and not hit_hard:
+            log.error("%s 批量取数连续 %d 批被上游限频（最后一次：%s），"
+                      "停止本轮，先用库里已有的；稍后重跑会补",
+                      domain, consecutive_limited, exc or "上游没回行")
+            why = exc or RuntimeError("上游连续多批限频，本轮已停止取数")
+        else:
+            log.error("%s 批量取数连续 %d 批一只都没取到（最后一次：%s），"
+                      "停止本轮，先用库里已有的；稍后重跑会补",
+                      domain, consecutive_failed, exc or "上游没回行")
+            why = exc or RuntimeError("上游连续多批没给数据，本轮已停止取数")
+        out.aborted_by = "rate_limit" if (hit_rate and not hit_hard) else "failure"
         for _, _, rest in plan[batch_no:]:
             for sym in rest:
                 out.failed.setdefault(sym, why)
@@ -637,9 +685,19 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
                 _watermark(conn, domain, rows)
             out.ok[sym] = _range(conn, domain, sym, need, fetched=True)
 
-        if _after_batch(batch_no, any(s in out.ok for s in codes), None):
+        stop = _after_batch(batch_no, any(s in out.ok for s in codes),
+                            _quiet_fail_reason(rtr, spec, out, codes))
+        if stop:
             break
+        # 批间节流（2026-12-12 加）。`pace` 由调用方按"域 + 上游实测配额"给，
+        # 缺省的 0 = 不额外等待（保持旧行为）。与 `throttle.take()` 的分工：
+        # 那个按**行数/请求**限速，管的是"别把桶打穿"；`pace` 管的是"两次批量请求
+        # 之间至少隔这么久"，因为 `data_finance` 的配额是**按分钟**计的，
+        # 令牌桶看不出这件事（6 期 × 3 表 = 18 行，占桶的 0.09%）。
+        if pace and batch_no < total_batches:
+            time.sleep(pace)
 
+    out.limited = total_limited
     if used:
         R.remember_source(conn, domain, used)
     # 日志里要打**源**的名字。注意别打 `spec.upstream`：`westock` 的上游数据商恰好
@@ -650,6 +708,32 @@ def ensure_bulk(hub, domain: str, symbols: list[str], need: Need, *,
              f"；另有 {len(out.passed)} 只根数够、仅剩停牌洞，用库里现有数据放行"
              if out.passed else "")
     return out
+
+
+def _quiet_fail_reason(rtr, spec, out: Batch, codes: list[str]) -> Exception | None:
+    """这批"一只都没落库、但也没抛异常"时，给熔断判定一个**可分类**的原因。
+
+    为什么需要（2026-12-12 实测）：`data_finance` 限频时最常见的形态**不是报错**，
+    而是 HTTP 200 + 少回几只（10 只回 7 只、回 0 只）。这批在 `ensure_bulk` 里走
+    的是"成功返回、但每只都进 failed"那条路，`exc` 是 `None`——于是熔断把它算成
+    "连不上"，而它其实是"这一分钟配额用完了"（该放慢、不该停）。
+
+    判据用"**这个源最近自报过限频**"（`router.rate_limited_recently`），不是
+    "源正在冷却"：`throttle.take()` 会在发请求前把冷却**等完**，等这批返回时
+    `cooling()` 通常已经归零，用它判永远判不到（2026-12-12 修）。router 在拿到
+    上游原话里的"限频"时才盖时间戳，所以"刚报过限频 + 这批 0 行"就是限频的直接后果。
+
+    返回 `None` 表示"没有额外信息"，此时计入硬失败——这是**保守**的方向：
+    分不清的时候按"可能真断了"处理，宁可多停一轮，也不无限重问一个坏源。
+    """
+    if any(s in out.ok for s in codes):
+        return None
+    recent = getattr(rtr, "rate_limited_recently", None)
+    if not callable(recent) or not recent(spec.name):
+        return None
+    return SourceUnavailable(
+        f"{spec.name} 最近自报过限频，这批 {len(codes)} 只未回行（按限频处理）",
+        rate_limited=True, transient=True, tool="ensure_bulk")
 
 
 def _window_groups(cal, groups: dict[tuple[str | None, str | None], list[str]],
@@ -777,8 +861,9 @@ def _batch_size(domain: str) -> int:
     切块的目的是**让配额记账落在真实的上游请求上**（见 `ensure_bulk` 里的注释）。
     """
     if domain == "finance":
-        # `data_finance` 的稳妥批是 4 只（见 `westock.FIN_BATCH`）。计划层面也按 4
-        # 切，配额记账与进度回调才对得上真实上游请求——40 只一次会被服务端截断。
+        # `data_finance` 的稳妥批是 10 只（`westock.FIN_BATCH`，2026-12-11 实测：
+        # 10 只齐、20 只开始偶发缺表、40 只只回 7 只）。计划层面也按它切，
+        # 配额记账与进度回调才对得上真实上游请求——按 40 切会被服务端截断。
         from .sources import westock as _ws
         return _ws.FIN_BATCH
     alive = S.available(domain)
@@ -854,10 +939,28 @@ def _fetch_split(rtr: R.Router, domain: str, codes: list[str], need: Need,
 
     为什么只对"大面积"拆：少数几只没回多半是停牌/次新，再问一次还是空。
     不设比例阈值的话，3000 只停牌股会变成 3000 次重取，比不重试更糟。
+
+    **两处不拆（2026-12-12 加）**：
+
+    * `finance` 域压根不拆。它的"少回几只"不是"这一批太大算不完"，而是上游的
+      配额按**只数**耗尽——拆成两半只会把 2 次请求变成 5 次，把配额烧得更快，
+      5 只和 10 只是在同一个窗口里排队，回的东西一样少。实测：10 只/批请求
+      返回 8/10、2/10 之后，紧接着的拆半请求全部"服务限频"。
+    * 源正在冷却（刚被判过限频）也不拆。冷却期内的追加请求只会被再拒一次，
+      还会把 `cooldown_len` 继续翻倍。
     """
     got, spec = rtr.fetch(domain, codes, need, rounds=rounds, tries=tries)
     missing = [c for c in codes if c not in got.rows]
     if not missing or depth >= 2 or len(missing) * 2 < len(codes):
+        return got, spec
+    if domain == "finance":
+        log.info("finance 这批缺 %d 只（配额按只数计），不拆半重取：拆了只是多打请求",
+                 len(missing))
+        return got, spec
+    cooling = getattr(getattr(rtr, "throttle", None), "cooling", None)
+    if callable(cooling) and cooling(spec.name) > 0:
+        log.info("%s 正在冷却（还有 %.0f 秒），这批缺 %d 只不拆半重取",
+                 spec.name, cooling(spec.name), len(missing))
         return got, spec
     half = max(1, len(missing) // 2)
     for i in range(0, len(missing), half):

@@ -297,16 +297,36 @@ def _transient_now() -> bool:
     return bool(c is not None and c.last_transient)
 
 
+def _rate_limited_now() -> bool:
+    """上一次失败是不是**上游自报配额用完**（`服务限频` 那句原话）。
+
+    比瞬态窄：瞬态含"服务端 2 秒算不完"这类抖动，限频只含"这一分钟不给"。
+    批量扫描要按它决定"放慢继续"还是"熔断"（见 `errors.is_rate_limited`）。
+    """
+    c = _client_cache
+    return bool(c is not None and getattr(c, "last_rate_limited", False))
+
+
 def _exhausted(tool: str) -> Exception:
     """`call()` 重试耗尽的统一出口：瞬态如实上报，确定性空表才给 `EmptyResult`。
 
     瞬态必须带 `transient=True`：那样 router 才会「先无冷却重发一次、之后按
     `cooldown_base` 冷却再试」（`router._call`），而不是把一次限频当成"这只票
-    没有数据"直接判死。
+    没有数据"直接判死。`rate_limited` 是它的子集，单独带上是给
+    `api.ensure_bulk` 的熔断用的（限频不该把整轮扫掉，2026-12-12）。
     """
     if _transient_now():
+        # 两种瞬态**分开写**（2026-12-12 修）：限频是"等会儿再来"，超时/抖动是
+        # "这一批算不完"。文案里都带"限频"的话，`is_rate_limited()` 会把超时也
+        # 认成限频（它只在 ctx 缺省时才扫文案），24 批的宽松阈值就会套到不该套的
+        # 失败上。`rate_limited` 显式给值，让下游不必猜。
+        if _rate_limited_now():
+            return SourceUnavailable(
+                f"{tool} 上游限频（配额用完了，瞬态，稍后重试）",
+                transient=True, rate_limited=True, tool=tool)
         return SourceUnavailable(
-            f"{tool} 上游限频/服务端超时（瞬态，冷却后重试）", transient=True, tool=tool)
+            f"{tool} 上游服务端超时/抖动（瞬态，冷却后重试）",
+            transient=True, rate_limited=False, tool=tool)
     return EmptyResult(f"{tool} 上游多次未返回数据（call 重试耗尽）")
 
 

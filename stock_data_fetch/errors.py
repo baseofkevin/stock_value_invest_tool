@@ -93,3 +93,41 @@ class SourceUnavailable(StockfetchError):
     """
 
     code = 9
+
+
+#: "上游说它配额用完了"的几种说法。**只用来区分冷却策略，不改变"这次没取到"这件事**。
+#: 逐字对齐见备注：腾讯自选股 `msg=服务限频`、东财 `服务器繁忙`。
+_RATE_MARKERS = ("限频", "服务繁忙", "服务器繁忙", "rate limit", "too many requests",
+                 "roundtrip timeout", "quota")
+
+
+def is_rate_limited(exc: BaseException | str | None) -> bool:
+    """这次失败是不是**上游自报配额/限频**（而不是连不上、鉴权失败、接口变了）。
+
+    为什么要分出来（2026-12-12）：全市场财报扫描里这两类失败的**正确处置相反**——
+
+    * 限频：上游是活的，只是这一分钟不给。放慢、继续跑，几分钟后自己会恢复；
+    * 连不上 / 鉴权失败：继续跑一万批也一样失败，该立刻熔断并告诉人。
+
+    混在一起时，`api.ensure_bulk` 的熔断只能一刀切：连续 3 批空就整轮放弃，于是
+    "上游限频"被当成"上游没了"，4908 只扫到第 40 只就停（实测日志
+    `logs/run-20261212-181204.log`）。分开之后，限频只计入一个宽松得多的独立阈值。
+
+    判据先看 `ctx['rate_limited']`（适配器能确定时直接标），再看文案关键词——
+    `McpClient` 把上游的原话塞在异常消息里，中文"服务限频"是腾讯自选股的实际说法。
+
+    **`ctx` 里显式给了 `rate_limited` 就信它，哪怕值是 False**（2026-12-12 修）：
+    适配器把"服务端超时"和"上游限频"分开标之后，前者的消息里不该再靠关键词判——
+    否则 `_exhausted()` 统一写成"上游限频/服务端超时"时，所有瞬态失败都会被算成限频。
+    """
+    if exc is None:
+        return False
+    if isinstance(exc, BaseException):
+        ctx = getattr(exc, "ctx", None) or {}
+        if "rate_limited" in ctx:
+            return bool(ctx["rate_limited"])
+        text = str(exc)
+    else:
+        text = str(exc)
+    low = text.lower()
+    return any(m in low for m in _RATE_MARKERS)

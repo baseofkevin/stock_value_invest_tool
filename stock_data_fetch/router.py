@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from . import db, sources
 from .config import Config
-from .errors import SourceUnavailable, ThrottleTimeout
+from .errors import SourceUnavailable, ThrottleTimeout, is_rate_limited
 from .need import Need
 from .throttle import Throttle
 
@@ -44,6 +44,14 @@ class Router:
     """(domain, src) → 连续失败次数。进程内，不落盘——重启后可以再试一次。"""
 
     dead: set[tuple[str, str]] = field(default_factory=set)
+
+    rate_limited_at: dict[str, float] = field(default_factory=dict)
+    """src → 最近一次**上游自报限频**的 `monotonic()` 时间（2026-12-12 加）。
+
+    只在本进程内记。`throttle.cooling()` 会在 `take()` 里被等掉，所以"这批 0 行
+    是不是限频"不能靠冷却判断；这个时间戳能回答"这个源刚刚自报过限频吗"。
+    不落盘：重启后重新观察，宁可先按"可能断了"计数。
+    """
 
     # ---- 选源 ----
 
@@ -141,6 +149,9 @@ class Router:
             try:
                 return fn(domain, codes, need)
             except SourceUnavailable as e:
+                if is_rate_limited(e):
+                    # 先留痕再决定重发：`take()` 会把冷却等掉，等完再判就晚了。
+                    self.rate_limited_at[spec.name] = time.monotonic()
                 if not e.ctx.get("transient"):
                     raise
                 last = e
@@ -159,7 +170,7 @@ class Router:
                                 spec.name, i + 1, tries, e)
         raise ThrottleTimeout(
             f"{spec.name} 连续 {tries} 次连接中断，最后一次：{last}。请稍后重跑",
-            src=spec.name)
+            src=spec.name, rate_limited=is_rate_limited(last))
 
     def _fetch_with_retry(self, spec, fn, domain: str, codes: list[str],
                           need: Need, rounds: int, tries: int = 3) -> sources.Got:
@@ -185,6 +196,17 @@ class Router:
             return got                                    # 规则 4：限频不降级
         self.throttle.reward(spec.name)
         return got
+
+    def rate_limited_recently(self, src: str, within: float = 600.0) -> bool:
+        """这个源在最近 `within` 秒内是否**自报过限频**。
+
+        `api._quiet_fail_reason()` 用它给"HTTP 200 + 一只没回"的批次定性：上游限频
+        经常不抛异常、只少回行；没有这个时间戳时只能按"连不上"保守处理，而那样
+        8 批就熔断（2026-12-12 改）。10 分钟窗口比一次扫描里相邻两批的间隔宽得多，
+        又短于"换了一个时段"——超过它就该重新观察，不拿旧证据给新失败定性。
+        """
+        ts = self.rate_limited_at.get(src)
+        return ts is not None and (time.monotonic() - ts) <= within
 
     def _strike(self, domain: str, spec: sources.SourceSpec, e: Exception) -> None:
         key = (domain, spec.name)

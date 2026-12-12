@@ -347,7 +347,8 @@ def warm(hub, symbols, *, periods: int | None = None,
 
 def warm_market(hub, symbols, *, periods: int = LIGHT_PERIODS,
                 target: str | None = None, force: bool = False,
-                fail_fast: int = 0, on_batch=None, tries: int = 2) -> api.Batch:
+                fail_fast: int = 0, rate_fast: int = 0, pace: float = 0.0,
+                on_batch=None, tries: int = 2) -> api.Batch:
     """全市场浅拉：只要最近 `periods` 期，给"季度扫一遍找高增长"用。
 
     与 `warm()` 的两处差别，**都是有意**的：
@@ -368,6 +369,17 @@ def warm_market(hub, symbols, *, periods: int = LIGHT_PERIODS,
     `tries=2`（默认）是"一次瞬断立刻重发、再不回就让这批失败"：全市场扫描不该为
     一批 40 只等 30 秒冷却——真限频时那 30 秒也救不回来，交回熔断/下一轮更划算。
 
+    **`rate_fast` / `pace`（2026-12-12 加）——这两个是给"被限频"用的，不是给"断了"用的。**
+
+    `data_finance` 的实测配额很小：1 秒/次连发时第 8 次请求就回
+    `查询财报异常：error_type=2 msg=服务限频`，而配额没耗完时它不报错、只**少回几只**。
+    于是"跑得快"直接把整轮跑死（连续 3 批空 → 熔断）。两者分工：
+
+    * `pace`：两次批量请求之间至少隔多少秒。按"上游每分钟能吃几批"给，
+      与 `throttle` 的按行计费互补（18 行/只 的财报看不出令牌桶的消耗）；
+    * `rate_fast`：连续多少批**被限频**才熔断。比 `fail_fast` 宽松得多，
+      因为限频是"等会儿就好"，而 `fail_fast` 挡的是"连不上"。
+
     **`rounds=1`（不重试）也是有意**：`router` 的重试会先 `penalize` 冷却（30 秒起、
     连续触发翻倍到 240/300 秒），而这里一批 40 只，缺表/停牌的票在每一批里都可能
     出现一两只——整轮 120 多批，只要每批都罚一次冷却，扫描就会从"几分钟"变成
@@ -377,4 +389,5 @@ def warm_market(hub, symbols, *, periods: int = LIGHT_PERIODS,
     """
     nd = market_need(target or hub.target, periods)
     return api.ensure_bulk(hub, "finance", list(symbols), nd, force=force, rounds=1,
-                           tries=tries, fail_fast=fail_fast, on_batch=on_batch)
+                           tries=tries, fail_fast=fail_fast, rate_fast=rate_fast,
+                           pace=pace, on_batch=on_batch)

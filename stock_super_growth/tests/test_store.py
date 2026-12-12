@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""结果库两张表：建表幂等、整期替换、笔记 UPSERT、联表读法。
+"""结果库三张表：建表幂等、整期替换、笔记 UPSERT、备用源缓存、联表读法。
 
 最值得钉的两条：
 
@@ -105,6 +105,52 @@ class TestNote(StoreCase):
         self.assertTrue(store.has_row(self.conn, "2026-09-30", "a"))
         self.assertFalse(store.has_row(self.conn, "2026-09-30", "b"))
         self.assertFalse(store.has_row(self.conn, "2026-06-30", "a"))
+
+
+class TestBackupCache(StoreCase):
+    """`growth_backup`：**只增不删**的筛选级缓存（2026-12-12 加）。
+
+    这里钉三件事：写入/读回的形状与 `financials_at()` 同形、同一 (period, symbol)
+    是覆盖不是重复插入、老库没这张表时读函数不抛。
+    """
+
+    def _data(self, sym="sh600519", period="2026-09-30", rev=55.0, cut=66.0):
+        return {sym: {period: {
+            "period": period, "rev_yoy_q": rev, "cut_yoy_q": cut,
+            "rev_cum": 1e9, "cut_cum": 2e8, "rev_q": 5e8, "cut_q": 1e8,
+            "cut_ttm": None, "src": "eastmoney_derived"}}}
+
+    def test_roundtrip_shape(self):
+        n = store.save_backup(self.conn, self._data())
+        self.assertEqual(n, 1)
+        got = store.backup_at(self.conn, "2026-09-30")
+        self.assertAlmostEqual(got["sh600519"]["rev_yoy_q"], 55.0)
+        self.assertAlmostEqual(got["sh600519"]["cut_yoy_q"], 66.0)
+        self.assertEqual(got["sh600519"]["period"], "2026-09-30")
+        self.assertEqual(store.backup_stat(self.conn, "2026-09-30")["n"], 1)
+
+    def test_same_key_updates(self):
+        store.save_backup(self.conn, self._data())
+        store.save_backup(self.conn, self._data(rev=1.0, cut=2.0))
+        got = store.backup_at(self.conn, "2026-09-30")
+        self.assertEqual(len(got), 1)
+        self.assertAlmostEqual(got["sh600519"]["rev_yoy_q"], 1.0)
+
+    def test_periods_isolated(self):
+        store.save_backup(self.conn, self._data(period="2026-09-30"))
+        store.save_backup(self.conn, self._data(period="2026-06-30"))
+        self.assertEqual(list(store.backup_at(self.conn, "2026-09-30")), ["sh600519"])
+        self.assertEqual(store.backup_stat(self.conn, "2026-09-30")["n"], 1)
+
+    def test_old_db_without_table(self):
+        """老库（`create=False` 打开、还没这张表）读缓存不能把整轮打挂。"""
+        self.conn.execute("drop table growth_backup")
+        self.conn.commit()
+        self.assertEqual(store.backup_at(self.conn, "2026-09-30"), {})
+        self.assertEqual(store.backup_stat(self.conn, "2026-09-30"), {"n": 0, "at": None})
+
+    def test_empty_input(self):
+        self.assertEqual(store.save_backup(self.conn, {}), 0)
 
 
 if __name__ == "__main__":
