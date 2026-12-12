@@ -210,7 +210,7 @@ python3 -m stock_super_growth.tests                    # 超级成长（56 条�
 | 两个旁路包不 import hub | 只借文件路径约定 | 横截面形状与个股覆盖口径不同，也不该被 schema 版本闸连坐 | 取数仍必须走 `stock_data_fetch.market` |
 | `web` 写 `excluded` / `growth_note` / `batch_note` / `researched` | 看板唯一的写 | 人在页面上点出来的勾、敲出来的笔记、行业重点与研究标记，不落盘就白写了；重跑算不出来 | 只写这四张表，只走 `connect_rw()` / `growth_connect()`，一次 UPSERT / DELETE 就关；笔记键限定 `/growth` 名单内或该票最新报告期，批次键限定正式周五批次，标记键限定 `shared.db.stock` 里存在的代码 |
 | `stock_data_fetch/cninfo.py` 自己发 HTTP | 巨潮全市场简称清单（只给 ST/退市过滤） | 是数据层**内部**的实现文件（不是模块自起炉灶）：行情域按代码取数，这里拿的是一份静态清单，形状不同 | 只读、不下载财报、不写库不落盘；2026-12-12 起不再有 PDF 下载 |
-| 超级成长只取 6 期 | `finance.market_need()` / `warm_market()` 不套 `max(periods, PERIODS)` | 判据只要最新一期那两个同比字段；43 期是 15~30 分钟 / +1 GB，6 期是 15~20 分钟 / +150 MB（`data_finance` 每批 10 只） | 按实际深度记 `cov.n=6`；`finance.pull()` / `warm()` 把 `n<=LIGHT_PERIODS` 的浅覆盖**判成不命中**，老股（上市 ≥3 年）强制深取一次，次新股不折腾（2026-12-11 修，见 `stock_data_fetch/README.md` §6.6） |
+| 超级成长只取 6 期 | `finance.market_need()` / `warm_market()` 不套 `max(periods, PERIODS)` | 判据只要最新一期那两个同比字段；43 期是 15~30 分钟 / +1 GB，6 期是 15~20 分钟 / +150 MB（`data_finance` 每批 10 只） | 按实际深度记 `cov.n=6`；`finance.pull()` / `warm()` 把 `n<=LIGHT_PERIODS` 的浅覆盖**判成不命中**，其它命令要多少期就取多少期（2026-12-12 去掉"上市 ≥3 年才深取"的闸：`list_date` 只有 profile 会写，拿它判会漏掉九成股票，见 `stock_data_fetch/README.md` §6.6） |
 | `stock_review_assess` 不连库 | 由 `web/db.py` 把行传进去 | 让它可单测 | 所以它读 shared 的事交给 `load.py`（只读、打不开返回 None） |
 
 ---

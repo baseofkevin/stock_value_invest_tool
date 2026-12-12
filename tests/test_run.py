@@ -462,13 +462,51 @@ class SummaryTest(unittest.TestCase):
 class ParserTest(unittest.TestCase):
     def test_subcommands_exist(self) -> None:
         p = run.build_parser()
-        for name in ("all", "weekly", "select", "cycle", "quality", "top",
-                     "getextreme", "gettrend", "backup", "runweb", "menu"):
+        for name in ("all", "weekly", "tools", "select", "cycle", "quality", "top",
+                     "getextreme", "gettrend", "backup", "runweb"):
             self.assertIn(name, p._subparsers._group_actions[0].choices)
 
+    def test_help_shows_tools_not_the_four_single_commands(self) -> None:
+        """单只/CSV 的正规入口是 `tools`；四条单工具命令不再露在帮助里。
+
+        2026-12-13 合并：同一个代码以前要抄四遍，还容易把估值排到质量前面
+        （估值读质量的 Q 分）。命令本体仍然可用——脚本、补批量、旧习惯还指着它们。
+        """
+        text = run.build_parser().format_help()
+        self.assertIn("./run.py tools --stock", text)
+        self.assertIn("四件套", text)
+        for gone in ("只跑周期弹性", "只跑质量初筛", "只跑估值与机构预期",
+                     "./run.py cycle   --stock", "./run.py quality --stock"):
+            self.assertNotIn(gone, text)
+        self.assertIn("超级成长（stock_super_growth）：按财报季扫全市场", text)
+        self.assertNotIn("getfinancial (growth)", text)
+        choices = run.build_parser()._subparsers._group_actions[0].choices
+        for name in ("cycle", "quality", "valuation", "top"):
+            self.assertIn(name, choices)           # 隐藏 ≠ 删除
+
+    def test_tools_accepts_stock_csv_and_common_flags(self) -> None:
+        p = run.build_parser()
+        a = p.parse_args(["tools", "--stock", "605080", "--workers", "2",
+                          "--retries", "0", "--force"])
+        self.assertEqual((a.stock, a.csv, a.workers, a.retries, a.force),
+                         ("605080", None, 2, 0, True))
+        self.assertEqual(a.extra, [])
+        b = p.parse_args(["four", "--csv", "x.csv"])   # `four` 是别名
+        self.assertEqual((b.cmd, b.csv), ("four", "x.csv"))
+
     def test_growth_is_an_alias_of_getfinancial(self) -> None:
-        """`./run.py growth` 是 `getfinancial` 的别名；分发要按真名走。"""
+        """`./run.py growth` 是 `getfinancial` 的别名；分发要按真名走。
+
+        2026-12-13 起别名在解析前换名（`_CMD_RENAMES`），不用 `aliases=`
+        是因为 argparse 会把帮助印成 `getfinancial (growth)`。
+        """
         self.assertEqual(run._ALIASES.get("growth"), "getfinancial")
+        self.assertEqual(run._CMD_RENAMES.get("growth"), "getfinancial")
+        p = run.build_parser()
+        choices = p._subparsers._group_actions[0].choices
+        self.assertIn("getfinancial", choices)
+        self.assertNotIn("growth", choices)
+        self.assertNotIn("(growth)", p.format_help())
         self.assertIn("getfinancial",
                       run.build_parser()._subparsers._group_actions[0].choices)
 
@@ -540,9 +578,9 @@ class ParserTest(unittest.TestCase):
     def test_old_command_names_still_map(self) -> None:
         """旧名 `web` / `trend` / `extreme` → 新名，映射发生在 `main()` 解析之前；
         帮助里只出现新名（`build_parser()` 直连解析不认旧名，命令行入口是 `main()`）。"""
-        self.assertEqual(run._CMD_RENAMES,
-                         {"web": "runweb", "trend": "gettrend",
-                          "extreme": "getextreme"})
+        self.assertEqual(run._CMD_RENAMES.get("web"), "runweb")
+        self.assertEqual(run._CMD_RENAMES.get("trend"), "gettrend")
+        self.assertEqual(run._CMD_RENAMES.get("extreme"), "getextreme")
 
     def test_all_is_full_pipeline(self) -> None:
         """全流程 = 日历 → 选股 → 周期 → 质量 → 顶部 → 大势，默认不含看板。"""
@@ -586,48 +624,27 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         text = buf.getvalue()
         self.assertIn("run.py all", text)
-        self.assertIn("./run.py menu", text)
+        self.assertIn("./run.py tools", text)
         self.assertNotIn("① 选股", text)
 
-    def test_menu_option_8_runs_trend(self) -> None:
-        """菜单 8) 要真的调 `step_trend`——选项加了、分支没接是最容易漏的错。
+    def test_menu_is_gone(self) -> None:
+        """2026-12-13 删除交互菜单：`./run.py -h` 里没有 menu，也不是子命令。
 
-        2026-12-07 插入估值后，大势从 7 变成 8：菜单文案、`input()` 的 [0-8]、
-        校验集合、分支四处必须同时改，少一处就静默走到「顶部判断」。
+        菜单把 8 个分支各写一遍，等于第二套入口——改一处口径要同步两处，
+        漏一处就静默跑错步骤。要"选着跑"直接用子命令（`all` / `tools` / `select` …）。
         """
-        from unittest import mock
+        p = run.build_parser()
+        self.assertNotIn("menu", p._subparsers._group_actions[0].choices)
+        text = p.format_help()
+        self.assertNotIn("./run.py menu", text)
+        self.assertNotIn("交互菜单", text)
+        self.assertEqual(run._tail_after(["menu"], "menu"), [])
 
-        calls = []
-
-        def fake_step_trend(tee, day, extra):
-            calls.append((day, list(extra)))
-            return 0
-
-        class _FakeTee:
-            path = "fake.log"
-            def line(self, *_a, **_k): pass
-            def alert(self, *_a, **_k): pass
-            def close(self): pass
-
-        answers = iter(["8", "2026-11-20", "", "0"])
-        with mock.patch("builtins.input", lambda *a: next(answers)), \
-                mock.patch.object(run, "ensure_calendar",
-                                  lambda *a, **k: ("2026-11-20", 0)), \
-                mock.patch.object(run, "step_trend", fake_step_trend), \
-                mock.patch.object(run, "load_calendar", lambda: []), \
-                mock.patch.object(run, "Tee", lambda *a, **k: _FakeTee()), \
-                mock.patch.object(run, "say", lambda *a, **k: None):
-            rc = run.interactive()
-        self.assertEqual(rc, 0)
-        self.assertEqual(calls, [("2026-11-20", [])])
-
-    def test_help_lists_csv_examples_for_all_three_tools(self) -> None:
-        """`-h` 里要能直接抄到 cycle/quality/top 的 --csv 用法。"""
+    def test_help_lists_csv_example_via_tools(self) -> None:
+        """`-h` 里要能直接抄到四件套的 --csv 用法（四条单工具命令已从帮助隐去）。"""
         text = run.build_parser().format_help()
-        self.assertIn("./run.py cycle   --csv", text)
-        self.assertIn("./run.py quality --csv ~/MyData/选股_2026-11-06.csv --workers 2", text)
+        self.assertIn("./run.py tools --csv", text)
         self.assertIn("--workers 2 --retries 0", text)
-        self.assertIn("./run.py top     --csv", text)
 
     def test_subcommand_help_lists_csv_examples(self) -> None:
         choices = run.build_parser()._subparsers._group_actions[0].choices
@@ -875,3 +892,135 @@ class BackupEndToEndTest(unittest.TestCase):
                                            "only": None, "list_only": False})(), tee)
         self.assertEqual(rc, 0)
         self.assertTrue(any("不存在" in x for x in tee.lines))
+
+
+class ToolsCommandTest(unittest.TestCase):
+    """`./run.py tools`：四件套一次跑完（2026-12-13 合并 cycle/quality/valuation/top）。
+
+    要盯住三件事，都是"合并"最容易合并坏的地方：
+
+    1. **顺序**：周期 → 质量 → 估值 → 顶部。估值读质量算好的 Q 分，顺序反了
+       结论就是「数据不足」，而退出码还是 0（静默错）。
+    2. **参数只翻一份**：`--workers/--retries/--force` 由 `_tool_args()` 统一翻，
+       四个步骤拿到同一份，不会出现"三个改了、一个漏了"。
+    3. **失败不拦后面**：一只票质量算不出来，估值/顶部照样跑，最后按非零码返回。
+    """
+
+    class _FakeTee:
+        path = "fake.log"
+        def line(self, *_a, **_k): pass
+        def alert(self, *_a, **_k): pass
+        def close(self): pass
+
+    def _run(self, argv, rcs=(0, 0, 0, 0)):
+        from unittest import mock
+
+        calls = []
+
+        def maker(name):
+            def fake(*a, **k):
+                calls.append((name, a, k))
+                return rcs[len(calls) - 1]
+            return fake
+
+        with mock.patch.object(run, "step_cycle", maker("cycle")), \
+                mock.patch.object(run, "step_quality", maker("quality")), \
+                mock.patch.object(run, "step_valuation", maker("valuation")), \
+                mock.patch.object(run, "step_top", maker("top")), \
+                mock.patch.object(run, "ensure_calendar",
+                                  lambda *a, **k: ("2026-12-12", 0)), \
+                mock.patch.object(run, "Tee", lambda *a, **k: self._FakeTee()), \
+                mock.patch.object(run, "say", lambda *a, **k: None):
+            rc = run.main(argv)
+        return rc, calls
+
+    def test_stock_mode_runs_four_steps_in_order(self) -> None:
+        rc, calls = self._run(["tools", "--stock", "605080",
+                               "--workers", "2", "--retries", "0"])
+        self.assertEqual(rc, 0)
+        self.assertEqual([c[0] for c in calls],
+                         ["cycle", "quality", "valuation", "top"])
+        for name, a, k in calls[:3]:
+            with self.subTest(step=name):
+                self.assertEqual(a[3], "605080")            # stock
+                self.assertIsNone(k["csv_path"])
+                self.assertEqual(k["tool_args"], ["--workers", "2", "--retries", "0"])
+        _name, a, k = calls[3]
+        self.assertEqual(a[2], ["605080"])                  # top 的 codes
+        self.assertEqual(k["workers"], 2)
+
+    def test_csv_mode_forwards_the_same_list_to_all_four(self) -> None:
+        import os
+        import tempfile
+
+        fd, path = tempfile.mkstemp(suffix=".csv")
+        os.close(fd)
+        try:
+            rc, calls = self._run(["tools", "--csv", path, "--workers", "3"])
+        finally:
+            os.unlink(path)
+        self.assertEqual(rc, 0)
+        self.assertEqual([c[0] for c in calls],
+                         ["cycle", "quality", "valuation", "top"])
+        for name, a, k in calls[:3]:
+            with self.subTest(step=name):
+                self.assertEqual(str(k["csv_path"]), path)
+                self.assertIsNone(a[3])                     # 不是单只模式
+                self.assertEqual(k["tool_args"], ["--workers", "3"])
+        _name, a, k = calls[3]
+        self.assertEqual(a[2], [])                          # top 走 csv，不是 codes
+        self.assertEqual(str(k["csv_path"]), path)
+        self.assertEqual(k["workers"], 3)
+
+    def test_failure_does_not_stop_later_steps(self) -> None:
+        """质量失败不该拦估值/顶部：一只票缺财报不该让整条命令只剩一半结果。"""
+        rc, calls = self._run(["tools", "--stock", "605080"], rcs=(0, 1, 0, 0))
+        self.assertEqual(rc, 1)
+        self.assertEqual([c[0] for c in calls],
+                         ["cycle", "quality", "valuation", "top"])
+
+    def test_needs_stock_or_csv_before_touching_calendar(self) -> None:
+        """少给 --stock/--csv 要在碰日历（会打上游）之前就报错。"""
+        from unittest import mock
+
+        cal = mock.MagicMock()
+        with mock.patch.object(run, "ensure_calendar", cal), \
+                mock.patch.object(run, "Tee", lambda *a, **k: self._FakeTee()), \
+                mock.patch.object(run, "say", lambda *a, **k: None):
+            rc = run.main(["tools"])
+        self.assertEqual(rc, 2)
+        cal.assert_not_called()
+
+    def test_stock_mode_forwards_each_tool_its_own_flag(self) -> None:
+        """四个工具认的单只开关不一样（--stock / --stock-code / 位置参数），
+        合并命令要各转各的，不能拿一个 `--stock` 套四家。"""
+        from unittest import mock
+
+        argvs = []
+        orig = run.run_step
+
+        def fake(tee, title, argv, cwd, **kw):
+            argvs.append(list(argv))
+            return 0, 0
+
+        with mock.patch.object(run, "run_step", fake), \
+                mock.patch.object(run, "ensure_calendar",
+                                  lambda *a, **k: ("2026-12-12", 0)), \
+                mock.patch.object(run, "say", lambda *a, **k: None):
+            rc = run.cmd_tools(
+                __import__("argparse").Namespace(
+                    stock="605080", csv=None, date=None, no_calendar=False,
+                    workers=None, force=True, retries=0, retry_wait=None,
+                    timeout=None, extra=[]),
+                type("T", (), {"line": lambda *a, **k: None,
+                               "alert": lambda *a, **k: None})())
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(argvs), 4)
+        self.assertIn("cycle_report.py", argvs[0][1])
+        self.assertEqual(argvs[0][2:4], ["--stock", "605080"])
+        self.assertIn("stock_report.py", argvs[1][1])
+        self.assertEqual(argvs[1][2:4], ["--stock-code", "605080"])
+        self.assertIn("valuation_report.py", argvs[2][1])
+        self.assertEqual(argvs[2][2:4], ["--stock-code", "605080"])
+        self.assertIn("stock_judge_top", " ".join(argvs[3]))
+        self.assertIn("605080", argvs[3])

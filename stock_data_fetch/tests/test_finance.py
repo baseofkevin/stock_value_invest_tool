@@ -243,11 +243,15 @@ class TestShallowCoverage:
 
     市场级浅扫按 `LIGHT_PERIODS=6` 记覆盖，而各工具为了"期数不够也出报告"
     一律传 `min_points=1`——6 >= 1 命中，深取永远不发生。所以由 `pull()` /
-    `warm()` 自己判：老股的浅覆盖直接删掉重取，次新股不动。
+    `warm()` 自己判：浅覆盖直接删掉重取。
+
+    **2026-12-12 起不看上市日**：`stock.list_date` 只有 `profile` 域会写，
+    市场级浅扫只取 `finance`，全库 4431/5031 只的 `list_date` 是 NULL。
+    原先"查不到上市日 → 不深取"等于把闸对九成股票关掉，605080 正是被它漏掉的。
     """
 
     @staticmethod
-    def _conn(n: int, list_date: str) -> sqlite3.Connection:
+    def _conn(n: int, list_date: str | None = None) -> sqlite3.Connection:
         conn = sqlite3.connect(":memory:")
         conn.execute("CREATE TABLE coverage(domain TEXT NOT NULL, symbol TEXT NOT NULL,"
                      " fp TEXT NOT NULL DEFAULT '', n INTEGER NOT NULL DEFAULT 0,"
@@ -263,7 +267,7 @@ class TestShallowCoverage:
         return conn
 
     def run(self) -> None:
-        print("\n浅扫的 6 期不算命中：老股重取、次新股不折腾")
+        print("\n浅扫的 6 期不算命中：深取不看上市日，深库存照旧")
         conn = self._conn(6, "1997-06-25")
         h = FakeHub(conn=conn, target="2026-12-11")
         fin.pull(h, "sh600085", periods=20, wait=0)
@@ -273,12 +277,19 @@ class TestShallowCoverage:
               h.ensure_calls and h.ensure_calls[-1][2].extra.get("periods") == 43,
               str(h.ensure_calls[-1][2].extra.get("periods")) if h.ensure_calls else "no call")
 
+        unknown = self._conn(6, None)
+        hu = FakeHub(conn=unknown, target="2026-12-11")
+        fin.pull(hu, "sh600085", periods=20, wait=0)
+        left_unknown = unknown.execute("SELECT COUNT(*) FROM coverage").fetchone()[0]
+        check("list_date 为 NULL 也重取（605080 的情况：浅扫没取过 profile）",
+              left_unknown == 0, str(left_unknown))
+
         young = self._conn(6, "2025-01-01")
         hy = FakeHub(conn=young, target="2026-12-11")
         fin.pull(hy, "sh600085", periods=20, wait=0)
         kept = young.execute("SELECT COUNT(*) FROM coverage").fetchone()[0]
-        check("次新股 + n=6 → 不动覆盖（上游给不出更多，别每跑一次白打一次）",
-              kept == 1, str(kept))
+        check("次新股也不留浅覆盖：重取后按上游实际深度记，n>6 自然不再算浅",
+              kept == 0, str(kept))
 
         deep = self._conn(43, "1997-06-25")
         hd = FakeHub(conn=deep, target="2026-12-11")

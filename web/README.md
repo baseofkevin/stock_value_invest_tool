@@ -96,7 +96,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/quality` | 质量 | `quality_result` | Q 分布 + 纯质量结论分布 |
 | `/valuation` | 估值 | `valuation_result` | V 分档分布（点柱子按档筛明细）+ 结论分布 |
 | `/top` | 顶部 | `top_result` | 距 250 日高点的横条 + 四因子状态矩阵 |
-| `/review` | 评估 | `db.merged()` + `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算；「提示」列的订单那条复用 `finance` 里的合同负债 |
+| `/review` | 评估 | `db.merged()`（单只/CSV 时 `db.merged_symbols()`）+ `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算；「提示」列的订单那条复用 `finance` 里的合同负债 |
 | `/extreme` | 冷热极点 | `shared.db` 的 `price` / `index_price` + `results.db.price_stat` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
 | `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302）；股票名在评估历史里出现过时链到 `/review?date=&symbol=#review-all-table` 并定位 |
 | `/growth/<period>` | 同上 | `growth_result` + `growth_note` | 报告期（`2026-09-30`）；不是表里的季就 404，不静默退回最新 |
@@ -128,9 +128,26 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 再显示周五那批的旧数。早期有一版把历次记录排成时间线，2026-11-15 去掉了：一只票
 几十条，看完仍然不知道该信哪条。
 
-`run.kind` 只有两个值：`batch`（`KIND_LABEL` → "批量"）/ `single`（"单只"）。
-批次列表只统计 `kind='batch'`，单只随手的结论不混进周五那一批。
-老库（schema v1）没有这一列时按 `batch` 算。
+`run.kind` 有三个值：`batch`（`KIND_LABEL` → "批量"）/ `single`（"单只"）/
+`csv`（"CSV 批量"）。批次列表只统计 `kind='batch'`，单只与 CSV 的结论不混进
+周五那一批。老库（schema v1）没有这一列时按 `batch` 算。
+
+**单只 / CSV 在哪选**（2026-12-12 加）：顶部「批次」下拉条里，周五批次后面多了一个
+`optgroup`「单只 / CSV（不在批次里）」，选项文字带「单只」/「CSV 批量」标识和股票名。
+
+- 五个工具页用 `db.recent_singles(conn, tool)`：只看本工具，同一份名单只留最新一次；
+- `/review` 用 `db.recent_runs(conn)`：**跨五个工具**合并，因为评估页本来就是五格并排；
+- 选项的 `value` 是 `run:<id>`；`_pick()` 认这个前缀，等同于 `?run=<id>`，
+  所以不写 JS、`noscript` 的提交按钮也能用；
+- 选中后 `scope()` 精确到那一次运行，`cur_date` 变成它的 `target_date`，
+  但批次统计（首页四张卡、`/batches`）**一点不动**；
+- `/review` 选中单只 / CSV 时走 `db.merged_symbols()`：把那次运行的代码列出来，
+  五个工具各取**这只票最近一次**结果补齐（与 `/stock/<代码>` 同一份数），
+  所以只跑过 quality 的票，评估页里 V / 周期 / 顶部几格照样有值（有就显示、没有就 `—`）；
+- 没有这个入口时，`--stock` / `--csv` 跑完在页面上**一只都看不到**：批次表按
+  `target_date` 的周五 + `kind='batch'` 取数，而它们的 `target_date` 是运行当天、
+  `kind` 也不是 `batch`，永远选不中（数据其实已经进库，只剩 `/stock/<代码>` 和
+  手敲 `?run=<id>` 两条路）。
 
 ### 正式批次 = 基准日是周五
 
@@ -384,7 +401,12 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 ### `/review`（评估）
 
 不查任何新表：`db.merged(conn, date)` 把五个工具的结论并成一只票一行，然后交给
-`stock_review_assess.build(rows, moats, financials)` 现算。三类外部数据里只有两项
+`stock_review_assess.build(rows, moats, financials)` 现算。
+
+从批次下拉条选了**单只 / CSV**（`?date=run:<id>`，见「单只 / CSV 在哪选」）时换成
+`db.merged_symbols(conn, symbols)`：按那次运行的代码，五个工具各取这只票**最近一次**
+结果补齐（与 `/stock/<代码>` 同一份数），所以只跑过 quality 的票，评估页里
+V / 周期 / 顶部几格照样有值（有就显示、没有就 `—`）；批次统计不受影响。三类外部数据里只有两项
 来自 `shared.db`：
 
 ```text

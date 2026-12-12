@@ -92,10 +92,12 @@ TOOLS = {
 ORDER = ("select", "cycle", "quality", "valuation", "top")
 
 #: `run.kind` 的取值。老库（schema v1）没有这一列，读的时候按 batch 算。
-#: `csv` 是用户自备名单的批量，只在个股页出现，不混进周五正式批次。
+#: `csv` 是用户自备名单的批量，只在个股页与批次下拉条的「单只 / CSV」组里出现，
+#: 不混进周五正式批次（`batch_runs()` / `summary()` / `merged()` 都只认 batch）。
 KIND_BATCH = "batch"
 KIND_SINGLE = "single"
-KIND_LABEL = {KIND_BATCH: "批量", KIND_SINGLE: "单只", "csv": "CSV 批量"}
+KIND_CSV = "csv"
+KIND_LABEL = {KIND_BATCH: "批量", KIND_SINGLE: "单只", KIND_CSV: "CSV 批量"}
 
 
 def connect(db: str | Path | None = None) -> sqlite3.Connection:
@@ -1182,6 +1184,66 @@ def batch_runs(conn, date: str) -> dict[str, dict]:
     return out
 
 
+def recent_singles(conn, tool: str, limit: int = 4) -> list[dict]:
+    """某个工具最近的**单只 / CSV**运行，给批次下拉条那组选项用。"""
+    return recent_runs(conn, (tool,), limit=limit)
+
+
+def recent_runs(conn, tools=None, limit: int = 4) -> list[dict]:
+    """最近的**单只 / CSV**运行（可跨工具），给批次下拉条那组选项用。
+
+    ## 为什么需要这个函数（2026-12-12）
+
+    工具页取数走 `batch_date()` + `kind='batch'`（见模块头约定 2）：页面永远停在
+    最新的周五正式批次。而 `--stock` / `--csv` 写库时是 `kind='single'` / `'csv'`、
+    基准日取运行当天——两者都不可能被批次表选中。于是"跑完了、库里也有，
+    但页面上一直看不到"。
+
+    这里只负责**列出可选的运行**（`_bar.html` 把 `run:<id>` 写进选项值，
+    `app._pick()` 拆回 `run_id`），不动批次口径：首页四张卡、`/batches`
+    仍然只统计周五那一批。
+
+    `tools=None` 是 `/review` 的口径：它合并五个工具，单只结论出自哪个工具
+    都行，同一只票的其它工具结果在评估页里由 `merged_symbols()` 补上。
+
+    `stocks` 最多给 3 只（页面上够认出是哪次跑的就够），`more=True` 表示还有。
+    同一份名单反复跑（调参、重跑、同一天质量+估值各跑一次）只留最新那次：
+    入口是"我跑过哪些票"，不是运行流水账，重复的同一批会把这一条挤满。
+    """
+    tools = tuple(tools or ORDER)
+    kind = _kind_expr(conn)
+    kinds = (KIND_SINGLE, KIND_CSV)
+    marks = ",".join("?" * len(kinds))
+    fetched: list[sqlite3.Row] = []
+    for tool in tools:
+        fetched.extend(conn.execute(
+            f"select r.*, {kind} as kind from run r "
+            f"where r.tool=? and {kind} in ({marks}) "
+            "order by r.id desc limit ?",
+            (tool, *kinds, max(limit * 3, 6))).fetchall())
+    fetched.sort(key=lambda r: r["id"], reverse=True)
+    out: list[dict] = []
+    seen: set[tuple] = set()
+    for row in fetched:
+        table = TOOLS[row["tool"]][0]
+        syms = conn.execute(
+            f"select symbol, name from {table} where run_id=? order by symbol",
+            (row["id"],)).fetchall()
+        key = tuple(s["symbol"] for s in syms)
+        if key in seen:
+            continue
+        seen.add(key)
+        item = _run(row)
+        item["tool_label"] = TOOLS[row["tool"]][1]
+        item["stocks"] = [{"symbol": s["symbol"], "name": s["name"]}
+                          for s in syms[:3]]
+        item["more"] = len(syms) > 3
+        out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
 # ------------------------------------------------------------------ 取数
 
 def _load(row: sqlite3.Row) -> dict:
@@ -1348,6 +1410,23 @@ def scope(conn, tool: str, date: str | None = None,
     return meta, rows_of(conn, tool, meta["id"])
 
 
+def _merge_row(sym: str, sel: dict, cyc: dict, qua: dict, val: dict,
+               top: dict) -> dict:
+    """一只票的合并行（五个工具各一格）。`merged()` 与 `merged_symbols()` 共用。
+
+    名称按"最能信的那一格"取：`top` → `quality` → `cycle` → `select`，
+    和页面上列的先后无关，只跟哪个工具一定有名字有关。
+    """
+    return {
+        "symbol": sym,
+        "name": (top or {}).get("name") or (qua or {}).get("name")
+                or (cyc or {}).get("name") or (sel or {}).get("name") or "",
+        "select": sel, "cycle": cyc, "quality": qua, "valuation": val,
+        "top": top,
+        "in_select": bool(sel),
+    }
+
+
 def merged(conn, date: str | None = None) -> list[dict]:
     """合并表：一只票一行，五个工具的结论并排（默认最新批次）。"""
     date = date or batch_date(conn)
@@ -1358,19 +1437,28 @@ def merged(conn, date: str | None = None) -> list[dict]:
         by_tool.setdefault(t, {})
     out = []
     for sym in sorted(set().union(*[set(v) for v in by_tool.values()])):
-        sel = by_tool["select"].get(sym) or {}
-        cyc = by_tool["cycle"].get(sym) or {}
-        qua = by_tool["quality"].get(sym) or {}
-        val = by_tool["valuation"].get(sym) or {}
-        top = by_tool["top"].get(sym) or {}
-        out.append({
-            "symbol": sym,
-            "name": top.get("name") or qua.get("name") or cyc.get("name")
-                    or sel.get("name") or "",
-            "select": sel, "cycle": cyc, "quality": qua, "valuation": val,
-            "top": top,
-            "in_select": bool(sel),
-        })
+        out.append(_merge_row(sym, by_tool["select"].get(sym) or {},
+                              by_tool["cycle"].get(sym) or {},
+                              by_tool["quality"].get(sym) or {},
+                              by_tool["valuation"].get(sym) or {},
+                              by_tool["top"].get(sym) or {}))
+    return out
+
+
+def merged_symbols(conn, symbols) -> list[dict]:
+    """给定代码，五个工具各取**最近一次**结果并排（个股页口径）。
+
+    给 `/review` 看单只 / CSV 用：那次运行可能只有一个工具的结果，其余工具用
+    库里的最近一次补上——看到的就是 `/stock/<代码>` 上那几份，不凑数、不猜。
+    一只都查不到的代码直接跳过（CSV 里写着但没跑成的票不该占一行空表）。
+    """
+    out = []
+    for sym in sorted({str(s).strip().lower() for s in symbols if str(s).strip()}):
+        cells = {t: (symbol_row(conn, t, sym) or {}) for t in ORDER}
+        if not any(cells.values()):
+            continue
+        out.append(_merge_row(sym, cells["select"], cells["cycle"],
+                              cells["quality"], cells["valuation"], cells["top"]))
     return out
 
 

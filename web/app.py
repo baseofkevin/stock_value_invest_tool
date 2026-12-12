@@ -710,6 +710,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         参数，`_pick()` 就在 cookie 里把它捞回来，四个模块停在同一批上。
 
         `?latest=1` 是"回到最新批次"：清掉 cookie，回到"永远跟最新"的状态。
+
+        `?run=<id>` 精确到某一次运行（单只 / CSV 也走这条）。批次下拉条里那组
+        选项没有基准日可填，值写成 `?date=run:<id>`——这里把 `run:` 前缀拆回
+        `run_id`，所以不加 JS、`noscript` 的提交按钮也能用。
         """
         if (request.args.get("latest") or "").lower() in ("1", "true", "on", "yes"):
             g.batch_reset = True                       # after_request 里删 cookie
@@ -719,6 +723,15 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             run_id = int(request.args.get("run") or 0) or None
         except ValueError:
             run_id = None
+        # 批次下拉条里「单只 / CSV」那些选项没有基准日可填，值写成 `run:<id>`。
+        # 这里当场拆回 run_id：`?date=run:129` 与 `?run=129` 等价，
+        # 所以不加 JS、`noscript` 那个提交按钮也能用。
+        if date and date.startswith("run:"):
+            try:
+                run_id = int(date[4:]) or run_id
+            except ValueError:
+                pass
+            date = None
         if run_id:
             meta = db.run_row(conn, run_id)
             if meta:
@@ -784,6 +797,9 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 template, rows=rows, meta=meta,
                 batches=db.batches(c), cur_date=date,
                 summary=db.summary(c, date), counts=db.counts(c, date),
+                # 单只 / CSV 的结论不在批次表里（kind 不同），页面得给个入口，
+                # 否则跑完了也"看不见"（见 `db.recent_singles()` 的注释）。
+                recent=db.recent_singles(c, tool) if tool else [],
                 mv=mv, mv_hidden=hidden, excl_hidden=excl_hidden)
 
     @app.errorhandler(404)
@@ -824,11 +840,24 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         只读不联网）；这一层只挑批次、合并四工具结论、再把字典交过去。
 
         `stock_review_assess` 自己不连库：它只吃字典，所以能单测、也能换数据源。
+
+        从批次下拉条选了单只 / CSV（`?date=run:<id>`）时，取数换成
+        `merged_symbols()`：按那次运行的代码，五个工具各取这只票最近一次结果
+        补齐（与 `/stock/<代码>` 同一份数），批次统计不受影响。
         """
         with conn() as c:
-            date, _run_id = _pick(c)
-            date = date or db.batch_date(c)
-            rows = db.merged(c, date)
+            date, run_id = _pick(c)
+            picked = db.run_row(c, run_id) if run_id else None
+            if picked and picked.get("kind") != db.KIND_BATCH:
+                # 单只 / CSV：那次运行可能只跑了一个工具（甚至一只票），
+                # 五格按"各工具最近一次"补齐——就是 `/stock/<代码>` 看到的那几份。
+                symbols = [r["symbol"] for r in
+                           db.rows_of(c, picked["tool"], picked["id"])]
+                rows = db.merged_symbols(c, symbols)
+                date = picked["target_date"]
+            else:
+                date = date or db.batch_date(c)
+                rows = db.merged(c, date)
             # 合并表的市值挂在 `select` 那一格里（工具算的启动日快照）；没进选股
             # 名单的票那一格是空的，交给 `_mv_split` 用 price 表补。
             for r in rows:
@@ -882,10 +911,11 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 focus = ""
             if focus and not any(it["symbol"] == focus for it in report["rows"]):
                 focus = ""
-            return render_template("review.html", meta=None, cur_date=date,
+            return render_template("review.html", meta=picked, cur_date=date,
                                    batches=db.batches(c), review=report,
                                    summary=db.summary(c, date),
                                    counts=db.counts(c, date),
+                                   recent=db.recent_runs(c),
                                    mv=mv, mv_hidden=hidden,
                                    focus_symbol=focus or None)
 
@@ -1271,6 +1301,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 "cycle.html", rows=rows, meta=meta,
                 batches=db.batches(c), cur_date=date,
                 summary=db.summary(c, date), counts=db.counts(c, date),
+                recent=db.recent_singles(c, "cycle"),
                 mv=mv, mv_hidden=hidden)
 
     @app.route("/quality")
@@ -1298,6 +1329,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                    batches=db.batches(c), cur_date=date,
                                    summary=db.summary(c, date),
                                    counts=db.counts(c, date),
+                                   recent=db.recent_singles(c, "top"),
                                    mv=mv, mv_hidden=hidden)
 
     #: 从哪个工具页点进来，就把那一块排最上面。四因子原来永远第一，于是

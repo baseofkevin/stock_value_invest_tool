@@ -431,6 +431,10 @@ table.grid tr.dim td{opacity:.55}
 .picker .pick-meta{color:#475569;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .picker .pick-latest{margin-left:auto;color:#0f766e;font-weight:600;text-decoration:none}
 .picker .pick-latest:hover{text-decoration:underline}
+/* 下拉条里「单只 / CSV」那组：与周五批次同框但视觉上分开（原生 optgroup 已带
+   缩进与标题，这里只把选项文字压成等宽数字，日期好对齐）。 */
+.picker optgroup{font-style:normal;color:var(--muted)}
+.picker optgroup option{color:var(--ink)}
 
 /* ------------------------------------------------------- 市值过滤开关 */
 /* 首页那一条：开关跨模块生效，所以做得比正文明显一点（青绿描边），

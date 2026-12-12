@@ -884,6 +884,45 @@ class TestBatches(WebCase):
         self.assertIn("平安银行", html)
         self.assertIn(f"#{run_id}", html)
 
+    def test_single_run_sits_in_batch_picker(self):
+        """单只 / CSV 不进批次表，但要在「批次」下拉条里选得到（2026-12-12）。
+
+        只跑一只票时，四个工具页按"周五批次"取数，永远选不中 `kind='single'`；
+        下拉条里那组选项（`value="run:<id>"`）是唯一入口。不加，用户会说
+        "跑完了，页面上没有"。
+        """
+        client = self.client()                     # 先有一批 2026-11-13
+        run_id = results_db.save(
+            "quality", [{"symbol": "sz000001", "name": "平安银行"}],
+            "2026-12-12", argv="test", db=self.db_path, kind="single")
+        html = client.get("/quality").get_data(as_text=True)
+        self.assertIn('optgroup label="单只 / CSV（不在批次里）"', html)
+        self.assertIn(f'value="run:{run_id}"', html)
+        self.assertIn("单只 2026-12-12", html)
+        self.assertIn("平安银行", html)
+
+        # 选中它：`_pick()` 把 `run:<id>` 拆回 run_id，批次口径不动。
+        picked = client.get(f"/quality?date=run:{run_id}").get_data(as_text=True)
+        self.assertIn(f"#{run_id}", picked)
+
+    def test_review_picker_has_single_run(self):
+        """`/review` 的下拉条也要有单只 / CSV；选中后只评估那只票（2026-12-12）。
+
+        评估页合并五个工具，单只结论出自哪个工具都行：那次运行只跑了 quality，
+        其余四格按这只票的最近一次结果补上（`db.merged_symbols()`）。
+        """
+        client = self.client()
+        run_id = results_db.save(
+            "quality", [{"symbol": "sz000001", "name": "平安银行"}],
+            "2026-12-12", argv="test", db=self.db_path, kind="single")
+        html = client.get("/review").get_data(as_text=True)
+        self.assertIn(f'value="run:{run_id}"', html)
+
+        picked = client.get(f"/review?date=run:{run_id}").get_data(as_text=True)
+        self.assertIn(f"#{run_id}", picked)
+        self.assertIn("平安银行", picked)
+        self.assertNotIn("宝钢股份", picked)        # 单只那一屏不掺整批
+
     def test_batch_merged_only_that_batch(self):
         """综合评估的全表按批次对齐：上周那批的票不出现在本周的表里。"""
         client = self.client()

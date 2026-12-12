@@ -1,7 +1,7 @@
 {# 批次选择器 + 本次运行信息。
    放在每个数据页的顶部：先确认"我在看哪一批"，再往下看数字。
    切换用 GET 表单，不写 JS 也能用（`noscript` 里有按钮）。 #}
-{% if batches %}
+{% if batches or recent %}
 <form class="picker" method="get">
   <span class="pick-label">批次</span>
   <select name="date" onchange="this.form.submit()">
@@ -10,6 +10,18 @@
       {{ b.date }}（{{ b.date|weekday }}）· {{ b.n_tools }}/4 步{{ ' · 最新' if loop.first }}
     </option>
     {% endfor %}
+    {# 单只 / CSV 的运行没有"周五批次"可归，值写成 `run:<id>`：`_pick()` 认这个
+       前缀，等同于 `?run=<id>`。没有这一段，跑完的结论在选择器里根本找不到——
+       它们不在 `batches` 里（batch 列表只统计 kind='batch'）。 #}
+    {% if recent %}
+    <optgroup label="单只 / CSV（不在批次里）">
+      {% for r in recent %}
+      <option value="run:{{ r.id }}" {{ 'selected' if meta and meta.id == r.id }}>
+        {{ r.kind_label }} {{ r.target_date }} ·{% for s in r.stocks %}{{ ' ' if loop.first }}{{ s.name or s.symbol }}{{ '、' if not loop.last }}{% endfor %}{% if r.more %} 等 {{ r.n_ok }} 只{% endif %}
+      </option>
+      {% endfor %}
+    </optgroup>
+    {% endif %}
   </select>
   <noscript><button type="submit">切换</button></noscript>
   {% if meta %}
@@ -33,7 +45,7 @@
   {# 批次是"跟着人走"的（存在 cookie 里，见 app.py 的 BATCH_COOKIE）：
      在这里挑了哪一批，点「周期」「质量」过去也停在同一批。
      这条链接是唯一的出口——带上 `latest=1`，cookie 清掉，之后默认又跟最新。 #}
-  {% if cur_date and cur_date != batches[0].date %}
+  {% if batches and cur_date and cur_date != batches[0].date %}
   <a class="pick-latest" href="{{ request.path }}?latest=1"
      title="清除记住的批次，之后各模块默认都看最新一批">回到最新批次</a>
   {% endif %}

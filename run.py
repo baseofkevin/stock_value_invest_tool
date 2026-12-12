@@ -3,15 +3,10 @@
 """每周研究流程的统一入口。
 
     python3 run.py all             # 全流程：日历 → 选股 → 周期 → 质量 → 估值 → 顶部 → A股大势（不起看板）
-    python3 run.py menu            # 交互菜单
     python3 run.py -h              # 帮助
     python3 run.py select          # 只跑选股（stock_kline_screen）
-    python3 run.py cycle           # 周期弹性批量（读结果库里当天的选股名单）
-    python3 run.py cycle --stock 600519     # 周期弹性单只
-    python3 run.py quality         # 质量初筛批量（读结果库里当天的选股名单）
-    python3 run.py quality --stock 600519   # 质量初筛单只
-    python3 run.py top sh600519    # 顶部判断（stock_judge_top，单只，随时可跑）
-    python3 run.py top --from-select            # 顶部判断批量：读结果库的名单
+    python3 run.py tools --stock 605080     # 四件套：周期 → 质量 → 估值 → 顶部（单只）
+    python3 run.py tools --csv ~/选股.csv    # 四件套批量：一份名单四步依次跑完
     python3 run.py getextreme --date 2026-11-17  # 冷热极点快照（价 + PE + PB + PS + 沪深300）
     python3 run.py getextreme --code 002096 --date 2026-11-03  # 单只补数（只改这一只）
     python3 run.py runweb                          # 打开看板（Flask + Chart.js）
@@ -35,7 +30,12 @@
 （收盘宽限 15:05 之前跑等于拿半天的数据算「站上 MA20」）。
 
 **不带参数运行时只打印帮助**，什么也不跑——全流程要三十多分钟，误敲一个回车就
-开跑太危险了；想跑什么必须显式说出来（`all` / `select` / `cycle` / …）。
+开跑太危险了；想跑什么必须显式说出来（`all` / `tools` / `select` / …）。
+
+四件套（周期/质量/估值/顶部）只有 `tools` 一条命令：单只或 CSV 以前要分别敲
+`cycle` / `quality` / `valuation` / `top` 四遍，同一个代码抄四次，还容易漏掉
+"估值要读质量算好的 Q 分"这个依赖。那四个单词仍然可用（脚本、旧习惯、
+"按当天选股名单补一格"的场景都还指着它们），只是不再列进 `--help`。
 
 日历没有单独的子命令：它只是全流程的第 0 步，`all` 会自己按需更新
 （日历最后一天早于今天就先跑 `build_calendar`）。真需要单独更新时，直接用
@@ -1020,14 +1020,36 @@ def cmd_all(args, tee: Tee) -> int:
     return step_web(args, tee)
 
 
-#: 子命令别名 → 真名。`getfinancial` 也叫 `growth`（财报季这个词在命令行里
-#: 两种写法都顺口）。**分发要按真名走**，否则别名的分支永远进不去。
+#: 子命令别名 → 真名。`getfinancial` 也叫 `growth`。命令行入口已由
+#: `_CMD_RENAMES` 在解析前换名，这里兜的是"直接调 `cmd_single('growth')`"
+#: 的场景：**分发要按真名走**，否则别名的分支永远进不去。
 _ALIASES = {"growth": "getfinancial"}
 
-#: 旧命令名 → 新名（2026-12-12 改名）。`trend`/`extreme`/`web` 三个动词太泛，
-#: 改成 `get*` / `run*` 后与 `getfinancial` 一族同构；旧名保留，脚本和肌肉记忆
-#: 不用改——在 `main()` 解析参数**之前**把 argv[0] 换掉，帮助里只出现新名。
-_CMD_RENAMES = {"web": "runweb", "trend": "gettrend", "extreme": "getextreme"}
+#: 旧命令名 / 别名 → 正式名。`trend`/`extreme`/`web` 三个动词太泛，
+#: 改成 `get*` / `run*` 后与 `getfinancial` 一族同构；`growth` 是 `getfinancial`
+#: 的别名（财报季这个词两种写法都顺口）。旧名保留，脚本和肌肉记忆不用改——
+#: 在 `main()` 解析参数**之前**把 argv[0] 换掉，帮助里只出现正式名
+#: （2026-12-13 起 `growth` 也走这条：`aliases=` 会让帮助印成
+#: `getfinancial (growth)`，和"只显示正式名"的要求冲突）。
+_CMD_RENAMES = {"web": "runweb", "trend": "gettrend", "extreme": "getextreme",
+                "growth": "getfinancial"}
+
+
+def _tool_args(args) -> list[str]:
+    """把入口的通用开关翻成四个工具各自的命令行参数。
+
+    `cmd_single()` 与 `cmd_tools()` 共用：单只/CSV 的入口开关只写在这里一份，
+    加一个新开关（比如 `--retries`）不会出现"四个命令里三个改了"的偏差。
+    """
+    out: list[str] = []
+    for attr, flag in (("workers", "--workers"), ("retries", "--retries"),
+                       ("retry_wait", "--retry-wait"), ("timeout", "--timeout")):
+        val = getattr(args, attr, None)
+        if val is not None:
+            out += [flag, str(val)]
+    if getattr(args, "force", False):
+        out.append("--force")
+    return out
 
 
 def cmd_single(action: str):
@@ -1090,14 +1112,7 @@ def cmd_single(action: str):
                     "valuation": step_valuation}[action]
             stock = getattr(args, "stock", None)
             csv_path = None
-            tool_args = []
-            for attr, flag in (("workers", "--workers"), ("retries", "--retries"),
-                               ("retry_wait", "--retry-wait"), ("timeout", "--timeout")):
-                val = getattr(args, attr, None)
-                if val is not None:
-                    tool_args += [flag, str(val)]
-            if getattr(args, "force", False):
-                tool_args.append("--force")
+            tool_args = _tool_args(args)
             if getattr(args, "csv", None):
                 csv_path = Path(args.csv).expanduser()
                 if not csv_path.is_absolute():
@@ -1131,6 +1146,75 @@ def cmd_single(action: str):
                             csv_path=csv_path, workers=getattr(args, "workers", 4))
         raise AssertionError(action)
     return run
+
+
+def cmd_tools(args, tee: Tee) -> int:
+    """四件套：周期 → 质量 → 估值 → 顶部，一只票或一份 CSV 一次跑完。
+
+    2026-12-13 合并：以前 `--stock` / `--csv` 要分别敲 `cycle` / `quality` /
+    `valuation` / `top` 四遍，同一个代码抄四次；顺序还得自己记（估值要读质量
+    算好的 Q 分，跑反了结论就是「数据不足」）。`all` 是周五整批的链，不进这里。
+
+    四个单工具命令**仍然可用**（脚本、旧习惯、补批量的场景都还指着它们），只是不再
+    列进 `--help`：单只 / CSV 的正规入口是这一条。
+
+    失败不拦后面的步骤：一只票质量算不出来，估值照样可以跑（结论会是「数据
+    不足」），顶部判断本来就独立。最后按最早那个非零退出码返回，四步结果都列出来。
+    """
+    # 参数先校验，日历后碰：敲错 `--stock/--csv` 不该先去打一次上游。
+    stock = getattr(args, "stock", None)
+    csv_arg = getattr(args, "csv", None)
+    if not stock and not csv_arg:
+        tee.alert("❌ 要么 --stock 一只票，要么 --csv 一份名单。")
+        return 2
+    if stock and csv_arg:
+        tee.alert("❌ --stock 和 --csv 二选一。")
+        return 2
+    csv_path = None
+    if csv_arg:
+        csv_path = Path(csv_arg).expanduser()
+        if not csv_path.is_absolute():
+            csv_path = ROOT / csv_path
+        if not csv_path.is_file():
+            tee.alert(f"❌ CSV 不是文件：{csv_path}")
+            return 2
+        say("ℹ️  CSV 模式：股票名单全部来自该文件；"
+            "上面的日期只作运行标记，不会改变名单。")
+    day, rc = ensure_calendar(tee, args.date, auto=not args.no_calendar)
+    if not day:
+        return rc or 1
+    if stock:
+        rc = note_single_date(tee, day, args.date)
+        if rc:
+            return rc
+    tool_args = _tool_args(args)
+    extra = list(getattr(args, "extra", []) or [])
+    workers = getattr(args, "workers", None) or 4
+
+    steps = [
+        ("周期弹性", lambda: step_cycle(tee, day, extra, stock,
+                                        csv_path=csv_path, tool_args=tool_args)),
+        ("质量初筛", lambda: step_quality(tee, day, extra, stock,
+                                          csv_path=csv_path, tool_args=tool_args)),
+        ("估值", lambda: step_valuation(tee, day, extra, stock,
+                                        csv_path=csv_path, tool_args=tool_args)),
+        ("顶部判断", lambda: step_top(
+            tee, day, [] if csv_path else [stock], extra,
+            csv_path=csv_path, workers=workers)),
+    ]
+    results = []
+    for label, fn in steps:
+        code = fn()
+        results.append((label, code))
+        if code == EXIT_BAD_DATE:              # 日期都定不下来，后面三步没意义
+            break
+    hr("四件套汇总")
+    for label, code in results:
+        say(f"  {'✓' if code == 0 else '✗'} {label}：退出码 {code}")
+    skipped = [name for name, _ in steps[len(results):]]
+    if skipped:
+        say(f"  · 未跑：{'、'.join(skipped)}")
+    return next((code for _, code in results if code), 0)
 
 
 # ---------------------------------------------------------------------------
@@ -1361,100 +1445,6 @@ def db_hint() -> str:
 
 
 # ---------------------------------------------------------------------------
-# 交互菜单
-# ---------------------------------------------------------------------------
-
-MENU = """
-  1) 全流程：日历 → 选股 → 周期弹性 → 质量初筛 → 估值 → 顶部判断 → A股大势  ← 每周五盘后
-  2) 只跑选股            stock_kline_screen
-  3) 周期弹性            stock_cycle_elastic     （回车=批量，或填单只代码）
-  4) 质量初筛            stock_quality_screen    （回车=批量，或填单只代码）
-  5) 估值与机构预期      stock_valuation_screen  （回车=批量，或填单只代码；Q 读质量结果）
-  6) 顶部判断            stock_judge_top         （单只/多只；回车=当天选股批量）
-  7) 冷热极点            stock_extreme_point     （全市场 价/PE/PB/PS + 沪深300，收盘后跑）
-  8) A股大势             stock_market_trend      （趋势 / 赔率 / 情绪；写 results.db，不参与选股）
-  0) 退出
-"""
-
-
-def interactive() -> int:
-    days = load_calendar()
-    span = f"{days[0]} .. {days[-1]}" if days else "（无日历）"
-    say(f"股票研究工具箱 —— 交易日历：{span}")
-
-    while True:
-        say(MENU)
-        try:
-            choice = input("选择 [0-8]: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            say("")
-            return 130
-        if choice in ("0", "q", ""):
-            return 0
-        if choice not in {"1", "2", "3", "4", "5", "6", "7", "8"}:
-            say("请输入 0-8。")
-            continue
-
-        day_hint = input(f"基准日（回车=自动，今天 {market_today()}）: ").strip() or None
-
-        stamp = market_now().strftime("%Y%m%d-%H%M%S")
-        tee = Tee(LOG_DIR / f"run-{stamp}.log", verbose=False)
-        try:
-            if choice == "1":
-                args = argparse.Namespace(
-                    date=day_hint, no_calendar=False,
-                    select_args=[], cycle_args=["--workers", "2"],
-                    quality_args=["--workers", "2"],
-                    valuation_args=["--workers", "2"], top_args=[],
-                    top_workers=4, skip_cycle=False, skip_quality=False,
-                    skip_valuation=False, skip_top=False, keep_going=False,
-                    strict=False,
-                    web=False, host="127.0.0.1", port=5000, verbose=False)
-                rc = cmd_all(args, tee)
-            elif choice == "2":
-                args = argparse.Namespace(date=day_hint, no_calendar=False, extra=[])
-                rc = cmd_single("select")(args, tee)
-            elif choice in ("3", "4", "5"):
-                who = {"3": "周期弹性", "4": "质量初筛", "5": "估值"}[choice]
-                code = input(f"{who}——股票代码（回车=批量跑当天的选股名单）: ").strip()
-                args = argparse.Namespace(date=day_hint, no_calendar=False,
-                                          stock=code or None,
-                                          extra=[] if code else ["--workers", "2"])
-                action = {"3": "cycle", "4": "quality", "5": "valuation"}[choice]
-                rc = cmd_single(action)(args, tee)
-            elif choice == "7":
-                args = argparse.Namespace(date=day_hint, no_calendar=False,
-                                          code=None, force=False, prune_keep=0,
-                                          extra=[])
-                rc = cmd_single("getextreme")(args, tee)
-            elif choice == "8":
-                args = argparse.Namespace(date=day_hint, no_calendar=False,
-                                          extra=[])
-                rc = cmd_single("gettrend")(args, tee)
-            else:
-                raw = input("股票代码（可多个，空格分隔；回车=用当天选股结果批量跑）: ").split()
-                args = argparse.Namespace(date=day_hint, no_calendar=False,
-                                          codes=raw, csv=None,
-                                          from_select=not raw, workers=4, extra=[])
-                rc = cmd_single("top")(args, tee)
-        except KeyboardInterrupt:
-            say("\n已中断。")
-            return 130
-        finally:
-            tee.close()
-
-        say("")
-        # 用 tee.path 而不是 tee.fh.name：close() 会把 fh 置成 None，
-        # 而这一行在 finally 之后 —— 用 fh 会必崩（2026-11-20 修）。
-        say(f"—— 退出码 {rc}；日志 {tee.path}")
-        try:
-            input("回车回到菜单…")
-        except (EOFError, KeyboardInterrupt):
-            say("")
-            return 0
-
-
-# ---------------------------------------------------------------------------
 # 命令行
 # ---------------------------------------------------------------------------
 
@@ -1463,15 +1453,12 @@ def build_parser() -> argparse.ArgumentParser:
         prog="run.py",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="每周研究流程的统一入口。不带参数只打印帮助；"
-                    "跑全流程用 all，想选着跑用 menu。",
+                    "跑全流程用 all；单只/CSV 用 tools。",
         epilog="""示例：
   ./run.py all                            # 周五盘后全流程（日历→选股→周期→质量→估值→顶部→A股大势）
-  ./run.py menu                           # 交互菜单
   ./run.py select --date 2026-11-20       # 只跑选股，指定基准日
-  ./run.py cycle   --stock 600519         # 周期弹性，单只
-  ./run.py quality --stock 600519         # 质量初筛，单只
-  ./run.py valuation --stock 600519       # 估值与机构预期，单只（Q 读质量结果）
-  ./run.py top     600519                 # 顶部判断
+  ./run.py tools --stock 605080           # 四件套：周期→质量→估值→顶部（单只）
+  ./run.py tools --csv ~/MyData/选股.csv   # 四件套：同一份名单四步依次跑完
   ./run.py getextreme --date 2026-11-17    # 冷热极点快照（价 + PE + PB + PS）
   ./run.py getextreme --code 002096 --date 2026-11-03  # 只补这一只
   ./run.py getfinancial --period 2026Q3   # 超级成长：按财报季扫全市场
@@ -1480,22 +1467,22 @@ def build_parser() -> argparse.ArgumentParser:
   ./run.py all --web                      # 全流程跑完顺便起看板（默认不起）
 
   # 自己给名单：--csv 直接读 CSV 的代码列，不依赖 results.db 里的选股记录
-  ./run.py cycle   --csv ~/MyData/选股_2026-11-06.csv
-  ./run.py quality --csv ~/MyData/选股_2026-11-06.csv --workers 2
-  ./run.py quality --csv ~/MyData/选股_2026-11-06.csv --workers 2 --retries 0
-  ./run.py top     --csv ~/MyData/选股_2026-11-06.csv
+  ./run.py tools --csv ~/MyData/选股_2026-11-06.csv --workers 2 --retries 0
 
 不带参数只打印本帮助，不跑任何程序（全流程要三十多分钟，免得误敲回车就开跑）。
 
-cycle/quality/top 默认从 results.db 取「基准日 = --date 那一天」的选股名单，
-所以 --date 必须和那天的选股一致；不给就按「今天（过了 15:05）」算。
-用 --csv 时名单来自 CSV，不再依赖 results.db 的选股记录：
-quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 二选一。
+不带 --stock / --csv 时，cycle/quality/valuation/top 从 results.db 取
+「基准日 = --date 那一天」的选股名单，所以 --date 必须和那天的选股一致；
+不给就按「今天（过了 15:05）」算。tools --csv 时名单来自 CSV，不再依赖选股记录。
 各工具都不再产出 CSV/HTML：结果只进 results.db，人看结果用 ./run.py runweb。""")
     p.add_argument("-v", "--verbose", action="store_true",
                    help="不画进度条，把子进程的原始输出全部打到屏幕上"
                         "（默认只有进度条，明细都在日志里）")
-    sub = p.add_subparsers(dest="cmd")
+    # Python 3.13 的 `add_parser(help=SUPPRESS)` 照样会打印 `==SUPPRESS==`，
+    # 所以隐藏靠两件事：不传 `help`（不进命令清单）+ 这里给个不含它们的
+    # metavar（usage 那行也不露）。命令本身照旧可用。
+    sub = p.add_subparsers(dest="cmd", metavar=(
+        "{all,weekly,tools,four,select,gettrend,getextreme,getfinancial,backup,runweb}"))
 
     def add_verbose(sp):
         sp.add_argument("-v", "--verbose", action="store_true",
@@ -1539,6 +1526,39 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
     sp.add_argument("--host", default="127.0.0.1", help="看板监听地址，默认只本机")
     sp.add_argument("--port", type=int, default=5000, help="看板端口，默认 5000")
 
+    sp = sub.add_parser(
+        "tools", aliases=["four"],
+        help="四件套：周期 → 质量 → 估值 → 顶部（单只或 CSV 一条命令跑完）",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""示例：
+  ./run.py tools --stock 605080
+  ./run.py tools --csv ~/MyData/选股_2026-11-06.csv --workers 2
+  ./run.py tools --csv ~/MyData/选股_2026-11-06.csv --force
+  ./run.py tools --stock 605080 --retries 0 --verbose
+说明：
+  四步共用一个基准日；单只模式的基准日仍由程序自己算（与 --date 不一致时只提示）。
+  顺序固定为 周期 → 质量 → 估值 → 顶部：估值要读质量算好的 Q 分。
+  某一步失败不拦后面的步骤，最后按最早的非零退出码返回。
+  原来单独跑的 ./run.py cycle|quality|valuation|top 仍然可用，只是不再列进帮助。
+""")
+    add_date(sp)
+    add_verbose(sp)
+    sp.add_argument("--stock", metavar="代码", default=None,
+                    help="单只模式：四个工具都只跑这一只")
+    sp.add_argument("--csv", metavar="CSV", default=None,
+                    help="批量：四个工具都按这份名单跑（与 --stock 二选一）")
+    sp.add_argument("--workers", type=int, default=None,
+                    help="批量并发数（默认用各工具自己的 4）")
+    sp.add_argument("--force", action="store_true",
+                    help="周期/质量/估值忽略库里已有结论，全部重算")
+    sp.add_argument("--retries", type=int, default=None,
+                    help="取数失败重试次数（只对质量/估值生效，默认 2；0 = 失败即跳过）")
+    sp.add_argument("--retry-wait", type=float, default=None,
+                    help="重试等待秒数（默认 60）")
+    sp.add_argument("--timeout", type=float, default=None,
+                    help="单次取数超时秒数（默认 90）")
+    sp.add_argument("extra", nargs="*", default=[], help="透传给四个工具的参数")
+
     sp = sub.add_parser("select", help="只跑选股 stock_kline_screen（只能批量）")
     add_date(sp)
     add_verbose(sp)
@@ -1562,10 +1582,10 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
     # 值当成位置参数吞掉，和 `parse_known_args` 收上来的开关拼错顺序。
     # 本包所有开关都走 `unknown`（main() 里按原顺序接上 `args.extra`）。
 
-    for name, helptext, flag in (
-            ("cycle", "只跑周期弹性 stock_cycle_elastic", "--stock"),
-            ("quality", "只跑质量初筛 stock_quality_screen", "--stock-code"),
-            ("valuation", "只跑估值与机构预期 stock_valuation_screen", "--stock-code")):
+    for name, flag in (
+            ("cycle", "--stock"),
+            ("quality", "--stock-code"),
+            ("valuation", "--stock-code")):
         if name == "quality":
             examples = """示例：
   ./run.py quality --stock 600519
@@ -1586,8 +1606,9 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
   ./run.py cycle --csv ~/MyData/选股_2026-11-06.csv
   ./run.py cycle --csv ~/MyData/选股_2026-11-06.csv --workers 4
 """
-        sp = sub.add_parser(name, help=helptext + "（批量或单只）",
-                            formatter_class=argparse.RawDescriptionHelpFormatter,
+        # 2026-12-13：单只/CSV 的正规入口换成 `tools`，这四个不再列进帮助。
+        # 只是不显示；命令本身照旧可用（脚本、补批量、旧习惯）。
+        sp = sub.add_parser(name, formatter_class=argparse.RawDescriptionHelpFormatter,
                             epilog=examples)
         add_date(sp)
         add_verbose(sp)
@@ -1609,8 +1630,8 @@ quality/cycle 的 --csv 与 --stock 二选一，top 的 --csv 与 --from-select 
                             help="单次取数超时秒数（默认 90）")
         sp.add_argument("extra", nargs="*", default=[], help="透传给该程序的参数")
 
-    sp = sub.add_parser("top", help="顶部判断 stock_judge_top（单只/多只/名单批量）",
-                        formatter_class=argparse.RawDescriptionHelpFormatter,
+    # 同 cycle/quality/valuation：单只/CSV 的正规入口是 `tools`，这里只保留命令。
+    sp = sub.add_parser("top", formatter_class=argparse.RawDescriptionHelpFormatter,
                         epilog="""示例：
   ./run.py top 600519
   ./run.py top sh600519 sz000001
@@ -1669,9 +1690,9 @@ price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）—�
                     help="按 shared.db 已有价格重算 results.db 的 price_stat（不联网）")
     sp.add_argument("extra", nargs="*", default=[], help="透传给 stock_extreme_point 的参数")
 
-    sp = sub.add_parser("getfinancial", aliases=["growth"],
-                        help="超级成长：按财报季扫全市场，挑「单季营收与扣非同比都 ≥40%%、"
-                             "市值 ≤300 亿」的票",
+    sp = sub.add_parser("getfinancial",
+                        help="超级成长（stock_super_growth）：按财报季扫全市场，"
+                             "挑「单季营收与扣非同比都 ≥40%%、市值 ≤300 亿」的票",
                         formatter_class=argparse.RawDescriptionHelpFormatter,
                         epilog="""示例：
   ./run.py getfinancial                    # 最新已披露财报季（全市场）
@@ -1705,7 +1726,6 @@ price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）—�
     sp.add_argument("--debug", action=argparse.BooleanOptionalAction, default=True,
                     help="Flask 调试模式（默认开，改模板/代码自动重载；--no-debug 关闭）")
 
-    sub.add_parser("menu", help="交互菜单（0-8 选择）")
     return p
 
 
@@ -1736,7 +1756,7 @@ def main(argv: list[str] | None = None) -> int:
         # 比"少敲一个词"的代价大得多。
         build_parser().print_help()
         say("")
-        say("提示：跑全流程用 ./run.py all；想选着跑用 ./run.py menu。")
+        say("提示：跑全流程用 ./run.py all；单只 / CSV 用 ./run.py tools。")
         return 2
 
     # `parse_known_args`：单只/单模块模式下要能透传未知参数（--force、--workers…）。
@@ -1751,7 +1771,7 @@ def main(argv: list[str] | None = None) -> int:
             say(f"❌ weekly 不认识这些参数：{' '.join(unknown)}")
             say("   透传请用 --select-args / --cycle-args / --quality-args。")
             return 2
-    elif args.cmd in ("backup", "menu", "runweb"):
+    elif args.cmd in ("backup", "runweb"):
         # 这三个不接受透传参数：未知参数直接报错，别让 `--dry-run` 这种
         # 打错/臆想的开关被静默吞掉（人会以为它生效了）。
         if unknown:
@@ -1769,9 +1789,6 @@ def main(argv: list[str] | None = None) -> int:
     tee = Tee(LOG_DIR / f"run-{stamp}.log",
               verbose=bool(getattr(args, "verbose", False)))
     try:
-        if args.cmd == "menu":
-            tee.close()
-            return interactive()
         if args.cmd in ("all", "weekly"):
             args.select_args = split_passthrough(getattr(args, "select_args", ""))
             args.cycle_args = split_passthrough(getattr(args, "cycle_args", ""))
@@ -1786,6 +1803,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_web(args)
         if args.cmd == "backup":
             return cmd_backup(args, tee)
+        if args.cmd in ("tools", "four"):
+            return cmd_tools(args, tee)
         handler = cmd_single(args.cmd)
         return handler(args, tee)
     except KeyboardInterrupt:

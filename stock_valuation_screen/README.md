@@ -36,7 +36,8 @@ python3 valuation_report.py --from-select 2026-11-13
 python3 valuation_report.py --csv 我的持仓.csv
 ```
 
-从仓库根跑统一入口：
+从仓库根跑统一入口（单只 / CSV 推荐 `./run.py tools`：周期 → 质量 → 估值 → 顶部
+一次跑完，四个工具共用基准日）：
 
 ```bash
 ./run.py valuation --stock 600519

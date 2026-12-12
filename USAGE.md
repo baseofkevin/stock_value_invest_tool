@@ -15,14 +15,12 @@
 | 我想…… | 命令 | 结果落在哪个基准日 |
 |---|---|---|
 | 周五盘后一条命令跑完 | `./run.py all` | 今天（已过 15:05）或上一交易日 |
-| 不想记命令，菜单选着跑 | `./run.py menu` | 每次都会问，回车 = 自动 |
 | 只跑选股 | `./run.py select --date 2026-11-13` | `2026-11-13` |
 | 补那一天的周期/质量/估值/顶部 | `./run.py cycle --date X` 等四条 | `X`（那天必须有选股记录） |
-| 单只票看质量 | `./run.py quality --stock 600519` | 今天 / 上一交易日（**不能指定**） |
-| 单只票看估值 | `./run.py valuation --stock 600519` | 今天 / 上一交易日（**不能指定**；Q 读质量结果） |
-| 单只票看顶部 | `./run.py top 600519 --date X` | `X` |
-| 拿自己的名单跑周期/质量/估值 | `./run.py quality --csv 名单.csv` | **运行当天**（不是交易日也算；`--date` 不会传给工具） |
-| 拿自己的名单跑顶部 | `./run.py top --csv 名单.csv --date X` | `X` |
+| **单只票看四格**（周期+质量+估值+顶部） | `./run.py tools --stock 600519` | 今天 / 上一交易日（**不能指定**；估值读质量的 Q 分） |
+| **拿自己的名单跑四格** | `./run.py tools --csv 名单.csv` | **运行当天**（不是交易日也算；`--date` 不会传给工具） |
+| 单只票只看其中一格 | `./run.py quality --stock 600519` 等（见 §3） | 同 `tools` |
+| 拿自己的名单只看其中一格 | `./run.py top --csv 名单.csv --date X` 等 | 同 `tools` |
 | 拿库里某天的名单跑顶部 | `./run.py top --from-select --date X` | `X`（`--from-select` 是**开关**，不接日期值） |
 | 忽略库里的结论重算 | 批量加 `--force`（top 用 `--refresh`） | 同上 |
 | 看结果 | `./run.py runweb` | — |
@@ -78,6 +76,7 @@
 | 估值与机构预期（`--from-select` 批量） | **只是标签 + 续跑键**，行情与机构预期取最新；Q 读同一天质量结果 | ❌ 不能 |
 | 估值与机构预期（`--csv` 批量） | 同 `--csv` 那行：落库日期 = 运行当天自然日 | ❌ 不能 |
 | 顶部判断 | **真数据日**：`end = --date`，K 线窗口按它切 | ✅ 能 |
+| `tools`（四件套） | 各格跟自己的单只 / `--csv` 行一样：`--stock` 时基准日由程序算（对不上退 2）；`--csv` 时不传给工具、落库 = 运行当天 | ❌ 不能（同各自行） |
 
 意思是：你今天补跑 `./run.py quality --date 2026-11-06`，**标的是 11-06，算的是今天的数据**（现在 = 11-13 收盘）。
 弹性/质量主要吃季报，差别不大；但带价格的东西（周期位置分位、PE/PB 分位、机构目标价空间）会跟 11-06 当时不一致。
@@ -99,7 +98,9 @@ run(tool='quality', target_date='2026-11-06', kind='batch')   ← 一条就够
 于是「怎么把空格补上」的答案永远是同一句：**让那个工具以那个基准日落一次库**。
 同理，`未跑` 就是没有这条记录；`151 只 11-15 21:51` 是这条记录的只数和开始时间。
 
-`kind` 分两种：`batch`（覆盖整份名单，周五那批）和 `single`（`--stock` 随手跑）。首页只统计 `batch`。
+`kind` 有三种：`batch`（覆盖整份名单，周五那批）、`single`（`--stock` 随手跑一只）、
+`csv`（`--csv` 自备名单的批量）。首页只统计 `batch`；`single` / `csv` 在页面顶部
+「批次」下拉条的「单只 / CSV（不在批次里）」那组里选（`?run=<id>`，见 `web/README.md`）。
 
 ---
 
@@ -142,22 +143,15 @@ cd /home/kevin/MyData/stock_value_invest_tool
 ### B. 记不住命令 / 只想跑其中一步
 
 ```bash
-./run.py menu
+./run.py -h                        # 全部命令、每个命令的一句说明
+./run.py tools -h                   # 四件套（单只 / CSV）的参数与示例
+./run.py quality -h                 # 只跑质量那一格（单格命令仍可用，只是不在 -h 列表里）
 ```
 
-```
-  1) 全流程：日历 → 选股 → 周期弹性 → 质量初筛 → 估值与机构预期 → 顶部判断 → A股大势  ← 每周五盘后
-  2) 只跑选股            stock_kline_screen
-  3) 周期弹性            stock_cycle_elastic     （回车=批量，或填单只代码）
-  4) 质量初筛            stock_quality_screen    （回车=批量，或填单只代码）
-  5) 估值与机构预期      stock_valuation_screen  （回车=批量，或填单只代码；Q 读质量结果）
-  6) 顶部判断            stock_judge_top         （单只/多只；回车=当天选股批量）
-  7) 冷热极点            stock_extreme_point     （全市场 价/PE/PB/PS + 沪深300，收盘后跑）
-  8) A股大势             stock_market_trend      （趋势 / 赔率 / 情绪；写 results.db，不参与选股）
-  0) 退出
-```
-
-选完序号会再问一次「基准日（回车=自动）」；第 3/4/5 项还会再问股票代码（**回车 = 批量跑当天的选股名单**）。
+单只看四格：`./run.py tools --stock 600519`；整批补某一格：
+`./run.py quality --from-select --date X`（见 §2 C / D）。第 3/4/5 项那种
+"回车=批量、填代码=单只"的交互菜单已在 2026-12-13 删除——它等于第二套入口，
+改一处口径要同步两处。
 
 ### C. 只有选股，要补下游四格（2026-11-06 那种情况）
 
@@ -210,12 +204,15 @@ cd /home/kevin/MyData/stock_value_invest_tool
 ### E. 单只票，随时看
 
 ```bash
+./run.py tools --stock 600519                 # 四件套：周期 → 质量 → 估值 → 顶部，一条命令
+./run.py tools --stock 600519 --force         # 忽略库里已有结论，四步全重算
+./run.py tools --stock 600519 --retries 0     # 上游不稳时快速跳过，别卡在重试上
+
+# 只想要其中一格（单工具命令仍可用，只是不再列进 ./run.py -h）：
 ./run.py top     600519                       # 顶部四因子（买入后最常用）
-./run.py top     600519 --date 2026-11-13     # 按指定那天看
-./run.py quality   --stock 600519             # 质量初筛：Q 与 14 项风险
-./run.py valuation --stock 600519             # 估值与机构预期：V + 目标价 / 预测 / 评级
-./run.py cycle     --stock 600519             # 周期弹性：是不是周期股、位置在哪
-./run.py quality --stock 600519 --force       # 忽略库里已有结论，重算
+./run.py quality --stock 600519               # 质量初筛：Q 与 14 项风险
+./run.py valuation --stock 600519             # 估值：V + 目标价 / 预测 / 评级
+./run.py cycle   --stock 600519               # 周期弹性：是不是周期股、位置在哪
 ```
 
 - 代码写法随便：`600519` / `sh600519` / `600519.SH` 都认。
@@ -226,6 +223,8 @@ cd /home/kevin/MyData/stock_value_invest_tool
   也就是说 **`--date` 在这里不是"静默忽略"，而是"对不上就报错"**；`--date today|latest` 永远放行。
   只有 `top` 单只真的用 `--date`。
   想按历史某天出报告：走批量（`--csv` / `--from-select`）。
+- `tools` 的四步固定按 **周期 → 质量 → 估值 → 顶部** 跑：估值要读质量算好的
+  Q 分，顺序反了结论只会是「数据不足」。某一步失败不拦后面的步骤。
 - 单只模式的输出是**整份报告直接打在屏幕上**（这是唯一不画进度条、不打进日志的路径）。
 - 单只结果 `kind='single'`，不进批次统计。个股页只摆**最近一次**那一份（批量或单只都算，
   取 `run.id` 最大的那条）；想看这只票被批量算过、又被单只重算过几次，走首页或对应工具页。
@@ -242,10 +241,13 @@ CSV 只要有一列能认出代码就行，各工具认的列名略有差别（�
 | `top` | `代码` `股票代码` `证券代码` `code` `symbol` `股票编码` `证券编码`（名称列：`名称` `股票名称` `证券名称` `name` `简称`） |
 
 ```bash
+./run.py tools --csv ~/MyData/持仓.csv --workers 8        # 四格一次跑完（推荐）
+./run.py tools --csv ~/MyData/持仓.csv --workers 2 --retries 0   # 上游不稳时快速跳过
+
+# 只要其中一格时（单工具命令仍可用，只是不再列进 ./run.py -h）：
 ./run.py quality --csv ~/MyData/持仓.csv --workers 8
 ./run.py cycle   --csv ~/MyData/持仓.csv
 ./run.py top     --csv ~/MyData/持仓.csv --date 2026-11-13
-./run.py quality --csv ~/MyData/持仓.csv --workers 2 --retries 0   # 上游不稳时快速跳过
 ```
 
 - `--csv` 与 `--stock` 二选一。`top` 的 `--csv` 与 `--from-select` 之间**没有互斥校验**：
@@ -391,7 +393,29 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 ./run.py all --select-args "--n 2"                 # 或者在 all 里透传
 ```
 
-### `cycle` / `quality` / `valuation`
+### `tools`（四件套，2026-12-13 新增）
+
+单只或 CSV 的统一入口：一条命令依次跑 **周期 → 质量 → 估值 → 顶部**。别名 `four`。
+
+| 参数 | 说明 |
+|---|---|
+| `--stock 代码` | 单只：四个工具都只跑这一只（与 `--csv` 二选一） |
+| `--csv 文件` | 批量：四个工具都按这份名单跑 |
+| `--workers N` | 并发，默认各工具自己的 4 |
+| `--force` | 周期/质量/估值忽略库里已有结论重算（顶部不适用） |
+| `--retries` `--retry-wait` `--timeout` | 仅质量/估值：重试次数（默认 2）、间隔（60s）、超时（90s） |
+| `--date X` | 仅作运行标记/一致性检查；`--stock` 与自动基准日不一致时退 2 |
+| `--no-calendar` `-v` | 同其它命令 |
+
+为什么不把四条命令写在帮助里：同一个代码抄四遍，而且顺序一乱（估值排到质量
+前面）结论就是「数据不足」——**这不是报错，是静默错**。四个单工具命令仍然
+可用（脚本、补批量、旧习惯都还指着它们），只是 `./run.py -h` 不再列出来。
+
+### `cycle` / `quality` / `valuation`（单格命令，已从 `-h` 隐去）
+
+> 单只 / CSV 请优先用 `tools`；这三个命令保留给"只想跑其中一格"和"按当天
+> 选股名单批量补一格"的场景（后者 `tools` 不覆盖）。
+
 
 | 参数 | 说明 |
 |---|---|
@@ -400,7 +424,7 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 | `--workers N` | 并发，默认 4（`all` 里默认 2） |
 | `--force` | 批量忽略库里已有结论重算 |
 | `--retries` `--retry-wait` `--timeout` | 仅 `quality` / `valuation`：取数重试次数（默认 2）、间隔（60s）、超时（90s） |
-| 都不给 | 批量，读库里「基准日 = `--date`」的选股名单 |
+| 都不给 | 批量，读库里「基准日 = `--date`」的选股名单（`tools` 不覆盖这种用法） |
 
 ### `top`
 
@@ -554,11 +578,14 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 （`data_finance` 单次只吃 10 只，40 只一次会被服务端截断；批间 6 秒是实测出来的
 ——1 秒/批第 8 次请求就 `服务限频`，跑 2 分半全省熔断，反而一只也多拿不到），
 43 期 ≈ 1 GB / 15~30 分钟。这**不会毒害别的工具**——本包按实际深度记 `n=6`，
-而质量/估值/周期的 `finance.pull()` 看到 `n<=LIGHT_PERIODS` 的浅覆盖、且这只票
-上市已满 3 年时，会删掉覆盖记录按 43 期重取一次（2026-12-11 加：各工具都传
-`min_points=1`，光靠 `coverage.hit()` 判不出"6 期够不够"，浅扫会一直命中，
-老股于是拿着 1 个年报被「本地财报不足 3 期」跳过）。次新股不触发——上游能给的
-本来就只有那几期。数据层为此只开了一个口子 `finance.warm_market()`，
+而质量/估值/周期的 `finance.pull()` 看到 `n<=LIGHT_PERIODS` 的浅覆盖时，会删掉
+覆盖记录按 43 期重取（2026-12-11 加：各工具都传 `min_points=1`，光靠
+`coverage.hit()` 判不出"6 期够不够"，浅扫会一直命中，老股于是拿着 1 个年报被
+「本地财报不足 3 期」跳过）。**不再挑"上市满 3 年"**（2026-12-12 改）：上市日
+只在 `profile` 域里，而本包只取 `finance`，拿它当闸会漏掉 4431/5031 只票；
+现在的口径是"`getfinancial` 按 6 期存，其它命令要多少期就取多少期"。次新股
+因此会多打一次上游，重取后覆盖按实际深度记（`n=4` / `n=9`…），`n>6` 就不再算
+浅库存。数据层为此只开了一个口子 `finance.warm_market()`，
 `rounds=1`（不重试、不冷却），理由见 `stock_super_growth/README.md` §2。
 
 池子是 `shared.db.stock` 的沪深全 A（约 4900 只），**剔 ST/退市整理**（靠巨潮
@@ -593,9 +620,9 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 `price_stat` 按当天已有全部行重算，**不能**和 `--force` / `--prune-keep` 混用。
 **盘中跑「今天」会失败**——它取的是收盘快照，上游收盘后才发布。
 
-### `web` / `backup` / `menu`
+### `runweb` / `backup`
 
-`web --port --host --debug/--no-debug`（默认开调试，模板自动重载）；`backup --dir --keep --only --list`；`menu` 无参数（也不接受）。
+`runweb --port --host --debug/--no-debug`（默认开调试，模板自动重载）；`backup --dir --keep --only --list`。
 
 ### `/dataflow`：代码执行流程那页（由脚本生成）
 
@@ -645,6 +672,9 @@ python3 scripts/gen_dataflow.py --check    # 只比对：磁盘那份是不是�
 
 想改成"任何失败都停"：`--strict`。
 
+`tools`（四件套）四步依次跑，某步失败**继续**后面的步骤，最后返回**最早**那个
+非零码；只有 `4`（日期定不下来）例外——后面三步直接不启动，汇总里列成「未跑」。
+
 > 4 是 2026-11-17 从 1 里拆出来的。这类错 **改参数就能解决**（换一天，或先跑
 > `build_calendar`），和"上游缺数据、过一会儿再跑也许就好"的 1 不是一回事；
 > 混在一个码里时，`./run.py all && 下一步` 会以为"跑了一半"，其实一步都没跑。
@@ -662,6 +692,7 @@ python3 scripts/gen_dataflow.py --check    # 只比对：磁盘那份是不是�
 
 | 现象 | 原因 | 怎么办 |
 |---|---|---|
+| 单只 / CSV 跑完，工具页上找不到 | 它们 `kind='single'` / `'csv'`，不在周五批次里，页面默认停在最新批次 | 顶部「批次」下拉条选「单只 / CSV（不在批次里）」那组，或手敲 `?run=<id>` |
 | 首页某格一直 `未跑` | 那一批没有该工具的 `run` 记录 | 见 §2 C/D，按情景补 |
 | 补出来的周期/质量跟"当时"不一样 | `--date` 只是标签，数据取最新交易日 | 只把顶部判断当历史结论用；要严格复原得等工具支持 as-of |
 | 非交易日跑出一批"周日批" | CSV 模式落库日期 = 运行当天自然日 | 复盘统一钉在周五（真实交易日） |
@@ -689,7 +720,6 @@ cd /home/kevin/MyData/stock_value_invest_tool
 ./run.py                                   # 帮助（什么都不跑）
 ./run.py all                               # 周五盘后全流程（不含看板）
 ./run.py all --web                         # 同上，跑完顺便起看板
-./run.py menu                              # 菜单
 
 ./run.py select  --date 2026-11-13         # 选股（= 名单的源头）
 ./run.py select  --date 2026-11-13 --n=2   # 同上，3 日周期（透传参数要用等号）
@@ -698,14 +728,12 @@ cd /home/kevin/MyData/stock_value_invest_tool
 ./run.py valuation --date 2026-11-13       # 估值批量（读 11-13 名单 + 质量结果）
 ./run.py top --from-select --date 2026-11-13   # 顶部判断批量（读 11-13 名单）
 
-./run.py quality --stock 600519            # 单只质量
-./run.py valuation --stock 600519          # 单只估值
-./run.py cycle   --stock 600519            # 单只周期
-./run.py top     600519                    # 单只顶部
+./run.py tools --stock 600519              # 单只四件套（周期→质量→估值→顶部）
+./run.py quality --stock 600519            # 只要单只质量（单格命令，仍可用）
+./run.py top     600519                    # 只要单只顶部
 
-./run.py quality --csv 名单.csv --workers 8    # 自备名单
-./run.py valuation --csv 名单.csv --workers 8  # 自备名单（Q 仍读质量结果）
-./run.py top     --csv 名单.csv --date 2026-11-13
+./run.py tools --csv 名单.csv --workers 8   # 自备名单四件套
+./run.py quality --csv 名单.csv --workers 8  # 只要质量那一格
 
 ./run.py gettrend                             # A股大势（写 results.db，不参与选股）
 ./run.py getextreme                         # 全市场收盘快照（价 / PE / PB / PS），收盘后跑
