@@ -57,6 +57,26 @@ def _fetch_or_fallback(*, name: str, index: int, total: int, quiet: bool,
     return rows, bool(rows) and not recompute
 
 
+def _archive_temperature(*, index: int, total: int, quiet: bool,
+                         recompute: bool, conn) -> bool:
+    """全市场温度（有知有行）→ `shared.db.market_temp_week`，只给 /trend 叠图。
+
+    和日K 一样**不进 `rules.judge()`、不影响 `stale`**：温度是第三方口径的参考
+    曲线，抓不到只意味着图上少两条线，不该让「部分数据沿用上次」的横幅亮起。
+    每次全量重拉（一次请求 1000 行），因为上游会回溯修订历史分位。
+    """
+    if recompute:
+        return True
+    _progress(index, total, "全市场温度（看板叠加）", quiet)
+    try:
+        rows = source.market_temperature()
+        store_raw.save_temperature(conn, rows)
+        return True
+    except Exception as e:  # noqa: BLE001  第三方页面什么样都可能
+        _warn(f"全市场温度抓取失败（{e}），图上沿用库里旧数据")
+        return False
+
+
 def _archive_day(*, index: int, total: int, quiet: bool, recompute: bool,
                  conn) -> bool:
     """把日K 抄进 `shared.db`，只为看板的日线视图。
@@ -93,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     day = args.date or market_today().isoformat()
-    total = 5
+    total = 6
 
     raw = store_raw.connect()
     result_db = store.connect()
@@ -122,8 +142,12 @@ def main(argv: list[str] | None = None) -> int:
         reader=lambda c: store_raw.read_macro(c, "below_na"),
         conn=raw, recompute=args.recompute)
 
-    # 第 5 路：日K。只落原件、不进判定、不影响 stale（见 _archive_day 的说明）。
-    _archive_day(index=5, total=total, quiet=args.quiet,
+    # 第 5 路：全市场温度。只落原件、只给看板叠图，不进判定、不影响 stale。
+    _archive_temperature(index=5, total=total, quiet=args.quiet,
+                         recompute=args.recompute, conn=raw)
+
+    # 第 6 路：日K。只落原件、不进判定、不影响 stale（见 _archive_day 的说明）。
+    _archive_day(index=6, total=total, quiet=args.quiet,
                  recompute=args.recompute, conn=raw)
 
     stale = any((s1, s2, s3, s4))

@@ -113,7 +113,7 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 | | `Hub` / `api.ensure` | `market.py` |
 |---|---|---|
 | 谁用 | 各工具的个股数据 | `stock_market_trend` / `stock_extreme_point` |
-| 函数 | `ensure` / `ensure_many` / `read` / `adjusted` | `index_week` / `index_day` / `index_snapshot` / `index_perf` / `bond10y` / `below_na` / `market_snapshot` / `market_one` |
+| 函数 | `ensure` / `ensure_many` / `read` / `adjusted` | `index_week` / `index_day` / `index_snapshot` / `index_perf` / `bond10y` / `below_na` / `market_temperature` / `market_snapshot` / `market_one` |
 | 有没有覆盖表 | 有（`coverage` + `watermark`，同事务） | **没有**（一天一份快照，重取即覆盖） |
 | 有没有节流 | 有（令牌桶 + 冷却） | **没有**（一天 6 个请求、一周 5 个） |
 | 过不过 preflight | 过（六道闸） | **不过**（不碰 schema，不判盘中） |
@@ -1708,7 +1708,8 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 
 **但取数已经收进来了**（2026-12-04）：`market.py` 是本层里唯一不按"个股"取数的模块，
 提供 `market_snapshot` / `market_one` / `index_week` / `index_day` / `index_snapshot` /
-`index_perf` / `bond10y` / `below_na`。它**不带** hub / router / coverage / throttle
+`index_perf` / `bond10y` / `below_na` / `market_temperature`（后者抓的是页面，
+不是 API：有知有行 `robots.txt` 只允许 `/data/`）。它**不带** hub / router / coverage / throttle
 ——那四样按「一只票 × 一段区间」设计，横截面套不进去；也不碰 schema，所以两个旁路包
 （`stock_extreme_point` / `stock_market_trend`）仍然不受这里的版本闸约束。
 它存在的唯一理由是 `ARCHITECTURE.md` 原则三：**全仓只有一份 HTTP 实现**，

@@ -101,8 +101,8 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302）；股票名在评估历史里出现过时链到 `/review?date=&symbol=#review-all-table` 并定位 |
 | `/growth/<period>` | 同上 | `growth_result` + `growth_note` | 报告期（`2026-09-30`）；不是表里的季就 404，不静默退回最新 |
 | `/growth/note` | — | 写/读 `results.db.growth_note` | `?period=&symbol=` GET 取正文；POST 存正文；`/growth` 名单内或**该票最新报告期**（`/review` 那列）才可写，其余 404、超 20 万字符 413、`no-store` |
-| `/trend` | A股大势 | `results.db.market_regime` + `shared.db.market_index_week` / `market_index_day` | 全量历史表 + 量能曲线（周/日两个视图，各自可翻历史区间） |
-| `/trend/week.json` | 同上 | `shared.db.market_index_week` | 周视图翻页/换跨度/跳日期时按需取的一段（JSON） |
+| `/trend` | A股大势 | `results.db.market_regime` + `shared.db.market_index_week` / `market_index_day` / `market_temp_week` | 全量历史表 + 量能曲线（周/日两个视图，各自可翻历史区间）+ 周视图叠加全市场温度/万得全A |
+| `/trend/week.json` | 同上 | `shared.db.market_index_week` / `market_temp_week` | 周视图翻页/换跨度/跳日期时按需取的一段（JSON，含同窗口的 `temperature`） |
 | `/trend/day.json` | 同上 | `shared.db.market_index_day` | 日视图翻页/换跨度/跳日期时按需取的一段（JSON） |
 | `/stock/<code>` | 个股 | 五张结果表（按 `db.ORDER`） | 五边结论并排、标签切换；`?focus=` 决定打开时停在哪一页 |
 | `/stock/<code>/report/<tool>` | 原版单股报告 | `payload.report_src`（**实时渲染**），旧行退回 `payload.report_html` | 每次请求用工具自己的渲染器现画；`?run=` 指定哪一次；响应头 `X-Report-Rendered: live|snapshot` |
@@ -261,6 +261,16 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 两条工具条**各管各的**（`.span-btn` 归日线、`.wspan-btn` 归周线）：共用一套会让
 日线的"1 年"和周线的"1 年"互相点亮。切到哪个视图就只出现哪一条（`syncRange()` /
 `syncWeek()`），跨视图时各自记住自己翻到哪儿，不会被对方带着走。
+
+**周视图还叠了两条只画的参考线**：全市场温度（有知有行，0–100，**没有刻度**，
+用隐藏的 `y2` 铺满绘图高度，三段温带底色 0–30 / 30–70 / 70–100 因此固定在
+底部 30% / 中间 40% / 顶部 30%）和万得全A（与沪深300 共用右轴，同为单位「点」）。
+两者都来自 `week_payload()` 的 `temperature` 键，与量能**同一窗口、逐日对齐**，
+所以翻页时不会错位；上游缺的周留 `None`（`spanGaps` 连过去），不拿最近值硬补。
+日视图不画这两条——周频数据拉成日线是造假；它们也不参与任何档位判定。
+四条主线（换手率、沪深300、万得全A、温度）在图上各有一个名字标签：
+标签自动落在没数据点的空白处，再用细箭头指回自己的曲线，不压线、不重叠；
+四条量能档位线仍只靠图例说明。
 
 翻页分别走 `/trend/week.json` 与 `/trend/day.json?n=&start=&end=`，按需取那一段、
 不整页刷新——口径与首屏是**同一个函数**，参数脏了或落在数据之外就给空壳（前端保持

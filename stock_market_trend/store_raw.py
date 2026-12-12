@@ -1,4 +1,4 @@
-"""原件层：写 `shared.db` 的四张 raw 表，并登记 `watermark`。
+"""原件层：写 `shared.db` 的五张 raw 表，并登记 `watermark`。
 
 四张表都**只存上游原值**：没有 MA、没有分位、没有任何派生列。
 一旦在原件层算派生，改阈值时就不知道该信哪一层了。
@@ -80,6 +80,14 @@ create table if not exists market_macro(
     src        text,
     updated_at text not null,
     primary key(series, date)
+) without rowid;
+
+create table if not exists market_temp_week(
+    date       text primary key,
+    degree     integer,       -- 全市场温度 0–100（有知有行口径，只画不判）
+    wind_all_a real,          -- 万得全A 收盘（点，同页给的原值）
+    src        text,
+    updated_at text not null
 ) without rowid;
 """
 
@@ -211,6 +219,31 @@ def save_macro(conn: sqlite3.Connection, series: str, rows: list[dict],
             "extra=excluded.extra,src=excluded.src,updated_at=excluded.updated_at",
             payload)
         _watermark(conn, series, rows)
+    return len(payload)
+
+
+def save_temperature(conn: sqlite3.Connection, rows: list[dict]) -> int:
+    """有知有行全市场温度 → `market_temp_week`。
+
+    和行情四表一样按日期 upsert、**不给缺周补洞**（上游缺的周就是缺的，补了
+    等于编数据）。差别在每次都把整段 22 年重写一遍：温度是第三方用全市场
+    PE/PB 重算的分位，上游会回溯修订历史值，只追加最新一周会让新旧口径混在
+    一张表里。一次请求 1000 行，改不起这个懒。
+
+    `degree` 允许为 NULL：页面第一行 2004-12-31 只有点位、没有温度。
+    """
+    stamp = _now()
+    payload = [(r["date"], r.get("degree"), r.get("wind_all_a"),
+                "youzhiyouxing", stamp)
+               for r in rows if r.get("date")]
+    with conn:
+        conn.executemany(
+            "insert into market_temp_week(date,degree,wind_all_a,src,updated_at) "
+            "values(?,?,?,?,?) "
+            "on conflict(date) do update set degree=excluded.degree,"
+            "wind_all_a=excluded.wind_all_a,src=excluded.src,"
+            "updated_at=excluded.updated_at", payload)
+        _watermark(conn, "temp_week", rows)
     return len(payload)
 
 

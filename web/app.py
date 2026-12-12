@@ -1019,7 +1019,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             return render_template(
                 "trend.html", regime=db.regime(c, limit=None,
                                                 start=start, end=end),
-                turnover=trend_series.turnover_series(),
+                turnover=trend_series.week_payload(),
                 # 日线视图是**另一套口径**（252 交易日 / 地量 0.2%），
                 # 只给图用，不参与任何档位判定；拿不到时模板会把"日"置灰。
                 turnover_day=trend_series.day_series(),
@@ -1034,7 +1034,9 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         2015–2021，光有"最近 N 根"够不着，所以跟日视图一样开一个按窗口取数的口子。
         翻页时不重刷整页——滚动位置、当前周/日视图、表格的日期筛选都得留着。
 
-        口径与首屏那个 `trend_series.turnover_series()` 是**同一个函数**，不存在两套算法。
+        口径与首屏那个 `trend_series.week_payload()` 是**同一个函数**，不存在两套算法。
+        载荷里除了量能，还带着同窗口的全市场温度（`temperature` 键），
+        所以翻页后温度和换手率不会错位。
         参数脏了（非日期、起止颠倒、n 离谱）一律退回默认窗口，不给 500。
         """
         n = request.args.get("n", type=int) or trend_series.TURNOVER_WEEKS
@@ -1042,7 +1044,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         end = _iso_or_none(request.args.get("end"))
         if start and end and start > end:
             start, end = end, start
-        return jsonify(trend_series.turnover_series(n=n, start=start, end=end))
+        return jsonify(trend_series.week_payload(n=n, start=start, end=end))
 
     @app.route("/trend/day.json")
     def trend_day_json():

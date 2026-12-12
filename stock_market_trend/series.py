@@ -79,6 +79,14 @@ TURNOVER_DAY_DRY_LINE = 0.2
 位置才算地量"，不是简单按五分之一折算。只影响日视图，不影响任何判定。
 """
 
+#: 有知有行给全市场温度划的温带：0–30 低估、30–70 中估、70–100 高估。
+#:
+#: 这是**上游的定义**，不是本项目的判断阈值。温度只画在图上、不参与三路
+#: 判定，所以它属于展示口径，和 `TURNOVER_DAY_DRY_LINE` 一样留在本模块，
+#: 不进 `rules.py`。
+TEMP_BAND_LOW = 30
+TEMP_BAND_HIGH = 70
+
 WEEK_MAX_N = 2000
 """周线窗口一次最多画多少根（`start` + `end` 都给了时作上限）。
 
@@ -368,5 +376,76 @@ def day_series(n: int = TURNOVER_DAYS, db: str | Path | None = None,
     }
 
 
-__all__ = ["turnover_series", "day_series", "TURNOVER_WEEKS", "TURNOVER_DAYS",
-           "TURNOVER_DAY_WIN", "TURNOVER_DAY_DRY_LINE", "WEEK_MAX_N", "DAY_MAX_N"]
+def temperature_series(n: int = TURNOVER_WEEKS, db: str | Path | None = None,
+                       *, start: str | None = None,
+                       end: str | None = None) -> dict:
+    """全市场温度 + 万得全A，按**量能周线的同一批日期**对齐。
+
+    为什么按 `market_index_week` 的日期对齐：两张图共用一根 X 轴，温度必须和
+    换手率落在同一列。有知有行自己的周网格也是「周五或节前最后一个交易日」，
+    与东财周K 同源；但**春节、国庆那种被砍短的周它整周不记**（近 260 周里 16
+    周如此）。这里不猜、也不取最近值硬补：缺就是 `None`，前端 `spanGaps` 连
+    过去。把三周前的温度贴到本周，比留个缺口更失真。
+
+    读不到（还没跑过带温度的新版、表不存在、库打不开）→ 空壳，页面少画两条线，
+    不给 500；这与 `turnover_series()` 的容错是同一套约定。
+    """
+    empty = {"available": False, "weeks": [], "degree": [], "wind_all_a": [],
+             "n": 0, "band_low": TEMP_BAND_LOW, "band_high": TEMP_BAND_HIGH}
+
+    conn = _read(db)
+    if conn is None:
+        return empty
+    # 与 turnover_series() 用同一条下限：那边 n 会被 `TURNOVER_HEAVY_WIN`(52)
+    # 抬起，这边不跟着抬，`week_payload(n=3)` 就会给出 3 根温度配 5 根换手率
+    # ——两条线错位比缺数据更难发现。
+    n = max(rules.TURNOVER_HEAVY_WIN, min(int(n), WEEK_MAX_N))
+    try:
+        if not conn.execute(
+                "select 1 from sqlite_master where type='table' "
+                "and name='market_temp_week'").fetchone():
+            return empty
+        rows, offset, _, _ = _window(
+            conn, table="market_index_week", n=n, lookback=0,
+            start=start, end=end)
+        if not rows or offset >= len(rows):
+            return empty
+        dates = [str(r[0]) for r in rows][offset:]
+        # 全表 1000 行出头，整表读进内存比拼 260 个占位符干净，也不受
+        # SQLITE_MAX_VARIABLE_NUMBER 影响。
+        temp = {str(d): (deg, wa) for d, deg, wa in conn.execute(
+            "select date, degree, wind_all_a from market_temp_week")}
+    except sqlite3.Error:
+        return empty
+    finally:
+        conn.close()
+
+    degree, wind = [], []
+    for d in dates:
+        deg, wa = temp.get(d, (None, None))
+        degree.append(None if deg is None else int(deg))
+        wind.append(None if wa is None else round(float(wa), 2))
+    return {"available": any(x is not None for x in degree),
+            "weeks": dates, "degree": degree, "wind_all_a": wind,
+            "n": len(dates),
+            "band_low": TEMP_BAND_LOW, "band_high": TEMP_BAND_HIGH}
+
+
+def week_payload(n: int = TURNOVER_WEEKS, db: str | Path | None = None,
+                 today: str | None = None, *, start: str | None = None,
+                 end: str | None = None) -> dict:
+    """周视图的完整载荷 = 量能 + 温度叠加。
+
+    温度是同一根 X 轴上的另一条线，两者**必须来自同一个窗口**，否则翻页之后
+    温度和换手率会错位。合成一个 dict 是为了让首屏和 `/trend/week.json` 走同
+    一条路径：两处各拼一次，迟早漏一处——这个仓库已经为此付过学费。
+    """
+    out = turnover_series(n=n, db=db, today=today, start=start, end=end)
+    out["temperature"] = temperature_series(n=n, db=db, start=start, end=end)
+    return out
+
+
+__all__ = ["turnover_series", "day_series", "temperature_series", "week_payload",
+           "TURNOVER_WEEKS", "TURNOVER_DAYS",
+           "TURNOVER_DAY_WIN", "TURNOVER_DAY_DRY_LINE", "WEEK_MAX_N", "DAY_MAX_N",
+           "TEMP_BAND_LOW", "TEMP_BAND_HIGH"]

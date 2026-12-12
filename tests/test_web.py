@@ -2472,6 +2472,48 @@ class WeekWindowTest(WebCase):
         self.assertEqual(back["n"], 52)
         self.assertLess(back["latest"], head["first"])   # 紧邻不重叠
 
+    def test_week_json_carries_temperature(self):
+        """`/trend/week.json` 里的 `temperature` 必须和 `weeks` **逐日对齐**。
+
+        两张图共用一根 X 轴，错一位就是"温度画到了下一周"。上游缺周时留
+        `None`，这里一并钉住：不许拿最近值硬补。
+        """
+        import sqlite3
+        from stock_market_trend import series as webdb
+        path = _make_shared_db(60)
+        conn = sqlite3.connect(path)
+        try:
+            conn.execute(
+                "create table market_temp_week(date text primary key, "
+                "degree integer, wind_all_a real, src text, updated_at text)")
+            dates = [r[0] for r in conn.execute(
+                "select date from market_index_week order by date")]
+            # 掐掉最后一整周，模拟节前被砍短、上游整周没有记录的情况。
+            conn.executemany(
+                "insert into market_temp_week values(?,?,?,?,?)",
+                [(d, i % 100, 5000.0 + i, "youzhiyouxing", "2026-12-12")
+                 for i, d in enumerate(dates[:-1])])
+            conn.commit()
+            old = webdb.config.shared_db
+            webdb.config.shared_db = lambda explicit=None: Path(path)
+            try:
+                client = self.client()
+                out = client.get("/trend/week.json?n=52").get_json()
+                page = client.get("/trend").get_data(as_text=True)
+            finally:
+                webdb.config.shared_db = old
+        finally:
+            conn.close()
+            os.remove(path)
+        temp = out["temperature"]
+        self.assertEqual(temp["weeks"], [w["date"] for w in out["weeks"]])
+        self.assertEqual(temp["n"], out["n"])
+        self.assertIsNone(temp["degree"][-1])          # 缺的那周就是缺
+        self.assertEqual(temp["band_low"], 30)
+        self.assertEqual(temp["band_high"], 70)
+        self.assertIn('"temperature"', page)
+        self.assertIn("全市场温度", page)
+
 
 class TestExclude(WebCase):
     """选股页名称后的「排除」：本页灰显、其余页面不显示、随时能取消。

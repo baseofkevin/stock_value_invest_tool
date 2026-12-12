@@ -38,6 +38,10 @@
         翻过去（周线从 2015-03 起有 600 多根）。翻页只换"看哪一段"，不改判定口径：
         每根周线仍按它自己往前 52 周的中位数分档。
         这张图是<b>独立窗口</b>，不随下面的日期筛选变化。
+        上面还叠了两条<b>参考线</b>：<b>全市场温度</b>（有知有行口径，0–100 铺满图高，
+        <b>没有刻度</b>，低估/中估/高估按它自己的定义分色）和<b>万得全A</b>（右轴，
+        与沪深300 同为单位「点」）。温度与万得全A 都是<b>周频</b>，只在周视图出现，
+        且<b>不参与</b>本页任何档位判定。
       </p>
     </div>
     <div class="regime-when">
@@ -106,6 +110,11 @@
   <div class="turn-legend">
     <span><i class="ln"></i><b id="lgTurn">周换手率</b>（左轴）</span>
     <span><i class="ln price"></i><b id="lgPrice">沪深300 周收盘</b>（右轴）</span>
+    <span data-week-only><i class="ln wind"></i><b id="lgWind">万得全A</b>（右轴）</span>
+    <span data-week-only><i class="ln temp"></i><b id="lgTemp">全市场温度</b>（无刻度）</span>
+    <span data-week-only><i class="band low"></i>低估 0–30</span>
+    <span data-week-only><i class="band mid"></i>中估 30–70</span>
+    <span data-week-only><i class="band high"></i>高估 70–100</span>
     <span><i class="dash dry"></i>地量线 <b id="lgDry">{{ turnover.dry_line }}</b>%（固定，≤ 即地量）</span>
     <span><i class="dash cool"></i>缩量线（中位 ×0.9，当前 <b id="lgLow">{{ turnover.low_line }}</b>%）</span>
     <span><i class="dash warm"></i>放量线（中位 ×1.1，当前 <b id="lgHigh">{{ turnover.high_line }}</b>%）</span>
@@ -542,6 +551,226 @@
     }
   };
 
+  // —— 温带底色。温度没有刻度，所以这里**不碰右轴**（y1 仍是沪深300 的价格刻度）：
+  // 只用隐藏的 y2（0–100）把 0–30 / 30–70 / 70–100 映射成绘图区底部 30% /
+  // 中间 40% / 顶部 30%——窗口怎么翻、价格怎么缩放，色块高度都不动。
+  // 画在 beforeDraw（网格线之下）：网格是读数值用的，不该被底色盖住。
+  const tempBands = {
+    id: 'tempBands',
+    beforeDraw: function(c, args, opts){
+      if (!opts || !opts.enabled) return;
+      const a = c.chartArea, ctx = c.ctx, y = c.scales.y2;
+      if (!a || !y) return;
+      // 三色要**能互相区分**：绿 / 黄 / 红，中间那档用偏黄的琥珀而不是
+      // 橙（橙和红在浅色底上几乎分不开）。
+      const segs = [
+        [0, opts.low, 'rgba(16,185,129,.13)'],
+        [opts.low, opts.high, 'rgba(250,204,21,.22)'],
+        [opts.high, 100, 'rgba(239,68,68,.14)']
+      ];
+      ctx.save();
+      segs.forEach(function(s){
+        const p1 = y.getPixelForValue(s[1]), p2 = y.getPixelForValue(s[0]);
+        const top = Math.max(a.top, Math.min(p1, p2));
+        const bot = Math.min(a.bottom, Math.max(p1, p2));
+        if (bot <= top) return;
+        ctx.fillStyle = s[2];
+        ctx.fillRect(a.left, top, a.width, bot - top);
+      });
+      ctx.beginPath();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(71,85,105,.45)';
+      ctx.lineWidth = 1;
+      [opts.low, opts.high].forEach(function(v){
+        const py = y.getPixelForValue(v);
+        if (py < a.top || py > a.bottom) return;
+        ctx.moveTo(a.left, py);
+        ctx.lineTo(a.right, py);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+  };
+
+  // —— 曲线上的名字标签。四条主线在右端会挤成一团，光靠图例要来回对色；
+  // 这里把名字直接贴在各自末端。难点是**几个末值常常几乎同高**（换手率、
+  // 沪深300、万得全A、温度在这个窗口里都落在图中部）：先按真实 y 排序，再以
+  // 16px 为最小间距往下推，底部溢出就整体上提，最后在右边缘画一小段同色引线
+  // 把标签接回它的真实末值——不这么做就会出现"标签写着 A、线却是 B"。
+  // —— 曲线名字标签。图例要来回对色，所以直接在图上标；但**标签不压在曲线上**：
+  // 每条线先找一个"最孤单"的点当锚点（离其它线最远），再在它周围试一圈位置，
+  // 挑一块没有数据点、没有断崖标记、也不压别的标签的空地，画一条细箭头指回锚点。
+  // 都找不到理想位置时退而求其次选"压得最少、离得最近"的那块。
+  const lineLabels = {
+    id: 'lineLabels',
+    afterDatasetsDraw: function(c){
+      const a = c.chartArea, ctx = c.ctx, xa = c.scales.x;
+      if (!a || !xa) return;
+      const NAME = function(label){
+        if (label.indexOf('沪深300') === 0) return {text: '沪深300', color: '#111827'};
+        if (label === '万得全A') return {text: '万得全A', color: '#0e7490'};
+        if (label === '全市场温度') return {text: '温度', color: '#dc2626'};
+        if (label.indexOf('换手率') >= 0) return {text: '换手率', color: '#1d4ed8'};
+        return null;
+      };
+      const curves = [];
+      c.data.datasets.forEach(function(ds, di){
+        const nm = NAME(ds.label);
+        if (nm) curves.push({text: nm.text, color: nm.color, di: di});
+      });
+      if (!curves.length) return;
+
+      const n = c.data.labels.length;
+      const pxOf = function(i){ return xa.getPixelForValue(i); };
+      const pyOf = function(ds, i){
+        const ax = c.scales[ds.yAxisID] || c.scales.y;
+        return ax.getPixelForValue(ds.data[i]);
+      };
+
+      // 所有可见点：标签要落在"没有点"的地方，所以先把它们收进来。
+      const pts = [];
+      c.data.datasets.forEach(function(ds){
+        const ax = c.scales[ds.yAxisID] || c.scales.y;
+        for (let i = 0; i < ds.data.length; i++){
+          const v = ds.data[i];
+          if (v === null || v === undefined) continue;
+          pts.push({x: xa.getPixelForValue(i), y: ax.getPixelForValue(v)});
+        }
+      });
+      // 断崖标记也占地方。
+      const cliffs = (c.options.plugins.cliffNotes || {}).items || [];
+      const turn = c.data.datasets.filter(function(d){
+        return d.yAxisID === 'y' && d.fill === true;
+      })[0];
+      const blockers = [];
+      if (turn) {
+        cliffs.forEach(function(nn){
+          const i = c.data.labels.indexOf(String(nn.date).slice(2));
+          if (i < 0) return;
+          const py = pyOf(turn, i);
+          blockers.push({x: pxOf(i), y: (py - 20 >= a.top + 11) ? py - 20 : py + 20});
+        });
+      }
+
+      ctx.save();
+      ctx.font = '600 11px -apple-system,BlinkMacSystemFont,"Segoe UI",' +
+                 '"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif';
+      const H = 18, PAD = 9, DOTW = 9;
+      const widthOf = function(s){ return ctx.measureText(s).width + PAD * 2 + DOTW; };
+
+      const boxes = [];
+      const placed = [];
+      curves.forEach(function(cv){
+        const ds = c.data.datasets[cv.di];
+        // 1) 锚点：这段线上离其它线最远的点（太靠两端的不选，箭头容易出界）
+        const lo = Math.floor(n * 0.28), hi = Math.floor(n * 0.9);
+        let anchor = null;
+        for (let i = lo; i <= hi; i++){
+          const v = ds.data[i];
+          if (v === null || v === undefined) continue;
+          const x = pxOf(i), y = pyOf(ds, i);
+          if (!isFinite(x) || !isFinite(y)) continue;
+          let d = 1e9;
+          curves.forEach(function(o){
+            if (o.di === cv.di) return;
+            const od = c.data.datasets[o.di];
+            if (od.data[i] === null || od.data[i] === undefined) return;
+            d = Math.min(d, Math.abs(pyOf(od, i) - y));
+          });
+          if (!anchor || d > anchor.d) anchor = {i: i, x: x, y: y, d: d};
+        }
+        if (!anchor) return;
+        const w = widthOf(cv.text);
+
+        // 2) 在锚点周围试一圈；bad 里"有点"最贵（100/个），其次是压到别的标签
+        const offs = [
+          [-70,-46],[70,-46],[-70,46],[70,46],
+          [-100,-20],[100,-20],[-100,20],[100,20],
+          [-40,-70],[40,-70],[-40,70],[40,70],
+          [-130,-60],[130,-60],[-130,60],[130,60],
+          [-160,0],[160,0],[0,-85],[0,85]
+        ];
+        let pick = null;
+        offs.forEach(function(o){
+          const x1 = anchor.x + o[0] - w / 2, y1 = anchor.y + o[1] - H / 2;
+          const r = {x1: x1, y1: y1, x2: x1 + w, y2: y1 + H};
+          if (r.x1 < a.left + 3 || r.x2 > a.right - 3 ||
+              r.y1 < a.top + 3 || r.y2 > a.bottom - 3) return;
+          let bad = 0;
+          for (let k = 0; k < pts.length; k++){
+            const p = pts[k];
+            if (p.x > r.x1 - 5 && p.x < r.x2 + 5 &&
+                p.y > r.y1 - 5 && p.y < r.y2 + 5) bad += 100;
+          }
+          blockers.forEach(function(b){
+            if (b.x > r.x1 - 9 && b.x < r.x2 + 9 &&
+                b.y > r.y1 - 9 && b.y < r.y2 + 9) bad += 400;
+          });
+          boxes.forEach(function(b){
+            if (r.x1 < b.x2 + 4 && r.x2 > b.x1 - 4 &&
+                r.y1 < b.y2 + 4 && r.y2 > b.y1 - 4) bad += 5000;
+          });
+          const cost = bad + Math.abs(o[0]) * 0.6 + Math.abs(o[1]) * 0.9;
+          if (!pick || cost < pick.cost) pick = {r: r, cost: cost};
+        });
+        if (!pick) {          // 图太小、实在放不下：退回贴右边缘，至少名字还在
+          const x2 = a.right - 5, x1 = x2 - w;
+          const y = Math.min(Math.max(anchor.y, a.top + H), a.bottom - H);
+          pick = {r: {x1: x1, y1: y - H / 2, x2: x2, y2: y + H / 2}};
+        }
+        boxes.push(pick.r);
+        placed.push({text: cv.text, color: cv.color, r: pick.r,
+                     ax: anchor.x, ay: anchor.y});
+      });
+
+      placed.forEach(function(it){
+        const r = it.r, cx = (r.x1 + r.x2) / 2, cy = (r.y1 + r.y2) / 2;
+        // 3) 箭头：从盒子边缘指到锚点（锚点就在曲线上）
+        const dx = it.ax - cx, dy = it.ay - cy;
+        const tx = (r.x2 - r.x1) / 2 / (Math.abs(dx) || 1e-6);
+        const ty = (r.y2 - r.y1) / 2 / (Math.abs(dy) || 1e-6);
+        const t = Math.min(tx, ty);
+        const sx = cx + dx * t, sy = cy + dy * t;
+        const ang = Math.atan2(it.ay - sy, it.ax - sx);
+        const ex = it.ax - Math.cos(ang) * 3, ey = it.ay - Math.sin(ang) * 3;
+        ctx.globalAlpha = 0.8;
+        ctx.strokeStyle = it.color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = it.color;
+        ctx.beginPath();
+        ctx.moveTo(it.ax, it.ay);
+        ctx.lineTo(it.ax - Math.cos(ang - 0.42) * 6, it.ay - Math.sin(ang - 0.42) * 6);
+        ctx.lineTo(it.ax - Math.cos(ang + 0.42) * 6, it.ay - Math.sin(ang + 0.42) * 6);
+        ctx.closePath();
+        ctx.fill();
+
+        // 盒子
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(r.x1, r.y1, r.x2 - r.x1, r.y2 - r.y1, 4);
+        else ctx.rect(r.x1, r.y1, r.x2 - r.x1, r.y2 - r.y1);
+        ctx.fillStyle = 'rgba(255,255,255,.95)';
+        ctx.fill();
+        ctx.globalAlpha = 0.55;
+        ctx.strokeStyle = it.color;
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.beginPath();
+        ctx.arc(r.x1 + PAD - 2, cy, 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = it.color;
+        ctx.fill();
+        ctx.fillStyle = it.color;
+        ctx.textBaseline = 'middle';
+        ctx.fillText(it.text, r.x1 + PAD + DOTW - 2, cy + 0.5);
+      });
+      ctx.restore();
+    }
+  };
+
   function build(v){
     const T = v.T;
     const pts = v.pts;
@@ -560,6 +789,19 @@
     const low = series(T.low_series, T.low_line);
     const high = series(T.high_series, T.high_line);
     const heavy = series(T.heavy_series, T.heavy_line);
+    // —— 温度叠加。只在周视图、且这一屏真有温度时才画：
+    //    * 温度**没有刻度**：y2 是一根隐藏轴（min 0 / max 100），0° 贴底、100° 贴顶，
+    //      所以温带色块永远落在固定高度，不会跟着右轴价格缩放上下漂；
+    //    * 右轴（y1）仍是沪深300 的点位刻度；万得全A 也画在 y1 上（同为单位「点」）；
+    //    * 日视图没有这条序列（`T.temperature` 不存在）→ 自动不画，不做插值。
+    const TT = T.temperature || null;
+    const hasTemp = !!(TT && TT.available && TT.degree
+                       && TT.degree.length === pts.length);
+    const hasWind = !!(TT && TT.wind_all_a
+                       && TT.wind_all_a.length === pts.length
+                       && TT.wind_all_a.some(function(x){ return x !== null; }));
+    const degree = hasTemp ? TT.degree : null;
+    const wind = hasWind ? TT.wind_all_a : null;
     const kind = function(x, i){
       if (i === partIdx) return 'partial';
       if (x <= T.dry_line) return 'dry';
@@ -592,10 +834,10 @@
     if (hasPrice) {
       sets.push(
         {label: '沪深300 ' + v.unit + '收盘', data: price, yAxisID: 'y1',
-         borderColor: '#dc2626', borderWidth: 1.8, fill: false, tension: 0.2,
+         borderColor: '#111827', borderWidth: 1.8, fill: false, tension: 0.2,
          spanGaps: true,
          pointRadius: function(c){ return c.dataIndex === lastIdx ? 4 : 0; },
-         pointBackgroundColor: '#dc2626', pointBorderColor: '#fff', pointBorderWidth: 1});
+         pointBackgroundColor: '#111827', pointBorderColor: '#fff', pointBorderWidth: 1});
     }
     sets.push(
         {label: v.unit + '换手率', data: vals, yAxisID: 'y',
@@ -622,19 +864,45 @@
         {label: '天量线', data: heavy, yAxisID: 'y', borderColor: '#b45309', borderWidth: 1,
          borderDash: [5, 4], pointRadius: 0, fill: false, spanGaps: true});
 
+    // 先价格、后温度：Chart.js 按数组顺序叠，温度画在最上层才不会被四条线埋掉。
+    if (hasWind) {
+      // 实线 + 青色：沪深300 是红、换手率是蓝、温度是近黑，万得全A 再占一族，
+      // 四条线在浅色温带上都分得开。
+      sets.push({label: '万得全A', data: wind, yAxisID: 'y1',
+                 borderColor: '#0e7490', borderWidth: 1.6,
+                 pointRadius: 0, fill: false, spanGaps: true, tension: 0.2});
+    }
+    if (hasTemp) {
+      // 温度用红、沪深300 用近黑：红色落在黄/绿温带上比近黑更跳，且离
+      // 天量线的深橙（#b45309）足够远，不会看混。
+      sets.push({label: '全市场温度', data: degree, yAxisID: 'y2',
+                 borderColor: '#dc2626', borderWidth: 2.0,
+                 pointRadius: 0, fill: false, spanGaps: true, tension: 0.15});
+    }
+
     return {
       type: 'line',
-      plugins: [cliffNotes],              /* 断崖标签：只在周视图给 items，日视图空着不画 */
+      plugins: [tempBands, lineLabels, cliffNotes],  /* 温带底色 / 曲线名字 / 断崖标签 */
       data: {labels: labels, datasets: sets},
       options: {
         responsive: true, maintainAspectRatio: false,
         interaction: {mode: 'index', intersect: false},
         plugins: {
           legend: {display: false},
+          tempBands: {enabled: hasTemp,
+                      low: TT ? TT.band_low : 30,
+                      high: TT ? TT.band_high : 70},
           cliffNotes: {items: v.unit === '周' ? activeCliff() : []},
           tooltip: {callbacks: {
             title: function(items){ return pts[items[0].dataIndex].date + ' 那' + v.unit; },
             label: function(c){
+              if (c.dataset.label === '万得全A') return '万得全A ' + money(c.parsed.y);
+              if (c.dataset.label === '全市场温度') {
+                const v = c.parsed.y;
+                const lo = TT.band_low, hi = TT.band_high;
+                const band = v < lo ? '低估' : (v < hi ? '中估' : '高估');
+                return '全市场温度 ' + v + '°（' + band + '）';
+              }
               if (c.dataset.yAxisID === 'y1') return '沪深300 ' + money(c.parsed.y);
               return c.dataset.label + ' ' + c.parsed.y.toFixed(2) + '%';
             },
@@ -670,10 +938,12 @@
           y: {beginAtZero: true, suggestedMax: yMax, grid: {color: '#eef2f7'},
               ticks: {color: '#6b778c', font: {size: 11},
                       callback: function(x){ return x + '%'; }}},
-          y1: hasPrice
+          // 温度没有刻度：这根轴只为把 0–100 映射到绘图区高度，不显示。
+          y2: {display: false, min: 0, max: 100},
+          y1: (hasPrice || hasWind)
               ? {position: 'right', beginAtZero: false, grace: '10%',
                  grid: {drawOnChartArea: false},
-                 ticks: {color: '#dc2626', font: {size: 11}, maxTicksLimit: 6,
+                 ticks: {color: '#6b778c', font: {size: 11}, maxTicksLimit: 6,
                          callback: function(x){ return money(x); }}}
               : {display: false},
           x: {grid: {display: false},
@@ -698,12 +968,27 @@
     set('lgLow', T.low_line === null ? '—' : Number(T.low_line).toFixed(d));
     set('lgHigh', T.high_line === null ? '—' : Number(T.high_line).toFixed(d));
     set('lgHeavy', T.heavy_line === null ? '—' : Number(T.heavy_line).toFixed(d));
+    // 温度没有刻度，图例上直接给窗口内**最后一个有值**的周，别拿缺周当 0。
+    const TT = T.temperature || null;
+    if (TT && TT.available) {
+      let last = null;
+      for (let i = TT.degree.length - 1; i >= 0; i--) {
+        if (TT.degree[i] !== null) { last = TT.degree[i]; break; }
+      }
+      if (last !== null) set('lgTemp', '全市场温度 ' + last + '°');
+    }
     const note = document.getElementById('turnNote');
     if (note) note.innerHTML = v.note;
   }
 
   function render(next){
     mode = next;
+    // 温度与万得全A 是周频数据、只在周视图画；切到日视图时图例也得跟着收起，
+    // 否则会出现"图例上有、图上没有"的错位（这个仓库为类似的错位踩过坑）。
+    // 不能用 `hidden` 属性：`.turn-legend span{display:inline-flex}` 会盖掉它。
+    document.querySelectorAll("[data-week-only]").forEach(function(el){
+      el.style.display = (next === "week") ? "" : "none";
+    });
     // 两张图都是"窗口"：周视图用 weekT（默认最近 260 周，可前后翻），
     // 日视图用 dayT（默认最近 250 个交易日，同样可翻）。
     const v = next === 'day' ? dayView() : weekView();

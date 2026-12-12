@@ -72,6 +72,7 @@ python3 -m stock_market_trend --quiet                      # 不打印 4 行抓�
 | `shared.db` | `market_index_day` | 一天一行 | 沪深300 日K + **日换手率**（只给看板画日线） |
 | `shared.db` | `market_index_perf` | 一天一行 | 中证官方 收盘 + 滚动PE（`pe_ttm`）+ 样本数 |
 | `shared.db` | `market_macro` | 一天一行 | `series` = `bond10y` / `below_na` |
+| `shared.db` | `market_temp_week` | 一周一行 | 全市场温度 0–100 + 万得全A 收盘（<b>只画不判</b>） |
 | `results.db` | `market_regime` | 一次运行一行 | 三路的状态、分位、四条线快照 + 整份 `payload` |
 
 前三表的 `symbol` 固定写 `sh000300`；`market_macro` 用 `series` 区分两条宏观序列，
@@ -88,7 +89,7 @@ python3 -m stock_market_trend --quiet                      # 不打印 4 行抓�
 写完之后会调 `_drop_older_in_week()`，把最新一根所在 ISO 周里更早的行清掉。
 
 写 raw 的同时顺手登记 `watermark`（`domain='market'`，`scope` = `index_week` /
-`index_day` / `index_perf` / `bond10y` / `below_na`），这样 `stock_data_fetch` 的
+`index_day` / `index_perf` / `bond10y` / `below_na` / `temp_week`），这样 `stock_data_fetch` 的
 `doctor` 免费获得一份新鲜度体检，不必另写一套。
 
 ## 四个上游与各自的坑
@@ -298,19 +299,39 @@ python3 -m stock_market_trend --date 2026-06-22
 日K 抓取失败**不进 `stale`**：它只影响日线视图的新鲜度，三路结论一个字都不会变，
 把它算进去会让页面横幅谎报"部分数据沿用上次"。
 
+### 温度叠加（有知有行，只画不判）
+
+周视图上还叠了**全市场温度**（0–100）与**万得全A**，来自有知有行
+`/data/market` 页面。`run.py all` 每次顺带抓一次（第 5 路，
+`_archive_temperature()` → `shared.db.market_temp_week`）。三条边界：
+
+1. **温度没有刻度**。`trend.html` 给它一根隐藏轴 `y2`（`display:false`，0–100）：
+   0° 贴绘图区底部、100° 贴顶部，所以 0–30 / 30–70 / 70–100 三段底色永远落在
+   固定高度；右轴 `y1` 仍是点位的价格刻度，不被温度带偏。
+2. **万得全A 与沪深300 共用右轴**（同为单位「点」），右轴区间会因此变宽；
+   不另开第三根轴是刻意的——两条价格线各自缩放更容易被误读成"谁高谁低"。
+3. **按日期精确对齐、缺周留空**。有知有行的周网格与东财周K 同源（周五 / 节前
+   最后交易日），但春节、国庆那种被砍短的周它**整周没有记录**（近 260 周里
+   16 周）。`temperature_series()` 与 `market_index_week` 逐日对齐，缺的就是
+   `None`，前端 `spanGaps` 连过去；不取最近值硬补。
+
+温度、万得全A 都**不进** `rules.judge()`，也不影响 `stale`：抓不到只意味着图上
+少两条线，`run.py all` 照常跑完。日视图不画它们（周频数据画成日线是造假）。
+
 ## 降级与失败语义
 
 这是原件层存在的意义：**不让一个 403 把整份周报拖没**。
 
-先分清「五个抓取」和「三路结论」——它们不是一一对应的：
+先分清「六个抓取」和「三路结论」——它们不是一一对应的：
 
-| 抓取（5 个，有进度行） | 喂给哪一路结论 |
+| 抓取（6 个，有进度行） | 喂给哪一路结论 |
 |---|---|
 | ① 沪深300 周K | **趋势 + 情绪**（量能档位要周换手率） |
 | ② 沪深300 滚动PE | 赔率（分子） |
 | ③ 10 年国债 | 赔率（分母） |
 | ④ 全A破净率 | 情绪（情绪状态） |
-| ⑤ 沪深300 日K | **不喂任何结论**，只给看板画日线视图 |
+| ⑤ 全市场温度（有知有行） | **不喂任何结论**，只给 /trend 叠图 |
+| ⑥ 沪深300 日K | **不喂任何结论**，只给看板画日线视图 |
 
 所以周K 那一路挂了，是"趋势 + 量能档位"一起受影响；破净率挂了只影响"情绪状态"，
 量能档位照常。
@@ -332,9 +353,9 @@ python3 -m stock_market_trend --date 2026-06-22
 `stale = any(s1, s2, s3, s4)`。注意判定条件是 `bool(rows) and not recompute`：
 `--recompute` 本来就不联网，读库是它的正常工作方式，不算降级。
 
-**第 ⑤ 路（日K）不在 `stale` 里**。它不喂任何结论，挂了最多让看板的日线视图停在
-旧数据上，三路判断一个字都不会变；算进去只会让页面横幅谎报"部分数据沿用上次"。
-它的失败只在 stderr 留一行，退出码不受影响。
+**第 ⑤ 路（温度）与第 ⑥ 路（日K）都不在 `stale` 里**。它们不喂任何结论，挂了
+最多让图上少两条线 / 日线视图停在旧数据上，三路判断一个字都不会变；算进去只会
+让页面横幅谎报"部分数据沿用上次"。失败只在 stderr 留一行，退出码不受影响。
 
 三路全空时的告警会顺手报出最早的原件日期，方便判断是"库是空的"还是"基准日太早"：
 
@@ -376,7 +397,7 @@ python3 -m stock_market_trend --date 2026-06-22
 `insert or replace`，按 `date` 覆盖。看板读的是"每个基准日当时的判断"，
 跟 `run` 表按次记录的语义**不一样**。
 
-### `shared.db` 四张 raw 表
+### `shared.db` 五张 raw 表
 
 ```sql
 market_index_week(symbol, date, open, high, low, close, volume, amount,
@@ -385,10 +406,15 @@ market_index_day (symbol, date, open, high, low, close, volume, amount,
                   turnover, pct_chg, src, updated_at)   -- 同上，日频
 market_index_perf(symbol, date, close, pe_ttm, sample_size, src, updated_at)
 market_macro(series, date, value, extra, src, updated_at)
+market_temp_week(date, degree, wind_all_a, src, updated_at)  -- 有知有行，周频
 ```
 
-四张表都 `WITHOUT ROWID`（主键就是全部索引，省一次 B 树）。`src` 记
-`eastmoney` / `csindex` / `legulegu`，`updated_at` 是写入时刻。
+五张表都 `WITHOUT ROWID`（主键就是全部索引，省一次 B 树）。`src` 记
+`eastmoney` / `csindex` / `legulegu` / `youzhiyouxing`，`updated_at` 是写入时刻。
+
+`market_temp_week` 与另外四张的写法有一处不同：**每次都把 22 年全量重写**，
+不是只追加最新一周。温度是第三方用全市场 PE/PB 重算的分位，上游会回溯修订
+历史值；只追加会让新旧口径混在一张表里。一次请求 1000 行，不值得省。
 
 ## CLI 全参数
 
@@ -409,11 +435,12 @@ market_macro(series, date, value, extra, src, updated_at)
 进度行是给 `run.py` 的进度条认的格式（`[n/m]` 开头），独立运行时它就是个序号：
 
 ```text
-[1/5] 沪深300 周K
-[2/5] 沪深300 滚动PE
-[3/5] 10年国债
-[4/5] 全A破净率
-[5/5] 沪深300 日K（看板日线视图）
+[1/6] 沪深300 周K
+[2/6] 沪深300 滚动PE
+[3/6] 10年国债
+[4/6] 全A破净率
+[5/6] 全市场温度（看板叠加）
+[6/6] 沪深300 日K（看板日线视图）
 ```
 
 ### 摘要长什么样

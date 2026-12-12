@@ -20,13 +20,16 @@
 
 **判据**：把库删掉，这些数据能不能从上游原样再拿一次？能 → 原件库。
 
-现在是 **19 张表**：
+现在是 **20 张表**：
 
 * 13 张由数据层建（`stock` / `kline` / `finance` / `finance_revision` / `dividend` /
   `valuation` / `quote` / `snapshot` / `scan` / `coverage` / `watermark` / `meta` /
   `annotation`）；
-* 6 张由两个旁路包写（`price` / `index_price` / `market_index_day` /
-  `market_index_week` / `market_index_perf` / `market_macro`）。
+* 7 张由两个旁路包写（`price` / `index_price` / `market_index_day` /
+  `market_index_week` / `market_index_perf` / `market_macro` / `market_temp_week`）。
+
+> `market_temp_week` 是全市场温度（有知有行页面，周频），只给 `/trend` 叠图，
+> 不参与任何判定。它同样属于「删了能从上游再拿一次」的原件，所以放原件库。
 
 `coverage` / `watermark` / `meta` 严格说不是"上游给的"，是**取数过程的账本**
 （覆盖到哪、取到几点、换过源没有）。它们放在原件库是因为它们只对原件有意义，

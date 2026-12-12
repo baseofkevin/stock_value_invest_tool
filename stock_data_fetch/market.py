@@ -18,14 +18,14 @@
 * 它们的数据**不进个股的覆盖口径**。「某一天的全市场横截面」和「一只票的某段区间」
   是两种形状，`coverage` 表的 `fp` 指纹、洞的判定、`verdict` 全部按后者设计；
   硬塞进去只会得到一张对不上的覆盖表。
-* 它们的请求量小到不需要节流：横截面一天 6 个请求，大势一周 5 个。
+* 它们的请求量小到不需要节流：横截面一天 6 个请求，大势一周 6 个。
   `throttle` 的令牌桶是为「几百批 × 几千行」设计的，给它 6 个请求等于纯开销。
 * 它们不该被 `schema` 版本闸卡住。数据层升 schema 要删库重建，而这两个包的数据
   是「一天一份」的横截面，删了就补不回来（横截面是当期快照，历史不重发）。
 
 所以这里只提供 `fetch_*` 函数：**取回行，不写库**。写库留在各自包里。
 
-## 五个上游
+## 六个上游
 
 | 函数 | 上游 | 给谁用 |
 |---|---|---|
@@ -34,9 +34,10 @@
 | `index_perf` | 中证 `index-perf` | 大势的滚动 PE（ERP 的分子） |
 | `bond10y` | 东财 `RPTA_WEB_TREASURYYIELD` | ERP 的分母 |
 | `below_na` | 乐咕破净统计 | 情绪那一路 |
+| `market_temperature` | 有知有行 `/data/market` 页面 | `/trend` 叠加的全市场温度（只画，不判定） |
 | `market_snapshot` / `market_one` | 东财 `RPT_VALUEANALYSIS_DET` | 冷热极点的全市场横截面 |
 
-## 四个必须知道的边界
+## 五个必须知道的边界
 
 1. **中证滞后一到两个交易日**（2026-11-20 实测：东财已有 11-20 收盘，中证最新 11-19）。
    所以结果行里的 `data_asof` 取「最旧的那一路」，页面照实标「数据截至」。
@@ -50,6 +51,11 @@
    非交易日同样为空——都不是接口坏了，`market_snapshot` 返回空列表，
    由调用方决定报错还是换一天。**别把它当成 `SourceError`**，那样有人会去改
    `reportName`，改完仍然为空。
+5. **全市场温度抓的是页面，不是它的 API**。有知有行的 `robots.txt` 对 `/data/`
+   是 `Allow: /`、对 `/api/` 是 `Disallow`，所以 `market_temperature` 解析的是
+   `/data/market` 服务端渲染进 `data-history` 属性的 JSON，不碰接口。站点声明
+   没有公开开发者 API，引用要标注「有知有行」+ 原 URL。页面改版时这个属性会
+   消失 → 抛 `SourceError`，调用方降级成「图上沿用旧数据」，不阻断 `run.py all`。
 """
 
 from __future__ import annotations
@@ -57,8 +63,10 @@ from __future__ import annotations
 from .clock import market_today
 
 import datetime as dt
+import html
 import http.client
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -438,7 +446,55 @@ def below_na(market: str = "1") -> list[dict]:
     return rows
 
 
-# ---------------------------------------------------------------- 5. 全市场横截面
+# ---------------------------------------------------------------- 5. 全市场温度
+
+TEMP_URL = "https://youzhiyouxing.cn/data/market"
+TEMP_REFERER = "https://youzhiyouxing.cn/"
+
+_TEMP_PANEL = 'id="panel-market-temp-history"'
+"""这页有三块同构面板（全市场 / 指数 / 中债），只认第一块，免得以后抓错。"""
+
+_TEMP_HISTORY = re.compile(r'data-history="([^"]*)"')
+"""温度序列就写在这个属性里（HTML 转义过的 JSON 数组），不是 XHR 拉的。"""
+
+
+def market_temperature(*, get=None) -> list[dict]:
+    """全市场温度（有知有行，周频，2004-12-31 起）+ 万得全A 收盘。
+
+    **抓的是页面，不是它的 API**：`robots.txt` 里 `/api/` 是 Disallow，
+    `/data/market` 是 Allow。温度是服务端渲染进 `data-history` 的一段 JSON
+    （HTML 转义过），一次 GET 拿全 22 年，不跑 JS、不登录、不要 token。
+
+    返回 `degree`（0–100）与 `wind_all_a`（点）。**这是第三方口径**：用全市场
+    PE/PB 算的分位，本项目不复现、也不拿它做任何判定，只给 `/trend` 叠图。
+
+    缺温度的周（春节/国庆那种被砍短的周它会整周不记）在这里**保留原样**——
+    不取最近值硬补，对齐是 `series.temperature_series()` 的事。
+    """
+    body = (get or _get_text)(TEMP_URL, referer=TEMP_REFERER)
+    at = body.find(_TEMP_PANEL)
+    m = _TEMP_HISTORY.search(body, at if at >= 0 else 0)
+    if m is None:
+        raise SourceError("有知有行页面里找不到 data-history（页面可能改版）")
+    try:
+        data = json.loads(html.unescape(m.group(1)))
+    except (TypeError, ValueError) as e:
+        raise SourceError(f"全市场温度的 data-history 不是合法 JSON：{e}") from e
+    rows: dict[str, dict] = {}
+    for item in data if isinstance(data, list) else []:
+        day = _date(item.get("date"))
+        if day is None:
+            continue
+        deg = _num(item.get("degree"))
+        rows[day] = {"date": day,
+                     "degree": None if deg is None else int(round(deg)),
+                     "wind_all_a": _num(item.get("close"))}
+    if not rows:
+        raise SourceError("有知有行全市场温度为空")
+    return [rows[d] for d in sorted(rows)]
+
+
+# ---------------------------------------------------------------- 6. 全市场横截面
 
 DATA_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 DATA_REFERER = "https://data.eastmoney.com/"

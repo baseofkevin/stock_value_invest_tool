@@ -34,7 +34,11 @@ bond10y = _m.bond10y
 #: 全A破净股家数 / 总数。
 below_na = _m.below_na
 
+#: 全市场温度（有知有行，周频）。**只给 /trend 叠图画，不参与任何判定。**
+market_temperature = _m.market_temperature
+
 #: 兼容旧调用点的常量。`DAY_LIMIT` 现在是 `market.DAY_LIMIT`。
 DAY_LIMIT = _m.DAY_LIMIT
 
-__all__ = ["hs300_week", "hs300_day", "hs300_perf", "bond10y", "below_na", "DAY_LIMIT"]
+__all__ = ["hs300_week", "hs300_day", "hs300_perf", "bond10y", "below_na",
+           "market_temperature", "DAY_LIMIT"]

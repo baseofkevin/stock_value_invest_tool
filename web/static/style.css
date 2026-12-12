@@ -860,7 +860,14 @@ table.grid td .quote-link{white-space:nowrap;font-size:12px}
 .turn-legend span{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .turn-legend b{font-weight:500;color:var(--ink);font-variant-numeric:tabular-nums}
 .turn-legend .ln{width:16px;height:2px;background:var(--info);border-radius:1px}
-.turn-legend .ln.price{background:#dc2626}
+.turn-legend .ln.price{background:#111827}
+.turn-legend .ln.wind{background:#0e7490}
+.turn-legend .ln.temp{background:#dc2626}
+/* 温带色块示例：与画布上的三段底色同一组 rgba，图例只做对照。 */
+.turn-legend .band{width:14px;height:9px;border-radius:2px}
+.turn-legend .band.low{background:rgba(16,185,129,.30)}
+.turn-legend .band.mid{background:rgba(250,204,21,.48)}
+.turn-legend .band.high{background:rgba(239,68,68,.32)}
 .turn-legend .dash{width:16px;height:0;border-top:2px dashed}
 .turn-legend .dash.dry{border-color:var(--good)}
 .turn-legend .dash.cool{border-color:var(--ok-line);border-top-style:dotted}

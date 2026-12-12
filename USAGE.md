@@ -420,6 +420,11 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 ./run.py gettrend --recompute           # 只读 shared.db 原件重算，不取数
 ```
 
+`gettrend` / `all` 会顺带抓第 5 路：**全市场温度**（有知有行 `/data/market`
+页面，周频 2004 起）与万得全A，只写 `shared.db.market_temp_week` 给 `/trend`
+叠图，**不进三路判定、不影响 `stale`**。抓不到只告警、沿用库里旧数据，
+不会让整条 `all` 失败。
+
 > `--recompute` 的含义是「**不取四路数据**」，不是「完全离线」：日历过期时
 > `run.py` 仍会先跑一次 `build_calendar`（工作日），没有日历则直接退 4。
 > 真正会联网的是那一步，不是大势本身。
