@@ -56,6 +56,9 @@
        href="{{ url_for('growth_season', period=s.period) }}"
        title="报告期末 {{ s.period }} · 披露截止 {{ s.period|deadline }} · 判定于 {{ s.judged_at|clock }}">
       <b>{{ s.period[:4] }}年{{ kinds[s.period[5:]] }}</b>
+      {% if s.n_scanned is not none %}
+      <span title="shared.db.stock 全市场 {{ s.n_market }} 只；剔除金融/ST/退市后实际扫描 {{ s.n_scanned }} 只">全市场 {{ s.n_market }} · 扫描 {{ s.n_scanned }}</span>
+      {% endif %}
       <span>命中 {{ s.n }} · 笔记 {{ s.n_note }}</span>
     </a>
     {% endfor %}
@@ -64,9 +67,10 @@
 
 {% if stat %}
 <section class="panel">
-  <h2>{{ period|season }} · 命中 {{ stat.n }} 只</h2>
+  <h2{% if stat.n_scanned is not none %} title="shared.db.stock 全市场 {{ stat.n_market }} 只；剔除金融/ST/退市后可扫描 {{ stat.n_scanned }} 只"{% endif %}>{{ period|season }} · {% if stat.n_scanned is not none %}全市场 {{ stat.n_market }} 只，扫描 {{ stat.n_scanned }} 只，{% endif %}命中 {{ stat.n }} 只</h2>
   <p class="sub">
     判定于 <b>{{ stat.judged_at|clock }}</b>；这一季有 <b>{{ stat.n_note }}</b> 只写好了笔记。
+    {% if stat.n_scanned is not none %}扫描池 = 全市场 <b>{{ stat.n_market }}</b> 只剔除金融/ST/退市后的 <b>{{ stat.n_scanned }}</b> 只，这 {{ stat.n_scanned }} 只全部判过。{% endif %}
     门槛是<b>财报季口径</b>：单季营收同比 ≥ 40% <b>且</b> 单季扣非同比 ≥ 40%
     <b>且</b> 总市值 ≤ {{ mv_max|num(0) }} 亿
     （单季 = 当季三个月，不是年初至今累计；同比 = 与去年同季比；

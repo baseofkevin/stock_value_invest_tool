@@ -20,56 +20,30 @@
 
 from __future__ import annotations
 
+from stock_data_fetch import universe
+
 from . import config
 
 __all__ = ["reason_of", "filter_rows", "is_st", "is_financial"]
 
 
 def is_st(quote_name: str | None, stock_name: str | None = None) -> bool:
-    """名字里带 `ST` 或 `退` 就算。**两个名字都看**：行情名优先，缺了看静态名。
-
-    `退` 是退市整理期的标记（`XX退`），它的财报还在披露但已经不该进研究池。
-    """
-    for name in (quote_name, stock_name):
-        s = str(name or "").upper()
-        if not s:
-            continue
-        if "ST" in s or "退" in s:
-            return True
-    return False
+    """名字里带 `ST` 或 `退` 就算。实现与选股共用 `stock_data_fetch.universe`。"""
+    return universe.is_st(quote_name, stock_name)
 
 
 def is_financial(row: dict) -> bool:
     """金融股三路取并集，理由见模块头第 2 条。"""
-    if int(row.get("is_financial") or 0) == 1:
-        return True
-    if str(row.get("industry") or "") in config.FIN_INDUSTRIES:
-        return True
-    name = str(row.get("name") or "")
-    return any(w in name for w in config.FIN_NAME_WORDS)
+    return universe.is_financial(row)
 
 
 def reason_of(row: dict) -> str | None:
     """`None` = 留在池里；否则是剔除原因（`st` / `financial`），给汇总用。"""
-    if config.EXCLUDE_ST and is_st(row.get("quote_name"), row.get("name")):
-        return "st"
-    if config.EXCLUDE_FINANCIAL and is_financial(row):
-        return "financial"
-    return None
+    return universe.reason_of(row, exclude_st=config.EXCLUDE_ST,
+                              exclude_financial=config.EXCLUDE_FINANCIAL)
 
 
 def filter_rows(rows) -> tuple[list[dict], dict[str, int]]:
-    """`(留下的行, {原因: 只数})`。
-
-    **剔掉的不静默消失**：计数回给 CLI 打印。名单少了三十只而没人说一声，
-    下次就会有人怀疑是数据丢了（`_bar.html` 那条"已排除 N 只"是同一个道理）。
-    """
-    kept: list[dict] = []
-    dropped: dict[str, int] = {}
-    for r in rows or []:
-        why = reason_of(r)
-        if why:
-            dropped[why] = dropped.get(why, 0) + 1
-        else:
-            kept.append(r)
-    return kept, dropped
+    """`(留下的行, {原因: 只数})`；剔掉的不静默消失，计数回给 CLI 打印。"""
+    return universe.filter_rows(rows, exclude_st=config.EXCLUDE_ST,
+                                exclude_financial=config.EXCLUDE_FINANCIAL)

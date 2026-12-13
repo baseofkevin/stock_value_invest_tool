@@ -34,7 +34,7 @@ from stock_data_fetch.clock import market_now
 from . import config
 
 __all__ = [
-    "connect", "DDL", "replace_season", "seasons", "rows",
+    "connect", "DDL", "replace_season", "record_scan", "seasons", "rows",
     "note", "note_meta", "save_note", "note_count", "has_row",
     "latest_period", "season_stat",
     "save_backup", "backup_at", "backup_stat", "BACKUP_COLS",
@@ -70,6 +70,19 @@ create table if not exists growth_note(
 );
 
 create index if not exists ix_growth_result_sym on growth_result(symbol);
+
+-- 每季的**扫描规模台账**（2026-12-13 加）。
+--
+-- 为什么单独一张表、不塞进 `growth_result`：扫描只数是"这一季扫了多大范围"，
+-- 不是某只票的属性；塞进名单表就得每行重复一遍，名单为空时还会连数字一起消失。
+-- 有了它，页面才能说"全市场扫描 4908 只，才命中 398 只"，而不是只给个分子。
+create table if not exists growth_scan(
+    period     text primary key,      -- 报告期末 YYYY-MM-DD
+    n_market   integer not null,      -- shared.db.stock 里的全市场只数
+    n_scanned  integer not null,      -- 剔除金融/ST/退市后实际扫描的只数
+    n_hit      integer not null,      -- 命中只数（与 growth_result 行数同源）
+    judged_at  text not null
+);
 
 -- 备用源（东财 F10 主要指标）的**筛选级**缓存（2026-12-12 加）。
 --
@@ -118,7 +131,21 @@ def _now() -> str:
 
 # ---------------------------------------------------------------- 写
 
-def replace_season(conn: sqlite3.Connection, period: str, rows) -> int:
+def _upsert_scan(conn: sqlite3.Connection, period: str, n_market: int,
+                 n_scanned: int, n_hit: int, now: str) -> None:
+    """写一季的扫描规模台账；重复跑就覆盖成最后一次。"""
+    conn.execute(
+        "insert into growth_scan(period, n_market, n_scanned, n_hit, judged_at)"
+        " values(?,?,?,?,?)"
+        " on conflict(period) do update set"
+        "   n_market=excluded.n_market, n_scanned=excluded.n_scanned,"
+        "   n_hit=excluded.n_hit, judged_at=excluded.judged_at",
+        (str(period), int(n_market), int(n_scanned), int(n_hit), now))
+
+
+def replace_season(conn: sqlite3.Connection, period: str, rows, *,
+                   n_market: int | None = None,
+                   n_scanned: int | None = None) -> int:
     """用这一轮的结果**整期替换**（先删后插，单事务）。
 
     为什么不是 upsert：名单是会缩的。上一轮命中、这一轮因为财报更正掉出去的票，
@@ -126,6 +153,10 @@ def replace_season(conn: sqlite3.Connection, period: str, rows) -> int:
     只有一份、且只属于最后一次运行——与 `market_regime` 的"周记"同一个语义。
 
     笔记**不跟着删**：万一某只票这一轮掉出名单、下一轮又回来，人写的东西还在。
+
+    `n_market` / `n_scanned` 是这一轮的**扫描规模**：全市场 `stock` 只数、
+    剔除金融/ST/退市后实际扫的只数。给了就同事务写 `growth_scan`；没给
+    （老调用/单测）则保持已有台账不动——老库不会凭猜测补出一个数字。
     """
     rows = list(rows or [])
     now = _now()
@@ -140,7 +171,24 @@ def replace_season(conn: sqlite3.Connection, period: str, rows) -> int:
               r.get("rev_yoy_q"), r.get("cut_yoy_q"), r.get("rev_q"),
               r.get("cut_q"), r.get("cut_cum"), r.get("cut_ttm"),
               r.get("mv_yi"), r.get("close"), now) for r in rows])
+        if n_market is not None and n_scanned is not None:
+            _upsert_scan(conn, period, n_market, n_scanned, len(rows), now)
     return len(rows)
+
+
+def record_scan(conn: sqlite3.Connection, period: str, *, n_market: int,
+                n_scanned: int, n_hit: int | None = None) -> int:
+    """补/改一季的扫描规模台账（只给已经跑过、但当时没记规模的老名单用）。
+
+    `n_hit` 不传就从 `growth_result` 现数；这样补台账时不会把命中数抄错。
+    """
+    if n_hit is None:
+        row = conn.execute("select count(*) from growth_result where period=?",
+                           (str(period),)).fetchone()
+        n_hit = int(row[0] if row else 0)
+    with conn:
+        _upsert_scan(conn, period, n_market, n_scanned, int(n_hit), _now())
+    return int(n_hit)
 
 
 def save_note(conn: sqlite3.Connection, period: str, symbol: str, body: str) -> dict:
@@ -177,15 +225,38 @@ select r.period                                       as period,
 """
 
 
+def _scan_rows(conn: sqlite3.Connection) -> dict[str, dict]:
+    """`{period: {n_market, n_scanned, n_hit}}`；老库没有 `growth_scan` 时给空。"""
+    try:
+        rows = conn.execute(
+            "select period, n_market, n_scanned, n_hit from growth_scan").fetchall()
+    except sqlite3.OperationalError:          # 还没跑过带台账的新版 getfinancial
+        return {}
+    return {r["period"]: dict(r) for r in rows}
+
+
 def seasons(conn: sqlite3.Connection) -> list[dict]:
-    """`[{period, n, n_note, judged_at}]`，新→旧。导航栏就是它。"""
-    return [dict(r) for r in conn.execute(_SEASON_SQL).fetchall()]
+    """`[{period, n, n_note, judged_at, n_market, n_scanned}]`，新→旧。
+
+    `n_market` / `n_scanned` 是这一季的扫描规模台账（`growth_scan`）；老库没有
+    这张表时是 `None`，页面只显示原来的"命中 / 笔记"，不编一个分母出来。
+    """
+    scan = _scan_rows(conn)
+    out = []
+    for r in conn.execute(_SEASON_SQL).fetchall():
+        d = dict(r)
+        meta = scan.get(d["period"], {})
+        d["n_market"] = meta.get("n_market")
+        d["n_scanned"] = meta.get("n_scanned")
+        out.append(d)
+    return out
 
 
 def season_stat(conn: sqlite3.Connection, period: str) -> dict | None:
-    for r in conn.execute(_SEASON_SQL).fetchall():
+    """某一季的统计（与 `seasons()` 同一套字段，含扫描规模台账）。"""
+    for r in seasons(conn):
         if r["period"] == period:
-            return dict(r)
+            return r
     return None
 
 

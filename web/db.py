@@ -1088,9 +1088,13 @@ def batches(conn, limit: int = 52) -> list[dict]:
     库那边由 `run.py` 在看板启停时清掉（`results.prune_test_batches`）。
 
     每行还带 `note`：这一批人工填的「行业重点」（`batch_note`，没填过是空串）。
+    `scan_n` 是这一批**选股那一步扫了多少只全市场有价股票**（候选池只数），
+    来自 `select_result.pool_size`；它回答"全市场扫描了多少只才选出这些"，
+    与本批名单的 `n_ok` 不是同一个数。选股还没跑（或老库没记 `pool_size`）时为 `None`。
     """
     rows = conn.execute(
         f"select r.id, r.tool, r.target_date, r.started_at, r.n_ok, r.n_fail, r.n_skip, "
+        f"(select max(pool_size) from select_result s where s.run_id = r.id) as pool_size, "
         f"{_kind_expr(conn)} as kind from run r "
         f"where {_kind_expr(conn)}=? order by r.id desc", (KIND_BATCH,)).fetchall()
 
@@ -1103,10 +1107,14 @@ def batches(conn, limit: int = 52) -> list[dict]:
         if g is None:
             if len(groups) >= limit:
                 continue
-            g = groups[date] = {"date": date, "tools": {}, "runs": 0}
+            g = groups[date] = {"date": date, "tools": {}, "runs": 0,
+                                "scan_n": None}
         g["runs"] += 1
         if row["tool"] not in g["tools"]:          # 每个工具留最新一次
             g["tools"][row["tool"]] = _run(row)
+            if row["tool"] == "select":
+                # 选股的 `pool_size` = 全市场有价股票并集（候选池），不是入选只数。
+                g["scan_n"] = row["pool_size"]
 
     days = _trading_days()
     notes = batch_notes(conn)
@@ -1123,6 +1131,7 @@ def batches(conn, limit: int = 52) -> list[dict]:
                      for t in missing},
             "n_tools": len(g["tools"]),
             "runs": g["runs"],
+            "scan_n": g["scan_n"],
             # 人工填的「这批显示的行业重点」；没填过就是空串（页面给 placeholder）
             "note": notes.get(date, {"body": "", "updated_at": None}),
         })

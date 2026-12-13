@@ -110,7 +110,8 @@ class FakeHub:
     def __init__(self, *, cal: TradingCalendar, kline: dict[str, list[dict]],
                  scan: dict[str, list[dict]], fail: dict[str, Exception] | None = None,
                  profiles: dict[str, dict] | None = None,
-                 quotes: dict[str, dict] | None = None) -> None:
+                 quotes: dict[str, dict] | None = None,
+                 official_names: dict[str, str] | None = None) -> None:
         self.cal = cal
         self.target = cal.days[-1]
         self.cfg = SimpleNamespace(state_dir=mkdtemp() / "state")
@@ -119,7 +120,12 @@ class FakeHub:
         self._fail = fail or {}
         self._profiles = profiles or {}
         self._quotes = quotes or {}
+        self._official_names = official_names or {}
         self.calls: list[tuple[str, int]] = []
+
+    def official_names(self):
+        """巨潮简称清单的替身：库里名称不带 ST，测试也按这个事实造。"""
+        return dict(self._official_names)
 
     # 横截面
     def scan_many(self, ds):
@@ -185,7 +191,7 @@ def make_market(tmp: Path, *, drop: str | None = None, deep: str | None = None):
     scan = {}
     for d in need:
         rows = []
-        for sym, name in ((good, "好票"), (st_stock, "*ST 烂票"), (newish, "次新")):
+        for sym, name in ((good, "好票"), (st_stock, "烂票"), (newish, "次新")):
             chg = 3.0 if d == cal[-5] else (0.0 if d != S else 1.0)
             rows.append({"date": d, "symbol": sym, "name": name,
                          "close": 10.0, "pct_chg": chg})
@@ -201,12 +207,14 @@ def make_market(tmp: Path, *, drop: str | None = None, deep: str | None = None):
                   fail=fail,
                   profiles={good: {"symbol": good, "list_date": "2010-01-01",
                                    "industry": "白酒", "is_financial": 0},
-                            st_stock: {"symbol": st_stock, "list_date": "2010-01-01",
+                            st_stock: {"symbol": st_stock, "name": "烂票",
+                                       "list_date": "2010-01-01",
                                        "industry": "化工", "is_financial": 0}},
                   quotes={good: {"symbol": good, "trade_date": S, "circ_mv": 1e10,
                                  "total_mv": 2e10, "price": 10.5},
                           st_stock: {"symbol": st_stock, "trade_date": S, "circ_mv": 1e10,
-                                     "total_mv": 2e10, "price": 10.5}})
+                                     "total_mv": 2e10, "price": 10.5}},
+                  official_names={st_stock[2:]: "*ST 烂票"})
     return hub, S, {"good": good, "st": st_stock, "new": newish, "illiquid": illiquid}
 
 
@@ -271,15 +279,85 @@ def test_happy_path() -> None:
 
 
 def test_st_excluded() -> None:
-    section("排除集：*ST 按名称剔除，且不影响别的票")
+    section("排除集：*ST 在池前剔除，不进 K 线")
     hub, _, codes = make_market(mkdtemp())
     st = {}
     rc, out = run_quiet(hub, args(), st)
-    st_rej = [k for k in st["rej_raw"] if "ST" in k]
-    check("*ST 被剔除且原因写明 ST", bool(st_rej), str(st["rej_raw"]))
-    check("剔除代码里 ST 票的去向是 judge 阶段",
-          st["rej_code"].get(codes["st"], ["", ""])[0] in ("JD", "FS"),
-          str(st["rej_code"].get(codes["st"])))
+    check("*ST 没进候选池", codes["st"] not in st["pool"], str(codes["st"]))
+    check("池前剔除记了 ST", st["prefilter"].get("st", 0) >= 1, str(st["prefilter"]))
+    check("没有进入 K 线阶段", codes["st"] not in st["km"], str(st.get("km", {}).keys()))
+    check("终端写明了 ST/退市剔除", "ST/退市" in out, out[-300:])
+    check("计数仍然自洽", st["pool_n"] == len(st["final"]) + sum(st["rej_raw"].values()),
+          str(st["pool_n"]))
+
+
+def test_historical_run_skips_current_st_list() -> None:
+    section("历史补跑：不拿当前巨潮 ST 清单做前视")
+    hub, S, codes = make_market(mkdtemp())
+    bank, broker, delist = add_ineligible(hub, S)
+    hub.target = "2026-12-31"          # 把 S 变成“过去”：当前 ST 名单不能代表那天
+    a = args()
+    a.date = S
+    st = {}
+    rc, out = run_quiet(hub, a, st)
+    check("跑通", rc == 0, str(rc))
+    check("历史补跑没有用当前 ST 清单剔除",
+          {codes["st"], delist} <= set(st["pool"]), str(st["pool"]))
+    check("终端明确说了不启用", "不启用" in out, out[-300:])
+    check("金融仍然照剔（2 只）",
+          st["prefilter"].get("financial") == 2
+          and not ({bank, broker} & set(st["pool"])),
+          f'{st["prefilter"]} / {sorted(st["pool"])}')
+
+
+def add_ineligible(hub, S: str):
+    """往市场里塞 2 只金融 + 1 只退市整理，返回代码。
+
+    金融一只走行业/名称（招商银行，`is_financial=0` 是已核实的标注缺口），
+    一只走 `is_financial=1`（东方财富，行业标成信息技术）——三路判定都要覆盖。
+    """
+    bank, broker, delist = "sh600036", "sz300059", "sz000010"
+    profiles = {
+        bank: {"symbol": bank, "name": "招商银行", "industry": "银行",
+               "is_financial": 0, "list_date": "2002-04-09"},
+        broker: {"symbol": broker, "name": "东方财富", "industry": "信息技术",
+                 "is_financial": 1, "list_date": "2010-03-19"},
+        delist: {"symbol": delist, "name": "XX整理", "industry": "化工",
+                 "is_financial": 0, "list_date": "2010-01-01"},
+    }
+    # 退市标记也只在巨潮清单里：库里名字是干净的「XX整理」。
+    hub._official_names[delist[2:]] = "XX退"
+    cal = hub.cal.days
+    for sym, p in profiles.items():
+        hub._kline[sym] = bars_for(cal)
+        hub._profiles[sym] = p
+        hub._quotes[sym] = {"symbol": sym, "trade_date": S, "circ_mv": 1e10,
+                            "total_mv": 2e10, "price": 10.5}
+        for d in cal[-5:]:
+            hub._scan[d].append({"date": d, "symbol": sym,
+                                 "name": p["name"], "close": 10.0,
+                                 "pct_chg": 1.0})
+    return bank, broker, delist
+
+
+def test_financial_and_delisting_excluded() -> None:
+    section("排除集：金融 + 退市整理也在池前剔除（2026-12-13）")
+    hub, S, codes = make_market(mkdtemp())
+    bank, broker, delist = add_ineligible(hub, S)
+    st = {}
+    rc, out = run_quiet(hub, args(), st)
+    check("跑通", rc == 0, str(rc))
+    check("2 只金融 + 1 只退市都没进候选池",
+          not ({bank, broker, delist} & set(st["pool"])),
+          str(sorted(set(st["pool"]))))
+    check("池前剔除账对：金融 2 只 / ST+退市 2 只",
+          st["prefilter"] == {"financial": 2, "st": 2}, str(st["prefilter"]))
+    check("候选池从 6 只降到 2 只", (st["pool_before"], st["pool_n"]) == (6, 2),
+          f'{st["pool_before"]} -> {st["pool_n"]}')
+    check("金融/退市没有进入 K 线阶段",
+          not ({bank, broker, delist} & set(st["km"])), str(sorted(st["km"])))
+    check("终端打印池前剔除",
+          "金融 2 只" in out and "ST/退市 2 只" in out, out[-400:])
 
 
 def test_pct_no_longer_gates() -> None:
@@ -477,6 +555,8 @@ def test_hard_filter_can_fire() -> None:
 def main() -> int:
     test_happy_path()
     test_st_excluded()
+    test_historical_run_skips_current_st_list()
+    test_financial_and_delisting_excluded()
     test_pct_no_longer_gates()
     test_depth_not_fatal()
     test_hard_fail_aborts()

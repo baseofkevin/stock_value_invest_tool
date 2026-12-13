@@ -26,6 +26,7 @@ import sys
 import time
 from pathlib import Path
 
+from stock_data_fetch import universe as U
 from stock_data_fetch.errors import HoleUnreachable, InsufficientDepth
 from stock_data_fetch.need import want
 
@@ -86,7 +87,7 @@ def run(a, hub, *, into: dict | None = None) -> int:
     st = {"a": a, "hub": hub}
     _prepare(st)
     _load_cross(st)
-    _load_labels(st)
+    _exclude_ineligible(st)
     _load_kline(st)
     _select(st)
     _check_new(st)
@@ -205,7 +206,7 @@ def _load_cross(st) -> None:
 
     daily = [len(cross_by_day[d]) for d in need]
     print(f"      {need[0]} ~ {need[-1]}：每日有价 {min(daily)}~{max(daily)} 只，"
-          f"候选池（{len(need)} 日并集）{len(pool_set)} 只")
+          f"候选池（{len(need)} 日并集，剔除前）{len(pool_set)} 只")
     # 只报「窗口内**每一天**都没有涨幅字段」的那批——某一天缺（停牌/复牌首日）
     # 但别的日子有的股票照样在池里，由 ③ 的数据兜底单独剔除，不该混进这条提示。
     gone = sorted(no_chg - pool_set)
@@ -220,29 +221,91 @@ def _load_cross(st) -> None:
                "pool": sorted(pool_set), "pool_n": len(pool_set)})
 
 
-# ---------------------------------------------------------------- 3 排除集（ST）
+# ---------------------------------------------------------------- 3 排除集（金融 / ST）
 
-def _load_labels(st) -> None:
-    """ST 标签从横截面的名称里来——**零额外请求**，而且是"d* 当日"的名称。
+def _exclude_ineligible(st) -> None:
+    """池前剔除金融股 / ST / 退市整理（2026-12-13 加）。
 
-    原版用服务端 `risk_st` 标签。名字含 "ST" 覆盖 ST / *ST / S*ST / SST 全部形态；
-    正常 A 股名称是纯中文，误伤概率可以忽略。
+    为什么放在**横截面之后、K 线之前**，而不是继续留在裁决里：
 
-    次新**不在这里**：判次新要 `list_date`（profile 域），对全池（可能 4000 只）
-    逐只取太贵；而裁决走到 ⑤ 之前池子已被 ①②③④ 砍到几十只——
-    挪到 `_check_new` 惰性求值。
+    * ST/退市要巨潮简称清单（一次静态 JSON，取不到会告警并退回横截面名称）；
+      金融要 profile 的 `industry` / `is_financial`，读本地 `stock` 表，不联网；
+    * 一旦剔除，K 线、行情都不再为它们发请求——少了这几百只的取数量；
+    * 候选池、换手分位的分母也不再含它们，页面上的"全市场扫描"才是真的
+      "能参与比较的股票数"。
+
+    口径与 `stock_super_growth/pool.py` 共用 `stock_data_fetch.universe`，不再各写一份。
+
+    ST 用 `need` 窗口内**任一天**的标签并集：周内某天还是 ST、周内摘帽的票，
+    这一周也不进池。`st_by_day` 仍按日保留，裁决里的 ⑤ 还要按 d* 和 S 各查一次。
     """
-    need, hub = st["need"], st["hub"]
-    print("[3/6] 排除集（ST 从名称判，次新惰性到裁决后）...", flush=True)
+    hub, need, S, pool = st["hub"], st["need"], st["S"], st["pool"]
+    cross_by_day = st["cross_by_day"]
+    print("[3/6] 排除集（金融 / ST / 退市整理，池前剔除）...", flush=True)
+
+    # ST/退市前缀只在巨潮清单里（stock / price / scan 三个名称来源都被剥掉了）。
+    # 但巨潮只有**当前**快照，没有历史版本：补跑过去某天时拿它判 ST 会带前视偏差
+    # （当前 ST 的票在过去可能还不是 ST）。所以历史补跑宁可不启用，也不假装判过。
+    official: dict[str, str] = {}
+    if S < getattr(hub, "target", S):
+        print(f"      ⚠️ 历史补跑没有 {S} 的历史 ST 简称快照：本次**不启用**巨潮 ST 剔除，"
+              f"只按横截面名称判（库里名称不带 ST 前缀，可能漏判）；"
+              f"当期跑不受影响", flush=True)
+    else:
+        try:
+            official = hub.official_names()
+        except Exception as exc:                 # noqa: BLE001 - 清单挂了不该假死
+            print(f"      ⚠️ 巨潮简称清单取不到（{exc}）；"
+                  f"ST/退市退回横截面名称，库里名称不带 ST 前缀，可能漏判", flush=True)
+
+    def short(sym: str) -> str:
+        return sym[2:] if sym[:2] in ("sh", "sz", "bj") else sym
+
     # scan 的结果不挂在 st 上（一天 5000 行，挂五天就是 25000 行的引用链），
     # 这里按日只读重查——命中覆盖后零请求。
     st_by_day = {}
     for d in need:
         rows = hub.scan_cached(d)
-        st_by_day[d] = {r["symbol"] for r in rows
-                        if "ST" in (r.get("name") or "")}
-    print(f"      ST {len(st_by_day[need[-1]])} 只（按名称，{need[-1]}）")
+        st_by_day[d] = {r["symbol"] for r in rows if U.is_st(r.get("name"))}
+    # 巨潮是当前名单，d* 与 S 最多差几个交易日，用它补齐各日标签；
+    # 这样裁决里的 ⑤ 也不会因为 scan 名称干净而漏掉 ST。
+    official_st = {c for c in pool if U.is_st(official.get(short(c)))}
+    if official_st:
+        for d in st_by_day:
+            st_by_day[d] |= official_st
     st["st_by_day"] = st_by_day
+    st_any = set().union(*st_by_day.values()) if st_by_day else set()
+
+    names = {sym: row.get("name") for sym, row in cross_by_day[S].items()}
+    need_p = want.profile()          # 只读 stock 表：行业 / is_financial / 上市日
+    kept: list[str] = []
+    dropped: dict[str, int] = {}
+    for c in pool:
+        if c in st_any:
+            dropped["st"] = dropped.get("st", 0) + 1
+            continue
+        rows = hub.read("profile", c, need_p).rows
+        prof = rows[0] if rows else {}
+        row = dict(prof)
+        row["quote_name"] = official.get(short(c)) or names.get(c) or prof.get("name")
+        row["name"] = prof.get("name") or row["quote_name"]
+        why = U.reason_of(row)
+        if why:
+            dropped[why] = dropped.get(why, 0) + 1
+        else:
+            kept.append(c)
+
+    st["pool_before"] = len(pool)
+    st["pool"] = kept
+    st["pool_n"] = len(kept)
+    st["prefilter"] = dropped
+    detail = []
+    if dropped.get("financial"):
+        detail.append(f"金融 {dropped['financial']} 只")
+    if dropped.get("st"):
+        detail.append(f"ST/退市 {dropped['st']} 只")
+    print(f"      {'、'.join(detail) if detail else '无'}；"
+          f"候选池 {len(pool)} → {len(kept)} 只", flush=True)
 
 
 # ---------------------------------------------------------------- 4 K 线
@@ -250,7 +313,7 @@ def _load_labels(st) -> None:
 def _load_kline(st) -> None:
     hub, pool, S = st["hub"], st["pool"], st["S"]
     cross_by_day = st["cross_by_day"]
-    print(f"[4/6] 日K线：候选池 {len(pool)} 只（全市场，逐只都要）...", flush=True)
+    print(f"[4/6] 日K线：候选池 {len(pool)} 只（已剔金融/ST/退市，逐只都要）...", flush=True)
     need_k = want.kline(hub.cal, S, bars=KLINE_BARS, min_bars=KLINE_MIN_BARS)
 
     # ⓪ 深历史回补（2026-12-03）：上游单只单次最多回 250 根，750 根必须逐窗拼。

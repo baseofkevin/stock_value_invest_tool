@@ -135,7 +135,7 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 
 个股走 `Hub`、市场走 `market.py`，而"带 ST 前缀的简称"只在巨潮那份静态清单里。
 2026-12-12 起 `cninfo.py` **只保留 `market_list()`**：拉 `szse_stock.json` +
-`bj_stock.json`，取 `code` / `zwjc` / `orgId`，给超级成长做 ST/退市过滤。
+`bj_stock.json`，取 `code` / `zwjc` / `orgId`，给超级成长和选股做 ST/退市过滤。
 **不再检索公告、不再下载任何财报 PDF。**
 
 为什么要单独一个入口：`Hub` 的键是"股票 + 域"，`market.py` 的键是"某一天 / 某一周"，
@@ -144,6 +144,12 @@ hub.ensure("kline", "sh600519", need)    ← 唯一会打上游的入口
 
 ST 过滤的必要性：库里 `stock.name` / `price.name` / `scan.name` 三个来源都把
 ST 前缀剥掉了（5031 只里带 `ST` 的 0 只），只有这份 `zwjc` 能判"是不是 ST/退市整理"。
+`Hub.official_names()` 是它的便捷入口（返回 `{6位代码: 简称}`）；2026-12-13 起
+`stock_kline_screen` 的池前剔除也走这里。
+
+股票池的**金融/ST 判定**本身不在这里，而在 `universe.py`（纯函数，词表 +
+`is_financial` / `is_st` / `reason_of`）：超级成长和选股共用同一处口径，避免
+"一个工具说是金融股、另一个说不是"。
 
 ---
 

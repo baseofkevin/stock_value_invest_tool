@@ -30,6 +30,7 @@ def _save_demo(db_path: str, date: str = "2026-11-13", kind: str = "batch") -> N
     results_db.save("select", [
         {"symbol": "sh600019", "name": "宝钢股份", "industry": "钢铁",
          "pool_turnover_rank": 1.6, "turnover20": 0.4, "stars": "***",
+         "pool_size": 5032,
          "close": 6.18, "market_cap_yi": 1346.13, "launch_date": "2026-11-13",
          "days_since_launch": 0, "vol_multiple": 1.56, "launch_gain_pct": 2.15,
          "ma20_gap_pct": 1.83, "ma60_gap_pct": 4.36,
@@ -810,6 +811,9 @@ class TestBatches(WebCase):
         html = client.get("/batches").get_data(as_text=True)
         self.assertIn("2026-11-13", html)
         self.assertIn("2026-11-06", html)
+        # 每个批次多一列"全市场扫描"：取自选股那次的候选池只数，不是入选只数。
+        self.assertIn("全市场扫描", html)
+        self.assertIn("5032 只", html)
 
     def test_missing_cell_shows_reason_and_command(self):
         """缺工具时不是只写「未跑」：给原因，并给可展开的补跑命令。"""
@@ -2874,7 +2878,7 @@ class TestGrowthPage(WebCase):
                  "rev_yoy_q": 41.2, "cut_yoy_q": -12.0,
                  "rev_q": 4.1e10, "cut_q": 2.0e10, "cut_ttm": 8.9e10,
                  "mv_yi": 18200.0, "close": 1453.9},
-            ])
+            ], n_market=5031, n_scanned=4908)
         finally:
             conn.close()
 
@@ -2900,6 +2904,11 @@ class TestGrowthPage(WebCase):
         html = resp.get_data(as_text=True)
         self.assertIn("2026年三季报", html)
         self.assertIn("西藏矿业", html)
+        # 命中数旁边要给出分母（2026-12-13 加）：药丸与标题同时写全市场总数
+        # 和实际扫描池，避免把"剔除金融/ST 后的池子"误读成"没扫完"。
+        self.assertIn("全市场 5031 · 扫描 4908", html)
+        self.assertIn("全市场 5031 只，扫描 4908 只，命中 2 只", html)
+        self.assertIn("这 4908 只全部判过", html)
 
     def test_growth_page_deadline_and_column_policy(self):
         """每个财报季写明法定披露截止日；名称不链个股页，也不再展示当期财报。"""

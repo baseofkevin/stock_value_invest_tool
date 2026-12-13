@@ -347,8 +347,10 @@ def main(argv: list[str] | None = None) -> int:
             _show_hits(hits, limit=15)
             return 0
 
-        n = store.replace_season(conn, period, hits)
-        _say(f"▸ 写入 growth_result：{n} 行")
+        n = store.replace_season(conn, period, hits,
+                                 n_market=len(raw_pool), n_scanned=len(syms))
+        _say(f"▸ 写入 growth_result：{n} 行"
+             f"（全市场 {len(raw_pool)} 只，扫描 {len(syms)} 只）")
     finally:
         if conn is not None:
             conn.close()

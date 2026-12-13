@@ -99,7 +99,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/review` | 评估 | `db.merged()`（单只/CSV 时 `db.merged_symbols()`）+ `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算；「提示」列的订单那条复用 `finance` 里的合同负债 |
 | `/extreme` | 冷热极点 | `shared.db` 的 `price` / `index_price` + `results.db.price_stat` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
 | `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302）；股票名在评估历史里出现过时链到 `/review?date=&symbol=#review-all-table` 并定位 |
-| `/growth/<period>` | 同上 | `growth_result` + `growth_note` | 报告期（`2026-09-30`）；不是表里的季就 404，不静默退回最新 |
+| `/growth/<period>` | 同上 | `growth_result` + `growth_note` + `growth_scan` | 报告期（`2026-09-30`）；不是表里的季就 404，不静默退回最新 |
 | `/growth/note` | — | 写/读 `results.db.growth_note` | `?period=&symbol=` GET 取正文；POST 存正文；`/growth` 名单内或**该票最新报告期**（`/review` 那列）才可写，其余 404、超 20 万字符 413、`no-store` |
 | `/trend` | A股大势 | `results.db.market_regime` + `shared.db.market_index_week` / `market_index_day` / `market_temp_week` | 全量历史表 + 量能曲线（周/日两个视图，各自可翻历史区间）+ 周视图叠加全市场温度/万得全A |
 | `/trend/week.json` | 同上 | `shared.db.market_index_week` / `market_temp_week` | 周视图翻页/换跨度/跳日期时按需取的一段（JSON，含同窗口的 `temperature`） |
@@ -241,6 +241,10 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
    **跳过不是失败**：那是工具主动不处理（如本地财报不足 3 期），
    记在 `run.n_skip`（schema v3）里，别再把它算进 `n_fail`；
    **只列周五的正式批次**（见上一节），试跑批次由 `run.py` 在看板启停时清掉；
+   每个批次还多一列 **「全市场扫描」**（`b.scan_n`，取自该批选股的
+   `select_result.pool_size`）——它回答“全市场有价股票剔掉金融/ST/退市后，
+   扫了多少只才选出这些”，与本批名单的 `n_ok` 不是一个数；缺选股记录时显示 `—`；
+   2026-12-13 前的老批次这个数是**未剔金融/ST**的旧口径，不能和新批次直接比；
    原来的「完整度」「本批运行」两列 2026-12-12 删除——`n_tools/4` 与 `runs`
    仍在接口里，只是不再占表格两列；
 3. **汇总 / 计数** — `db.summary()` / `db.counts()`。

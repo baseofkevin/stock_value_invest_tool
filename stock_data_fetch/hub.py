@@ -148,6 +148,19 @@ class Hub:
         return api.gcashflow_full(self, symbol, need)
 
     # ---- 第 7 步接通：按日横截面 ----
+    def official_names(self) -> dict[str, str]:
+        """带 ST 前缀的全市场简称 `{6位代码: 简称}`。
+
+        库里 `stock.name` / `price.name` / `scan.name` 都被上游剥掉了 ST 前缀，
+        "剔 ST / 退市整理"只能靠巨潮这份静态清单。一次约 650 KB，取不到会抛
+        `CninfoError`，由调用方决定退回还是中止——不要在这里静默吞掉。
+
+        **不走盘中闸**：它是静态简称清单，不是当日行情；盘中取到的清单不会
+        把当天还没收盘的价格带进来（ST 状态也是收盘后公告）。
+        """
+        from . import cninfo
+        return {r["code"]: r["name"] for r in cninfo.market_list()}
+
     def scan(self, day: str, **kw) -> list[dict]:
         """某交易日的全市场横截面（`scan` 表）。库里没有就联网取。
 

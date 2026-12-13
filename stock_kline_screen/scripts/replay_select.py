@@ -9,17 +9,24 @@ profile / 行情，还要写 `results.db`。而调阈值时真正要做的是—
 
 | 环节 | 本脚本 | 真实 pipeline |
 |---|---|---|
-| 候选池 | need 窗口（`--n`+1 天）横截面的并集，`pct_chg` 为空的不进池 | 同（`pipeline.py` 候选池构建） |
+| 候选池 | need 窗口（`--n`+1 天）横截面的并集，`pct_chg` 为空的不进池；再剔金融/ST | 同，但 ST 来源是巨潮清单（本脚本离线，见下） |
 | 启动日 | `rules.find_start()`（直接复用真函数） | 同 |
 | 闸门 | `rules.judge()`（直接复用真函数） | 同 |
 | ⑧ 四元组 | 命令行给 `(r_max, lr_max, window, gap)`，**不读全局常量** | CLI 参数 → 同一组 |
 | 次新复检 | `stock.list_date`，取不到按"未知不剔" | `profile.list_date`，取数失败同样按"未知不剔" |
 
-**已知偏差（只有一个）**：本脚本的次新判定只用本地 `stock` 表里已有的
-`list_date`（目前覆盖约 485 只），真实 pipeline 是联网取全部幸存者的
-`profile`。所以本脚本可能**漏剔少数次新股、名单略偏大**。要消掉这个偏差：
+**已知偏差（两个）**：
 
-    python3 -m stock_kline_screen.scripts.replay_select --profile-refresh
+1. 本脚本的次新判定只用本地 `stock` 表里已有的 `list_date`（目前覆盖约 485 只），
+   真实 pipeline 是联网取全部幸存者的 `profile`。所以本脚本可能**漏剔少数次新股、
+   名单略偏大**。要消掉这个偏差：
+
+       python3 -m stock_kline_screen.scripts.replay_select --profile-refresh
+
+2. 离线重放没有巨潮简称清单，ST/退市只能按 `scan.name` 判；而库里名称不带
+   ST 前缀（2026-12-11 核实），所以本脚本可能**放进少量 ST/退市票**。
+   线上 pipeline 走 `hub.official_names()`，不会漏。金融股不受这条影响——
+   `stock.is_financial` / `industry` / 名称都在本地表里，与线上同口径。
 
 **校验锚点**：2026-11-27 用现行参数（250 日 / 0.70 / 1.30）重放出的名单，
 与 `results.db` 里 run_id=62 的 71 只**逐只一致**（交集 71 / 新增 0 / 流失 0）。
@@ -47,6 +54,7 @@ from collections import Counter
 
 from stock_data_fetch import config as CFG
 from stock_data_fetch import results as results_db
+from stock_data_fetch import universe as U
 
 from ..params import C3_RATIO, DD_GAP, KLINE_BARS, MA60_GAP, MIN_HISTORY, NEW_STOCK_YEARS, K_VOL
 from ..rules import find_start, judge
@@ -73,7 +81,12 @@ def parse_configs(text: str) -> list[tuple[float, float, int]]:
 
 
 def _load_scan(con: sqlite3.Connection, need: list[str]):
-    """候选池 = need 窗口各天横截面的并集。任一天缺失就抛——少一天就是少一批候选。"""
+    """候选池 = need 窗口各天横截面的并集，再剔金融 / ST / 退市整理。
+
+    2026-12-13 起与真实 pipeline 同一道池前闸（共用 `stock_data_fetch.universe`），
+    否则重放出来的名单会比线上多出银行、券商和 ST 票。任一天缺失就抛——
+    少一天就是少一批候选。
+    """
     cross_by_day: dict[str, dict] = {}
     st_by_day: dict[str, set] = {}
     pool: set[str] = set()
@@ -89,9 +102,29 @@ def _load_scan(con: sqlite3.Connection, need: list[str]):
                 f"错误：{d} 的横截面是空的。先补横截面：\n"
                 f"  python3 -m stock_kline_screen.scripts.backfill_scan --date {d}")
         cross_by_day[d] = rows
-        st_by_day[d] = {s for s, r in rows.items() if "ST" in (r.get("name") or "")}
+        st_by_day[d] = {s for s, r in rows.items() if U.is_st(r.get("name"))}
         pool.update(rows)
-    return cross_by_day, st_by_day, sorted(pool)
+
+    profiles = {r[0]: {"name": r[1], "industry": r[2], "is_financial": r[3]}
+                for r in con.execute(
+                    "SELECT symbol,name,industry,is_financial FROM stock")}
+    st_any = set().union(*st_by_day.values()) if st_by_day else set()
+    names = {s: r.get("name") for s, r in cross_by_day[need[-1]].items()}
+    kept, dropped = [], {}
+    for c in sorted(pool):
+        if c in st_any:
+            dropped["st"] = dropped.get("st", 0) + 1
+            continue
+        p = profiles.get(c) or {}
+        row = dict(p)
+        row["quote_name"] = names.get(c) or p.get("name")
+        row["name"] = p.get("name") or row["quote_name"]
+        why = U.reason_of(row)
+        if why:
+            dropped[why] = dropped.get(why, 0) + 1
+        else:
+            kept.append(c)
+    return cross_by_day, st_by_day, kept, dropped, len(pool)
 
 
 def _load_bars(con: sqlite3.Connection, S: str, max_bars: int) -> dict[str, list[dict]]:
@@ -178,8 +211,15 @@ def main(argv=None) -> int:
         return 1
 
     print(f"基准日 {S}｜need 窗口 {need[0]} ~ {need[-1]}（{len(need)} 天）", flush=True)
-    cross_by_day, st_by_day, pool = _load_scan(con, need)
-    print(f"候选池 {len(pool)} 只", flush=True)
+    cross_by_day, st_by_day, pool, pre, pool_before = _load_scan(con, need)
+    detail = []
+    if pre.get("financial"):
+        detail.append(f"金融 {pre['financial']} 只")
+    if pre.get("st"):
+        detail.append(f"ST/退市 {pre['st']} 只")
+    print(f"候选池 {pool_before} 只"
+          + (f"（剔 {'、'.join(detail)}）" if detail else "")
+          + f" → {len(pool)} 只", flush=True)
 
     max_bars = max(KLINE_BARS, max(w for _, _, w in configs))
     km = _load_bars(con, S, max_bars)
