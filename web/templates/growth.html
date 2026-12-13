@@ -123,12 +123,14 @@
           <td class="n">{{ r.cut_q|yi }}{% if r.cut_q is not none %} <small>亿</small>{% endif %}</td>
           <td class="n">{{ r.mv_yi|num(0) }}{% if r.mv_yi %} <small>亿</small>{% endif %}</td>
           <td>
-            {# 笔记按钮只带"这本书叫什么"，正文由抽屉打开时现取（一期几百行，
-               正文全塞进首屏就是几 MB 的 HTML）。 #}
-            <button class="note-btn{{ ' has' if r.note.chars }}" type="button"
+            {# 笔记按钮只带"这本书叫什么"，正文与附图由抽屉打开时现取（一期几百行，
+               正文全塞进首屏就是几 MB 的 HTML；附图更重，只带张数）。
+               按钮上的字与 /review 共用 `note_badge()`，换说法只改 app.py 那一处。 #}
+            <button class="note-btn{{ ' has' if (r.note.chars or r.note.images) }}" type="button"
                     data-chars="{{ r.note.chars }}"
+                    data-images="{{ r.note.images or 0 }}"
                     title="{{ '上次保存：' + (r.note.updated_at|clock) if r.note.updated_at else '还没写过' }}">
-              {{ '已写 %d 字'|format(r.note.chars) if r.note.chars else '写笔记' }}
+              {{ note_badge(r.note) }}
             </button>
           </td>
         </tr>

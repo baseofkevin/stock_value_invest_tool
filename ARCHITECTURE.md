@@ -42,11 +42,11 @@
 
 **判据**：重跑一遍就有吗？有 → 结果库。没有 → 原件库。
 
-现在是 **14 张表**：五个工具各一张（`select_result` / `cycle_result` /
+现在是 **15 张表**：五个工具各一张（`select_result` / `cycle_result` /
 `quality_result` / `valuation_result` / `top_result`）+ 台账 `run` +
 大势周记 `market_regime` + 全市场摘要 `price_stat` + 看板的个人排除名单 `excluded` +
-超级成长三张（`growth_result` 名单 / `growth_note` 笔记 /
-`growth_scan` 每季扫描规模台账）+
+超级成长四张（`growth_result` 名单 / `growth_note` 笔记 / `growth_note_image`
+笔记附图 / `growth_scan` 每季扫描规模台账）+
 首页批次备注 `batch_note`（“这批显示的行业重点”，人工填写）+
 已研究标记 `researched`（`/growth` 与 `/review` 两处共用，人工点选）。
 
@@ -77,10 +77,11 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 看板的职责是一件事：**把两个库里已经算好的东西画出来**。
 
 * 读：`shared.db`（价格原件、`annotation`）+ `results.db`（所有结论），一律 `mode=ro`；
-* 写：**只允许**写 `results.db`，而且只写自己的表（现在四张：`excluded`
+* 写：**只允许**写 `results.db`，而且只写自己的表（现在五张：`excluded`
   是人在页面上点出来的勾，`growth_note` 是人写在页面上的读财报笔记，
+  `growth_note_image` 是笔记里贴的财报截图（BLOB，跟着笔记同一笔例外），
   `batch_note` 是首页每批的“行业重点”，`researched` 是“这只票研究过了”的标记——
-  四张都是"不落盘就白写了"的人工判断，重跑算不出来；见第 6 节第 5 行）；
+  五张都是"不落盘就白写了"的人工内容，重跑算不出来；见第 6 节第 5 行）；
 * **不许**写 `shared.db`：数据层的覆盖表 / 水位 / 同事务不变量一被旁人写，
   整套覆盖判定就失效了；
 * **不许**在路由里写 SQL：取数逻辑在 `web/db.py`，路由只关心"页面要哪些数字"；
@@ -125,6 +126,7 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 | 超级成长名单 | `results.db.growth_result` | `stock_super_growth` | `/growth` |
 | 每季扫描规模 | `results.db.growth_scan` | `stock_super_growth` | `/growth`（“全市场扫描多少只，命中多少只”） |
 | 读财报的笔记 | `results.db.growth_note` | `web`（与 `excluded` 同一笔例外） | `/growth`、`/review`（挂该票最新报告期） |
+| 笔记里的附图 | `results.db.growth_note_image` | `web`（同一笔例外；按文件头认类型，单张 ≤ 6 MB、一条 ≤ 12 张） | `/growth`、`/review` 的笔记抽屉 |
 | 每批的行业重点 | `results.db.batch_note` | `web`（同一笔例外） | `/batches` |
 | 已研究标记 | `results.db.researched` | `web`（同一笔例外） | `/growth`、`/review` 全表 |
 | 全市场每日摘要 | `results.db.price_stat` | `stock_extreme_point`（`--sync` / `--restat` 也能补）| `/extreme` |
@@ -137,7 +139,8 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 1. **这段代码发请求了吗？** 发了 → 它必须在 `stock_data_fetch/` 里。
 2. **这段代码在算还是在画？** 算 → 模块包内、纯函数、不连库；画 → `web/templates/`。
 3. **我要写哪个库？** 写 `shared.db` 的只能是数据层（原件 + 账本）和两个旁路包
-   （它们自己的 `market_*` / `price` 表）；`web` 只许写 `results.db` 的 `excluded` / `growth_note` / `batch_note` / `researched`。
+   （它们自己的 `market_*` / `price` 表）；`web` 只许写 `results.db` 的 `excluded` /
+   `growth_note` / `growth_note_image` / `batch_note` / `researched`。
 4. **我是不是在复制一份已经有的数据？** 是 → 停手。改成"从原来那个库读"，
    哪怕要多开一个连接（两个库在同一个文件系统上，多开连接的成本是微秒级）。
 5. **我的模块 import 了 `web` 吗？** import 了 → 反向依赖，改掉。模块不知道
@@ -210,7 +213,7 @@ python3 -m stock_super_growth.tests                    # 超级成长（56 条�
 |---|---|---|---|
 | `scripts/` 七个标注脚本 | 直连巨潮 / 东财 F10 取公告，直写 `shared.db.annotation` | 一次性工具，取的是**公告正文与 PDF**（不是行情数据），跑完即弃，不进任何主流程 | 不参与 `run.py`，不进测试，坏了不修只重跑 |
 | 两个旁路包不 import hub | 只借文件路径约定 | 横截面形状与个股覆盖口径不同，也不该被 schema 版本闸连坐 | 取数仍必须走 `stock_data_fetch.market` |
-| `web` 写 `excluded` / `growth_note` / `batch_note` / `researched` | 看板唯一的写 | 人在页面上点出来的勾、敲出来的笔记、行业重点与研究标记，不落盘就白写了；重跑算不出来 | 只写这四张表，只走 `connect_rw()` / `growth_connect()`，一次 UPSERT / DELETE 就关；笔记键限定 `/growth` 名单内或该票最新报告期，批次键限定正式周五批次，标记键限定 `shared.db.stock` 里存在的代码 |
+| `web` 写 `excluded` / `growth_note` / `growth_note_image` / `batch_note` / `researched` | 看板唯一的写 | 人在页面上点出来的勾、敲出来的笔记与附图、行业重点与研究标记，不落盘就白写了；重跑算不出来 | 只写这五张表，只走 `connect_rw()` / `growth_connect()`，一次 UPSERT / DELETE 就关；笔记键（含附图）限定 `/growth` 名单内或该票最新报告期，批次键限定正式周五批次，标记键限定 `shared.db.stock` 里存在的代码；附图只收 PNG/JPEG/GIF/WebP（按文件头判），单张 ≤ 6 MB、一条笔记 ≤ 12 张，**不写文件系统** |
 | `stock_data_fetch/cninfo.py` 自己发 HTTP | 巨潮全市场简称清单（给超级成长与选股的 ST/退市过滤） | 是数据层**内部**的实现文件（不是模块自起炉灶）：行情域按代码取数，这里拿的是一份静态清单，形状不同 | 只读、不下载财报、不写库不落盘；2026-12-12 起不再有 PDF 下载 |
 | `stock_data_fetch/universe.py` 放纯判断 | 金融 / ST / 退市整理的资格判断（`is_st` / `is_financial` / `reason_of`） | 同一个口径要跨 `stock_super_growth` 与 `stock_kline_screen` 共用；让一个工具包 import 另一个会把依赖方向搞反，复制一份又会漂移 | 只放**跨工具共用的资格判断**，纯函数、不连库、不发请求、不写结果；各工具自己的选股/评分规则仍留包内 |
 | 超级成长只取 6 期 | `finance.market_need()` / `warm_market()` 不套 `max(periods, PERIODS)` | 判据只要最新一期那两个同比字段；43 期是 15~30 分钟 / +1 GB，6 期是 15~20 分钟 / +150 MB（`data_finance` 每批 10 只） | 按实际深度记 `cov.n=6`；`finance.pull()` / `warm()` 把 `n<=LIGHT_PERIODS` 的浅覆盖**判成不命中**，其它命令要多少期就取多少期（2026-12-12 去掉"上市 ≥3 年才深取"的闸：`list_date` 只有 profile 会写，拿它判会漏掉九成股票，见 `stock_data_fetch/README.md` §6.6） |

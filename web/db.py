@@ -13,8 +13,8 @@
    连 schema 升级（`results.py` 的 `_migrate`）也不在这里做——老库缺 `kind`
    列时这里退化成"全按批量算"，页面照常开，升级交给下一次跑工具。
    **唯一的写**是几张人工表（`excluded` 排除名单、`growth_note` 读财报笔记、
-   `batch_note` 每批的行业重点、`researched` 已研究标记）：那是人在页面上点的、敲的，
-   不落盘就白写了。
+   `growth_note_image` 笔记附图、`batch_note` 每批的行业重点、`researched`
+   已研究标记）：那是人在页面上点的、敲的、贴的，不落盘就白写了。
    写只走 `connect_rw()`，一次 UPSERT / DELETE、写完就关，
    而且不碰工具写的任何表——工具在跑的时候点一下排除，也不会卡住它。
    **`shared.db` 一个字都不写**（它是原件库，见 `ARCHITECTURE.md` 原则一/四）。
@@ -1669,11 +1669,56 @@ def growth_rows(period: str, db: str | Path | None = None) -> list[dict]:
 
 
 def growth_note(period: str, symbol: str, db: str | Path | None = None) -> dict:
-    """读一条笔记。表不在 / 从没写过时给 `store.note()` 同一个空形状，页面只认一套键。"""
+    """读一条笔记**连同附图列表**。表不在 / 从没写过时给同一个空形状。
+
+    `images` 只有元信息（id / name / mime / bytes），二进制按 id 走
+    `growth_note_image()` 单独取——抽屉打开时带缩略图地址即可。
+    """
     from stock_super_growth import store as growth_store
     empty = {"period": str(period), "symbol": str(symbol), "body": "",
-             "chars": 0, "updated_at": None}
-    return _growth_read(growth_store.note, empty, period, symbol, db=db)
+             "chars": 0, "updated_at": None, "images": []}
+    out = _growth_read(growth_store.note, empty, period, symbol, db=db)
+    out["images"] = growth_note_images(period, symbol, db=db)
+    return out
+
+
+def growth_note_images(period: str, symbol: str,
+                       db: str | Path | None = None) -> list[dict]:
+    """一条笔记的全部附图元信息（不含 BLOB），按上传顺序；没有表给空列表。"""
+    from stock_super_growth import store as growth_store
+    return _growth_read(growth_store.images, [], period, symbol, db=db)
+
+
+def growth_note_image(image_id: int,
+                      db: str | Path | None = None) -> dict | None:
+    """按 id 取一张附图（含 `data` BLOB）；没有这张图 / 没有表给 `None`。"""
+    from stock_super_growth import store as growth_store
+    return _growth_read(growth_store.image_data, None, image_id, db=db)
+
+
+def growth_add_note_image(period: str, symbol: str, filename: str | None,
+                          data, db: str | Path | None = None) -> dict:
+    """存一张附图。校验（文件头 / 单张大小 / 张数）在 `store.add_image()` 里，
+    不过时抛 `ValueError`，由路由翻译成 4xx。"""
+    from stock_super_growth import store as growth_store
+    conn = growth_connect(db, create=True)
+    try:
+        return growth_store.add_image(conn, period, symbol, filename, data)
+    finally:
+        conn.close()
+
+
+def growth_delete_note_image(image_id: int,
+                             db: str | Path | None = None) -> bool:
+    """删一张附图；没有这张图 / 老库没有表都返回 False（页面不 500）。"""
+    from stock_super_growth import store as growth_store
+    conn = growth_connect(db)
+    try:
+        return growth_store.delete_image(conn, image_id)
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        conn.close()
 
 
 def growth_note_meta(pairs, db: str | Path | None = None) -> dict:

@@ -252,10 +252,11 @@
              给「—」而不是一个点了会 404 的按钮。 #}
           <td class="note-cell">
             {% if r.note_period %}
-            <button class="note-btn{{ ' has' if r.note.chars }}" type="button"
+            <button class="note-btn{{ ' has' if (r.note.chars or r.note.images) }}" type="button"
                     data-chars="{{ r.note.chars }}"
+                    data-images="{{ r.note.images or 0 }}"
                     title="报告期末 {{ r.note_period }}{% if r.note.updated_at %} · 上次保存：{{ r.note.updated_at|clock }}{% else %} · 还没写过{% endif %}">
-              {{ '已写 %d 字'|format(r.note.chars) if r.note.chars else '写笔记' }}
+              {{ note_badge(r.note) }}
             </button>
             <small class="note-period">{{ r.note_period }}</small>
             {% else %}

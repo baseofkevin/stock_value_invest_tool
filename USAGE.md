@@ -547,7 +547,8 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 
 财报季动作，**不在 `all` 里**：判全是**单季营收同比与单季扣非同比两条都 ≥ 40%、
 且总市值 ≤ 300 亿**（`config.MV_YI_MAX`），筛完全市场后在 `/growth` 按季列出名单、
-逐只写笔记（2026-12-12 起不再下载财报 PDF）；`/review` 全表的「读财报的笔记」是同一张表，
+逐只写笔记（2026-12-12 起不再下载财报 PDF；2026-12-13 起笔记里可以贴财报截图），
+`/review` 全表的「读财报的笔记」是同一张表，
 挂每只票各自的最新报告期。两页第一列都有「研究」标记（点一下已研究、再点取消），
 按股票存进 `results.db.researched`，不跟财报季走。改了这三个阈值要重跑一次
 `./run.py getfinancial --skip-fetch`，名单才会按新口径重算。
@@ -626,13 +627,14 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 
 ### `/dataflow`：代码执行流程那页（由脚本生成）
 
-看板一共有 **24 条路由**，其中 **11 项在导航里**（首页 / 选股 / 周期 / 质量 / 估值 / 顶部 /
+看板一共有 **26 条路由**，其中 **11 项在导航里**（首页 / 选股 / 周期 / 质量 / 估值 / 顶部 /
 综合评估 / A股大势 / **超级成长** / 冷热极点 / **`/book` 原书学习**），`/dataflow` 和
 `/stock/<代码>`（从表格里点名称进去）**不在导航里**；另有 `/exclude`（排除一只票）、
 `/mvcap`（市值区间开关）、`/batch/note`（首页批次表的行业重点）、`/researched`（已研究标记）、`/trend/{week,day}.json`
-两个 JSON 路由，以及超级成长那三个
-（`/growth/<季>` 选季、`/growth/note` 读写笔记——
-`/growth` 与 `/review` 的笔记列共用这一条）。
+两个 JSON 路由，以及超级成长那几个
+（`/growth/<季>` 选季、`/growth/note` 读写笔记、`/growth/note/image` 上传附图、
+`/growth/note/image/<id>` 取原图、`/growth/note/image/<id>/delete` 删图——
+`/growth` 与 `/review` 的笔记列共用同一套）。
 
 `/dataflow` 是那份「数据从哪来、落哪张表、被哪条阈值筛」的说明书，首页 hero
 右上角那个入口就是它。

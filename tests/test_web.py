@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import copy
+import io
 import os
 import re
 import tempfile
@@ -3005,6 +3006,75 @@ class TestGrowthPage(WebCase):
         self.assertEqual(resp.status_code, 413)
         self.assertFalse(resp.get_json()["ok"])
 
+    # ---------------------------------------------------------------- 附图
+
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+    def _upload(self, client, name="财报截图.png", data=None, period=None,
+                symbol=None):
+        return client.post("/growth/note/image", data={
+            "period": period or self.PERIOD,
+            "symbol": symbol or self.SYMBOL,
+            "image": (io.BytesIO(data if data is not None else self.PNG), name),
+        }, content_type="multipart/form-data")
+
+    def test_image_upload_read_delete_roundtrip(self):
+        """传图 → 笔记详情带列表 → 取图 → 页面徽标 → 删图。"""
+        self._seed()
+        client = self.client()
+        resp = self._upload(client)
+        self.assertEqual(resp.status_code, 200)
+        saved = resp.get_json()
+        self.assertTrue(saved["ok"])
+        self.assertEqual(saved["image"]["mime"], "image/png")
+        self.assertEqual(len(saved["images"]), 1)
+        image_id = saved["image"]["id"]
+
+        note = client.get(
+            f"/growth/note?period={self.PERIOD}&symbol={self.SYMBOL}").get_json()
+        self.assertEqual([x["id"] for x in note["images"]], [image_id])
+        self.assertNotIn("data", note["images"][0])   # 列表不带二进制
+
+        pic = client.get(f"/growth/note/image/{image_id}")
+        self.assertEqual(pic.status_code, 200)
+        self.assertEqual(pic.data, self.PNG)
+        self.assertEqual(pic.headers["Content-Type"], "image/png")
+        self.assertEqual(pic.headers["X-Content-Type-Options"], "nosniff")
+
+        # 只传图、没写字，按钮也要显示「1 张图」（不是「写笔记」）
+        html = client.get(f"/growth/{self.PERIOD}").get_data(as_text=True)
+        self.assertIn("1 张图", html)
+
+        self.assertEqual(client.post(
+            f"/growth/note/image/{image_id}/delete").status_code, 200)
+        self.assertEqual(client.get(f"/growth/note/image/{image_id}").status_code,
+                         404)
+        self.assertEqual(client.get(
+            f"/growth/note?period={self.PERIOD}&symbol={self.SYMBOL}"
+        ).get_json()["images"], [])
+
+    def test_image_validation(self):
+        """名单外的键 404、非图片 400、超大 413——三道闸与正文同一套。"""
+        self._seed()
+        client = self.client()
+        self.assertEqual(self._upload(client, period="2026-06-30").status_code, 404)
+        self.assertEqual(self._upload(client, symbol="sh600000").status_code, 404)
+        self.assertEqual(self._upload(
+            client, name="note.txt", data=b"plain text").status_code, 400)
+        big = b"\x89PNG\r\n\x1a\n" + b"\x00" * (6 * 1024 * 1024)
+        self.assertEqual(self._upload(client, name="big.png",
+                                      data=big).status_code, 413)
+
+    def test_image_per_note_limit(self):
+        self._seed()
+        client = self.client()
+        from stock_super_growth.store import NOTE_IMAGES_MAX
+        for i in range(NOTE_IMAGES_MAX):
+            with self.subTest(i=i):
+                self.assertEqual(self._upload(client, name=f"{i}.png").status_code,
+                                 200)
+        self.assertEqual(self._upload(client, name="last.png").status_code, 400)
+
     # ---------------------------------------------------------------- 只读
 
     def test_reading_pages_does_not_create_tables(self):
@@ -3262,6 +3332,19 @@ class TestReviewNotes(WebCase):
 
         html = client.get("/review").get_data(as_text=True)
         self.assertIn(f"已写 {len(body)} 字", html)
+
+    def test_image_badge_on_review(self):
+        """`/review` 的笔记列同样能看到附图：只传图也要显示「1 张图」。"""
+        self._seed_finance()
+        client = self.client()
+        resp = client.post("/growth/note/image", data={
+            "period": self.PERIOD, "symbol": self.SYMBOL,
+            "image": (io.BytesIO(b"\x89PNG\r\n\x1a\n" + b"\x00" * 8), "图.png"),
+        }, content_type="multipart/form-data")
+        self.assertEqual(resp.status_code, 200)
+        html = client.get("/review").get_data(as_text=True)
+        self.assertIn("1 张图", html)
+        self.assertIn('data-images="1"', html)
 
     def test_old_period_is_still_refused(self):
         """不是最新一期、也不在 growth_result 名单里 → 404。"""

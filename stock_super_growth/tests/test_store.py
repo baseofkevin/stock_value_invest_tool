@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""结果库三张表：建表幂等、整期替换、笔记 UPSERT、备用源缓存、联表读法。
+"""结果库五张表：建表幂等、整期替换、笔记 UPSERT、备用源缓存、联表读法。
 
 最值得钉的两条：
 
@@ -47,6 +47,14 @@ class TestSchema(StoreCase):
     def test_empty_before_anything(self):
         self.assertEqual(store.seasons(self.conn), [])
         self.assertIsNone(store.latest_period(self.conn))
+
+    def test_seasons_work_without_image_table(self):
+        """老库没有 `growth_note_image`：季统计照常，只按正文数笔记。"""
+        store.replace_season(self.conn, "2026-09-30", [_row("a")])
+        store.save_note(self.conn, "2026-09-30", "a", "写完了")
+        self.conn.execute("drop table growth_note_image")
+        self.conn.commit()
+        self.assertEqual(store.season_stat(self.conn, "2026-09-30")["n_note"], 1)
 
 
 class TestSeason(StoreCase):
@@ -105,6 +113,85 @@ class TestNote(StoreCase):
         self.assertTrue(store.has_row(self.conn, "2026-09-30", "a"))
         self.assertFalse(store.has_row(self.conn, "2026-09-30", "b"))
         self.assertFalse(store.has_row(self.conn, "2026-06-30", "a"))
+
+
+class TestNoteImages(StoreCase):
+    """笔记附图（2026-12-13 加）：文件头认类型、单张/条数上限、按条取、删除。"""
+
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+
+    def test_add_read_delete_roundtrip(self):
+        store.replace_season(self.conn, "2026-09-30", [_row("a")])
+        saved = store.add_image(self.conn, "2026-09-30", "a", "截图.png", self.PNG)
+        self.assertEqual(saved["mime"], "image/png")
+        self.assertEqual(saved["bytes"], len(self.PNG))
+        self.assertEqual(saved["name"], "截图.png")
+
+        listed = store.images(self.conn, "2026-09-30", "a")
+        self.assertEqual([x["id"] for x in listed], [saved["id"]])
+        self.assertNotIn("data", listed[0])       # 列表不带 BLOB
+
+        got = store.image_data(self.conn, saved["id"])
+        self.assertEqual(got["data"], self.PNG)
+        self.assertEqual(got["mime"], "image/png")
+
+        self.assertTrue(store.delete_image(self.conn, saved["id"]))
+        self.assertIsNone(store.image_data(self.conn, saved["id"]))
+        self.assertFalse(store.delete_image(self.conn, saved["id"]))
+
+    def test_counts_show_up_in_list_and_meta(self):
+        store.replace_season(self.conn, "2026-09-30", [_row("a")])
+        store.add_image(self.conn, "2026-09-30", "a", "1.png", self.PNG)
+        store.add_image(self.conn, "2026-09-30", "a", "2.jpg", self.JPEG)
+        rows = store.rows(self.conn, "2026-09-30")
+        self.assertEqual(rows[0]["note"]["images"], 2)
+        meta = store.note_meta(self.conn, [("2026-09-30", "a")])
+        # 只传图、没写正文也要算"写过"：按钮不能还显示「写笔记」，
+        # 这一季的「笔记 N 只」也不能漏掉它
+        self.assertEqual(meta[("2026-09-30", "a")]["images"], 2)
+        self.assertEqual(meta[("2026-09-30", "a")]["chars"], 0)
+        self.assertEqual(store.season_stat(self.conn, "2026-09-30")["n_note"], 1)
+
+    def test_sniff_rejects_non_image(self):
+        for blob in (b"", b"<svg></svg>", b"hello world", b"GIF89"):
+            with self.subTest(blob=blob):
+                self.assertIsNone(store.sniff_image(blob))
+        self.assertEqual(store.sniff_image(self.PNG), ("image/png", "png"))
+        self.assertEqual(store.sniff_image(self.JPEG), ("image/jpeg", "jpg"))
+        webp = b"RIFF\x00\x00\x00\x00WEBPVP8 "
+        self.assertEqual(store.sniff_image(webp), ("image/webp", "webp"))
+
+    def test_add_rejects_non_image_and_oversize(self):
+        with self.assertRaises(ValueError):
+            store.add_image(self.conn, "2026-09-30", "a", "x.txt", b"plain text")
+        big = b"\x89PNG\r\n\x1a\n" + b"\x00" * (store.NOTE_IMAGE_BYTES_MAX + 1)
+        with self.assertRaises(ValueError):
+            store.add_image(self.conn, "2026-09-30", "a", "big.png", big)
+
+    def test_per_note_limit(self):
+        for i in range(store.NOTE_IMAGES_MAX):
+            store.add_image(self.conn, "2026-09-30", "a", f"{i}.png", self.PNG)
+        with self.assertRaises(ValueError):
+            store.add_image(self.conn, "2026-09-30", "a", "last.png", self.PNG)
+        # 另一条笔记 / 另一只票不受影响
+        store.add_image(self.conn, "2026-09-30", "b", "ok.png", self.PNG)
+        store.add_image(self.conn, "2026-06-30", "a", "ok.png", self.PNG)
+
+    def test_name_is_display_only(self):
+        saved = store.add_image(self.conn, "2026-09-30", "a",
+                                "C:\\Users\\x\\..\\shot.png", self.PNG)
+        self.assertEqual(saved["name"], "shot.png")
+
+    def test_old_db_without_table_degrades(self):
+        """老库没有 `growth_note_image`：列表/徽标读成 0，不抛 OperationalError。"""
+        import sqlite3
+        plain = sqlite3.connect(Path(self.tmp.name) / "plain.db")
+        plain.row_factory = sqlite3.Row
+        try:
+            self.assertEqual(store.image_counts(plain, [("2026-09-30", "a")]), {})
+        finally:
+            plain.close()
 
 
 class TestBackupCache(StoreCase):

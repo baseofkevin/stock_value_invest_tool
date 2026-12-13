@@ -1,7 +1,8 @@
-"""结果层：`results.db` 的三张表。**SQL 全在这个文件里**，页面只拿整理好的字典。
+"""结果层：`results.db` 的五张表。**SQL 全在这个文件里**，页面只拿整理好的字典。
 
-三张表分别是：`growth_result`（这一季的名单）、`growth_note`（人工笔记）、
-`growth_backup`（备用源的筛选级缓存，2026-12-12 加，见文件末尾）。
+五张表分别是：`growth_result`（这一季的名单）、`growth_note`（人工笔记）、
+`growth_note_image`（笔记附图，BLOB，2026-12-13 加）、`growth_scan`
+（每季扫描规模台账）、`growth_backup`（备用源的筛选级缓存，2026-12-12 加）。
 
 ## 为什么不是 `shared.db`
 
@@ -20,7 +21,7 @@
 
 `stock_data_fetch/results.py` 管的是"四个工具的周度批次"：`run` 台账、`*_result`
 表、首页的"N/4 步"。超级成长是**季度动作**，混进周度批次会让首页天天显示
-"第 5 步未跑"。所以本包自己 `create table if not exists`，不跑本包这三张表
+"第 5 步未跑"。所以本包自己 `create table if not exists`，不跑本包这几张表
 就永远不存在，老库零影响——`stock_market_trend/store.py` 先例。
 """
 
@@ -37,10 +38,18 @@ __all__ = [
     "connect", "DDL", "replace_season", "record_scan", "seasons", "rows",
     "note", "note_meta", "save_note", "note_count", "has_row",
     "latest_period", "season_stat",
+    "sniff_image", "image_ext", "add_image", "images", "image_data",
+    "delete_image", "image_counts", "NOTE_IMAGES_MAX", "NOTE_IMAGE_BYTES_MAX",
     "save_backup", "backup_at", "backup_stat", "BACKUP_COLS",
 ]
 
 BUSY_TIMEOUT_MS = 5000
+
+#: 一条笔记最多几张附图。**不是存储上限，是"一次上传别把抽屉和库撑爆"的上限**：
+#: 财报截图一张通常 100–600 KB，12 张足够一季读完还能对照。
+NOTE_IMAGES_MAX = 12
+#: 单张附图上限（6 MB）。只挡手机原图和整页长截图，正常截图远低于它。
+NOTE_IMAGE_BYTES_MAX = 6 * 1024 * 1024
 
 DDL = """
 create table if not exists growth_result(
@@ -70,6 +79,28 @@ create table if not exists growth_note(
 );
 
 create index if not exists ix_growth_result_sym on growth_result(symbol);
+
+-- 笔记附图（2026-12-13 加）：截图直接存 BLOB，**不落 `data/` 文件**。
+--
+-- 为什么不落文件：看板的写被架构限定成"只写 `results.db`"（原则四）。附图是
+-- 人写的笔记的一部分，跟着笔记走同一个库，就不必为"web 写文件"再开一个口子；
+-- 备份 `results.db` 时正文和图一起走，也不会出现"库还在、图丢了"。
+-- 图片按文件头认类型，`mime` 存的是认出来的那个（不信任客户端）。
+-- 单张 / 条数上限见 `NOTE_IMAGE_BYTES_MAX` / `NOTE_IMAGES_MAX`；`data` 只由
+-- `image_data()` 按 id 取，列表查询（`images()`）不带它。
+create table if not exists growth_note_image(
+    id         integer primary key autoincrement,
+    period     text not null,              -- 与 growth_note 同一个报告期
+    symbol     text not null,
+    name       text not null default '',   -- 上传时的文件名，只用于显示
+    mime       text not null,              -- image/png | jpeg | gif | webp
+    bytes      integer not null,
+    data       blob not null,
+    created_at text not null
+);
+
+create index if not exists ix_growth_note_image_note
+    on growth_note_image(period, symbol, id);
 
 -- 每季的**扫描规模台账**（2026-12-13 加）。
 --
@@ -110,7 +141,7 @@ create table if not exists growth_backup(
 
 
 def connect(path: str | Path | None = None, *, create: bool = True) -> sqlite3.Connection:
-    """开 `results.db`。`create=True` 时把三张表建上（幂等）。"""
+    """开 `results.db`。`create=True` 时把这几张表建上（幂等）。"""
     p = Path(path or config.results_db())
     if not p.exists() and not create:
         raise FileNotFoundError(p)
@@ -224,6 +255,33 @@ select r.period                                       as period,
  order by r.period desc
 """
 
+#: 老库没有 `growth_note_image` 时用上面那条；有这张表才把"只传了图、没写正文"
+#: 的票也算进"已写笔记"。**不并成一条 SQL**：老库上 `exists(...)` 会直接
+#: no such table，`seasons()` 抛出去就是整页空状态，等于看板挂了。
+_SEASON_SQL_IMAGES = """
+select r.period                                       as period,
+       count(*)                                       as n,
+       sum(case when n.body is not null
+                 or exists(select 1 from growth_note_image g
+                            where g.period = r.period and g.symbol = r.symbol)
+            then 1 else 0 end)                        as n_note,
+       max(r.judged_at)                               as judged_at
+  from growth_result r
+  left join growth_note n
+         on n.period = r.period and n.symbol = r.symbol
+ group by r.period
+ order by r.period desc
+"""
+
+
+def _has_image_table(conn: sqlite3.Connection) -> bool:
+    """`growth_note_image` 在不在。老库（还没传过图）上没有它。"""
+    try:
+        conn.execute("select 1 from growth_note_image limit 1")
+        return True
+    except sqlite3.OperationalError:
+        return False
+
 
 def _scan_rows(conn: sqlite3.Connection) -> dict[str, dict]:
     """`{period: {n_market, n_scanned, n_hit}}`；老库没有 `growth_scan` 时给空。"""
@@ -242,8 +300,9 @@ def seasons(conn: sqlite3.Connection) -> list[dict]:
     这张表时是 `None`，页面只显示原来的"命中 / 笔记"，不编一个分母出来。
     """
     scan = _scan_rows(conn)
+    sql = _SEASON_SQL_IMAGES if _has_image_table(conn) else _SEASON_SQL
     out = []
-    for r in conn.execute(_SEASON_SQL).fetchall():
+    for r in conn.execute(sql).fetchall():
         d = dict(r)
         meta = scan.get(d["period"], {})
         d["n_market"] = meta.get("n_market")
@@ -280,15 +339,20 @@ def rows(conn: sqlite3.Connection, period: str) -> list[dict]:
     """一季的全部命中行 + 笔记元信息（不含正文，正文按需取）。
 
     正文不进列表：一期几百条、每条几千字，整页塞进去就是几 MB 的 HTML。
-    页面在点击时才去 `/growth/note` 取（见 `web/app.py`）。
+    页面在点击时才去 `/growth/note` 取（见 `web/app.py`）。附图同理：这里只带
+    **张数**（按钮徽标用），二进制在点开抽屉后才按张取。
     """
-    return [_shape_row(dict(r)) for r in conn.execute(_ROW_SQL, (str(period),)).fetchall()]
+    out = [_shape_row(dict(r)) for r in conn.execute(_ROW_SQL, (str(period),)).fetchall()]
+    counts = image_counts(conn, [(d["period"], d["symbol"]) for d in out])
+    for d in out:
+        d["note"]["images"] = counts.get((str(d["period"]), str(d["symbol"])), 0)
+    return out
 
 
 def _shape_row(d: dict) -> dict:
     """把联表的扁平列收成 `note` 子字典，模板里好写。"""
     d["note"] = {"chars": d.pop("note_chars", None) or 0,
-                 "updated_at": d.pop("note_at", None)}
+                 "updated_at": d.pop("note_at", None), "images": 0}
     return d
 
 
@@ -326,13 +390,140 @@ def note_meta(conn: sqlite3.Connection, pairs) -> dict[tuple[str, str], dict]:
             f" where {where}", args).fetchall()
         for r in rows:
             out[(r["period"], r["symbol"])] = {
-                "chars": int(r["chars"] or 0), "updated_at": r["updated_at"]}
+                "chars": int(r["chars"] or 0), "updated_at": r["updated_at"],
+                "images": 0}
+    # 只传了图、没写字也是"写过的笔记"（`/growth/note/image` 不写 growth_note 行），
+    # 所以要拿图片数补出这些键；否则按钮会显示「写笔记」，点开却已经有图。
+    for key, n in image_counts(conn, wanted).items():
+        out.setdefault(key, {"chars": 0, "updated_at": None, "images": 0})
+        out[key]["images"] = n
     return out
 
 
 def note_count(conn: sqlite3.Connection) -> int:
     row = conn.execute("select count(*) from growth_note where chars > 0").fetchone()
     return int(row[0]) if row else 0
+
+
+# ---------------------------------------------------------------- 笔记附图
+
+#: 允许的图片类型：只认文件头，**不认客户端给的 Content-Type 和扩展名**。
+#: 只收「浏览器能直接画、且不会执行脚本」的四种位图；SVG 是 XML，能带
+#: `<script>`，同一个源下贴进来就是 XSS，所以明确不收。
+_IMAGE_MAGIC = (
+    (b"\x89PNG\r\n\x1a\n", "image/png", "png"),
+    (b"\xff\xd8\xff", "image/jpeg", "jpg"),
+    (b"GIF87a", "image/gif", "gif"),
+    (b"GIF89a", "image/gif", "gif"),
+)
+_IMAGE_EXT = {"image/png": "png", "image/jpeg": "jpg",
+              "image/gif": "gif", "image/webp": "webp"}
+
+
+def sniff_image(data) -> tuple[str, str] | None:
+    """按文件头认图片类型，返回 `(mime, ext)`；认不出返回 `None`。"""
+    head = bytes(data or b"")[:16]
+    for magic, mime, ext in _IMAGE_MAGIC:
+        if head.startswith(magic):
+            return mime, ext
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    return None
+
+
+def image_ext(mime: str) -> str:
+    """`image/jpeg` → `jpg`（取图路由的 `Content-Disposition` 要用）。"""
+    return _IMAGE_EXT.get(str(mime or "").lower(), "bin")
+
+
+def _clean_name(filename) -> str:
+    """上传文件名只留最后一段、去掉控制字符；**只用于显示**，不参与路径。"""
+    text = str(filename or "").replace("\\", "/").split("/")[-1].strip()
+    text = "".join(ch for ch in text if ch >= " " and ch != "\x7f")
+    return text[:120] or "图片"
+
+
+def add_image(conn: sqlite3.Connection, period: str, symbol: str,
+              filename: str | None, data) -> dict:
+    """存一张附图，返回不含 `data` 的元信息 `{id, name, mime, bytes, created_at}`。
+
+    校验的三条都在这里、不散到路由里：文件头（`sniff_image`）、单张大小、
+    每条笔记的张数。任何一条不过抛 `ValueError`，路由把它翻译成 4xx。
+    """
+    raw = bytes(data or b"")
+    if not raw:
+        raise ValueError("空文件")
+    if len(raw) > NOTE_IMAGE_BYTES_MAX:
+        raise ValueError(
+            f"图片太大（{len(raw) / 1024 / 1024:.1f} MB，上限 "
+            f"{NOTE_IMAGE_BYTES_MAX // (1024 * 1024)} MB）")
+    kind = sniff_image(raw)
+    if kind is None:
+        raise ValueError("只收 PNG / JPEG / GIF / WebP 图片")
+    mime, _ext = kind
+    name = _clean_name(filename)
+    now = _now()
+    with conn:
+        n = conn.execute(
+            "select count(*) from growth_note_image where period=? and symbol=?",
+            (str(period), str(symbol))).fetchone()[0]
+        if int(n) >= NOTE_IMAGES_MAX:
+            raise ValueError(f"一条笔记最多 {NOTE_IMAGES_MAX} 张图，先删掉一张")
+        cur = conn.execute(
+            "insert into growth_note_image(period, symbol, name, mime, bytes,"
+            " data, created_at) values(?,?,?,?,?,?,?)",
+            (str(period), str(symbol), name, mime, len(raw), raw, now))
+        image_id = int(cur.lastrowid)
+    return {"id": image_id, "name": name, "mime": mime,
+            "bytes": len(raw), "created_at": now}
+
+
+def images(conn: sqlite3.Connection, period: str, symbol: str) -> list[dict]:
+    """一条笔记的全部附图元信息（**不含 BLOB**），按上传顺序。"""
+    return [dict(r) for r in conn.execute(
+        "select id, period, symbol, name, mime, bytes, created_at"
+        " from growth_note_image where period=? and symbol=? order by id",
+        (str(period), str(symbol))).fetchall()]
+
+
+def image_data(conn: sqlite3.Connection, image_id: int) -> dict | None:
+    """按 id 取一张图（含 `data`）；没有返回 `None`。"""
+    row = conn.execute(
+        "select id, period, symbol, name, mime, bytes, data, created_at"
+        " from growth_note_image where id=?", (int(image_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def delete_image(conn: sqlite3.Connection, image_id: int) -> bool:
+    """删一张图；返回是否真的删掉了一行。"""
+    with conn:
+        cur = conn.execute("delete from growth_note_image where id=?",
+                           (int(image_id),))
+    return cur.rowcount > 0
+
+
+def image_counts(conn: sqlite3.Connection, pairs) -> dict[tuple[str, str], int]:
+    """批量读若干 `(period, symbol)` 的附图**张数**，给列表按钮的徽标用。
+
+    老库（还没跑过写入、没有 `growth_note_image` 表）返回空 dict 而不是抛：
+    页面要照常开。分块拼 `where` 的理由与 `note_meta()` 相同。
+    """
+    wanted = [(str(p), str(s)) for p, s in (pairs or []) if p and s]
+    if not wanted:
+        return {}
+    out: dict[tuple[str, str], int] = {}
+    try:
+        for i in range(0, len(wanted), 400):
+            chunk = wanted[i:i + 400]
+            where = " or ".join(["(period=? and symbol=?)"] * len(chunk))
+            args = [x for pair in chunk for x in pair]
+            for r in conn.execute(
+                    f"select period, symbol, count(*) as n from growth_note_image"
+                    f" where {where} group by period, symbol", args):
+                out[(r["period"], r["symbol"])] = int(r["n"])
+    except sqlite3.OperationalError:          # 老库没有这张表
+        return {}
+    return out
 
 
 # ---------------------------------------------------------------- 备用源缓存

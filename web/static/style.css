@@ -1130,6 +1130,43 @@ body.note-open{overflow:hidden}
 }
 .note-foot button:hover{border-color:#99f6e4;color:var(--teal);background:var(--ok-bg)}
 
+/* 笔记附图：缩略图一行，多了换行；抽屉本来就窄，92px 的方格够看清是哪个表。
+   点缩略图在新标签页看原图（不在这儿做 lightbox：财报截图要放大看细节，
+   新标签页的缩放/另存为比自绘的浮层好用）。 */
+.note-images{
+  display:flex;flex-direction:column;gap:8px;
+  padding:10px 16px;border-top:1px solid var(--line);
+  max-height:34vh;overflow-y:auto;flex:0 0 auto;
+}
+.note-images.drag{background:var(--ok-bg);box-shadow:inset 0 0 0 2px #99f6e4}
+.note-image-list{display:flex;flex-wrap:wrap;gap:8px}
+.note-image-list:empty{display:none}
+.note-image{position:relative;flex:0 0 auto;width:92px;height:92px;
+  border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#f8fafc}
+.note-image img{display:block;width:100%;height:100%;object-fit:cover;cursor:zoom-in}
+.note-image-del{
+  position:absolute;top:2px;right:2px;width:20px;height:20px;padding:0;
+  display:flex;align-items:center;justify-content:center;
+  border:none;border-radius:999px;background:rgba(15,23,42,.62);
+  color:#fff;font-size:14px;line-height:1;cursor:pointer;
+}
+.note-image-del:hover{background:#b91c1c}
+.note-image-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  font-size:11.5px;color:var(--muted)}
+.note-image-add{
+  padding:4px 12px;border:1px dashed #cbd5e1;border-radius:999px;
+  background:#fff;color:#475569;font-size:12px;cursor:pointer;
+  transition:all .15s ease;
+}
+.note-image-add:hover{border-color:#99f6e4;color:var(--teal);background:var(--ok-bg)}
+.note-image-add.off{opacity:.5;pointer-events:none}
+.note-image-status{white-space:nowrap}
+.note-image-status.ok{color:var(--good)}
+.note-image-status.busy{color:var(--info)}
+.note-image-status.warn{color:var(--warn)}
+.note-image-status.bad{color:#b91c1c}
+.note-image-hint{margin-left:auto;color:#94a3b8}
+
 /* 空状态里的命令块：与顶栏的等宽块同一套（这是唯一一处"让人抄命令"的地方） */
 .note-cmd{
   margin:10px 0 12px;padding:12px 14px;border-radius:10px;

@@ -2,9 +2,9 @@
 
 把 `results.db` 渲染成一组页面：批次总览、五个工具的结论页、综合评估、超级成长、
 冷热极点、A股大势历史、个股合并页。**只读**——工具照旧把结果写进去，刷新页面即最新；
-唯一的写是四处**人在页面上产生的**东西：`excluded`（排除名单）、`growth_note`
-（读财报的笔记）、`batch_note`（每批的行业重点）与 `researched`（已研究标记），
-都不落盘就白写了。
+唯一的写是五处**人在页面上产生的**东西：`excluded`（排除名单）、`growth_note`
+（读财报的笔记）、`growth_note_image`（笔记里贴的财报截图，BLOB）、`batch_note`
+（每批的行业重点）与 `researched`（已研究标记），都不落盘就白写了。
 
 ```bash
 ./run.py runweb                  # 常用入口；默认 127.0.0.1:5000 + debug
@@ -37,8 +37,8 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
   的 `_migrate`）。
 - `tests/test_web.py` 里有 `TestReadOnly` 专门守着这条（2 项）。
 
-**例外只有四处：`/exclude`、`/growth/note`、`/batch/note` 与 `/researched`。**
-都是"不落地就没了"的人工内容，重跑工具算不出来：
+**例外只有五处：`/exclude`、`/growth/note`（含附图 `/growth/note/image`）、
+`/batch/note` 与 `/researched`。** 都是"不落地就没了"的人工内容，重跑工具算不出来：
 
 1. **`/exclude`**：选股页的「排除」要把票记下来，`results.db` 里多一张 `excluded`
    表（`symbol` 主键 + `name` + `created_at`）：
@@ -56,7 +56,8 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
    `growth_connect()` / `growth_seasons()` / `growth_rows()` …）透传过去。
 
 - 写只走 `growth_connect()`（同一个 `connect_rw()` 路径），一次 UPSERT 立刻关。
-- 只写 `growth_note` 一张；`growth_result` 由 `getfinancial` 独占。
+- 只写 `growth_note` 一张（附图是另一张 `growth_note_image`，见下面第 5 条）；
+  `growth_result` 由 `getfinancial` 独占。
 - 可写的 `(period, symbol)` 有两类：`/growth` 名单内（`growth_has_row()`），
   或**该票在 `shared.db.finance` 里的最新报告期**（`/review` 的笔记列就这么挂，
   见下面 `/review` 一节）。其余一律 404，不让页面变成"任意键值都能写"的入口；
@@ -81,7 +82,23 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
      否则 404；不给任意键值留入口。
    - 两页读取时 `db.researched()` 一次取完整张表，再按行挂布尔值。
 
-## 页面地图（23 条路由）
+5. **`/growth/note/image`**（2026-12-13 加）：读财报笔记的**附图**。
+   `results.db` 里多一张 `growth_note_image`（`id` 自增 + `period` + `symbol`
+   + `name` + `mime` + `bytes` + `data` BLOB + `created_at`），DDL 与读写都在
+   `stock_super_growth/store.py`，`db.py` 只做薄壳。
+   - 三条路由：`POST /growth/note/image`（multipart：`period` / `symbol` / `image`
+     一个文件）、`GET /growth/note/image/<id>`（吐二进制）、
+     `POST /growth/note/image/<id>/delete`。
+   - 三道闸与正文共用：报告期 / 代码写法、`_note_target_exists()`（名单内或该票
+     最新报告期）；图片本身再判文件头（只收 PNG / JPEG / GIF / WebP，**不收 SVG**，
+     不信任客户端 `Content-Type`）、单张 ≤ 6 MB（413）、一条笔记 ≤ 12 张（400）。
+   - 图存 **BLOB、不落 `data/` 文件**：这样"web 只写 `results.db`"（原则四）不用
+     开新口子，备份结果库时笔记和图一起走。出图带入库时认出来的 `Content-Type` +
+     `X-Content-Type-Options: nosniff`，浏览器不会把上传的文件当 HTML/JS 执行。
+   - 附图按 id 缓存（内容不变，删掉不复用 id）；列表徽标上的「N 图」来自
+     `store.rows()` / `note_meta()` 的批量计数，正文和图都只在抽屉打开时按需取。
+
+## 页面地图（26 条路由）
 
 | 路由 | 页面 | 数据来源 | 备注 |
 |---|---|---|---|
@@ -99,8 +116,11 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/review` | 评估 | `db.merged()`（单只/CSV 时 `db.merged_symbols()`）+ `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算；「提示」列的订单那条复用 `finance` 里的合同负债 |
 | `/extreme` | 冷热极点 | `shared.db` 的 `price` / `index_price` + `results.db.price_stat` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
 | `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302）；股票名在评估历史里出现过时链到 `/review?date=&symbol=#review-all-table` 并定位 |
-| `/growth/<period>` | 同上 | `growth_result` + `growth_note` + `growth_scan` | 报告期（`2026-09-30`）；不是表里的季就 404，不静默退回最新 |
-| `/growth/note` | — | 写/读 `results.db.growth_note` | `?period=&symbol=` GET 取正文；POST 存正文；`/growth` 名单内或**该票最新报告期**（`/review` 那列）才可写，其余 404、超 20 万字符 413、`no-store` |
+| `/growth/<period>` | 同上 | `growth_result` + `growth_note` + `growth_note_image`（只数张数）+ `growth_scan` | 报告期（`2026-09-30`）；不是表里的季就 404，不静默退回最新 |
+| `/growth/note` | — | 写/读 `results.db.growth_note` | `?period=&symbol=` GET 取正文**和附图列表**；POST 存正文；`/growth` 名单内或**该票最新报告期**（`/review` 那列）才可写，其余 404、超 20 万字符 413、`no-store` |
+| `/growth/note/image` | — | 写 `results.db.growth_note_image` | multipart `period` / `symbol` / `image`；只收 PNG/JPEG/GIF/WebP、单张 ≤ 6 MB（413）、每条 ≤ 12 张（400），键的闸与正文共用 |
+| `/growth/note/image/<id>` | — | 读 `results.db.growth_note_image.data` | 吐二进制；`Content-Type` 用入库时认出来的 mime + `nosniff`，长缓存 |
+| `/growth/note/image/<id>/delete` | — | 删 `results.db.growth_note_image` 一行 | POST；没有这张图 404 |
 | `/trend` | A股大势 | `results.db.market_regime` + `shared.db.market_index_week` / `market_index_day` / `market_temp_week` | 全量历史表 + 量能曲线（周/日两个视图，各自可翻历史区间）+ 周视图叠加全市场温度/万得全A |
 | `/trend/week.json` | 同上 | `shared.db.market_index_week` / `market_temp_week` | 周视图翻页/换跨度/跳日期时按需取的一段（JSON，含同窗口的 `temperature`） |
 | `/trend/day.json` | 同上 | `shared.db.market_index_day` | 日视图翻页/换跨度/跳日期时按需取的一段（JSON） |
@@ -461,6 +481,12 @@ V 里不出现 Q、不出现 Q×V 买卖结论，与个股估值页同一个口�
 写入闸也据此放宽：`/growth/note` 现在认"名单内"或"该票最新报告期"，
 旧报告期仍然 404。
 
+2026-12-13 起笔记可以**贴图**（财报截图）：抽屉里选文件、`Ctrl+V` 粘贴或把图片
+拖进来，立刻上传到 `results.db.growth_note_image`，缩略图排在输入框下方，
+右上角 × 删除、点开在新标签页看原图。两页共用同一套（同一个抽屉、同一份 JS、
+同一张按 `(period, symbol)` 挂的表），`/review` 看到的图和 `/growth` 的同一篇
+笔记是同一批。按钮徽标变成「已写 N 字 · M 图」（只有图时是「M 张图」）。
+
 同一版全表（以及 `/growth` 名单）第一列加了 **「研究」标记**：点一下 = 已研究，
 再点 = 取消。按**股票**存在 `results.db.researched`，不跟财报季/批次走；
 两页共用 `db.researched()` 与 `static/researched.js`，刷新、换季、换批都还在。
@@ -668,7 +694,7 @@ db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML�
    搬回模块之后那条断言连同副本一起删了——**改阈值只改 `rules.py` 一处**。
 6. **`/book` 依赖一个 5.5MB 的生成文件**。仓库里没有这个文件时该页 404，
    导航里那一项照样在。
-7. **除了「排除」「读财报笔记」「批次行业重点」「研究标记」四处，没有别的写操作**；也没有登录和分页。
+7. **除了「排除」「读财报笔记（含附图）」「批次行业重点」「研究标记」五处，没有别的写操作**；也没有登录和分页。
    `/batches` 最多 52 批、`/extreme` 一次拉一天的全市场（约 5500 行），
    图表靠前端过滤（`chart-filter.js`）。
 8. **笔记没有版本历史**：`growth_note` 一行一版（`updated_at` 只留最后一次），
@@ -682,7 +708,7 @@ cd /home/kevin/MyData/stock_value_invest_tool
 STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 ```
 
-**194 项，2026-12-12 实跑全绿**（`tests/test_web.py`，不是一个包内的 tests 目录）。
+**204 项，2026-12-13 实跑全绿**（`tests/test_web.py`，不是一个包内的 tests 目录）。
 按类拆开：
 
 | 类 | 项数 | 盯什么 |

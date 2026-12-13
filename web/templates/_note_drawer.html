@@ -1,7 +1,11 @@
 {# 读财报笔记抽屉：/growth 与 /review 共用一份。
-   fixed 定位，不占正文流；正文由 static/growth-note.js 在点击时现取，
-   不把几百条笔记塞进首屏。 #}
-<aside class="note-drawer" id="note-drawer" hidden aria-label="读财报的笔记">
+   fixed 定位，不占正文流；正文与附图由 static/growth-note.js 在点击时现取，
+   不把几百条笔记塞进首屏。
+   附图上限只有一处口径：stock_super_growth/store.py 的 NOTE_IMAGES_MAX /
+   NOTE_IMAGE_BYTES_MAX，经 app.py 注入模板，JS 从 data-* 读（不各写一个数字）。 #}
+<aside class="note-drawer" id="note-drawer" hidden aria-label="读财报的笔记"
+       data-image-max="{{ NOTE_IMAGES_MAX }}"
+       data-image-bytes="{{ NOTE_IMAGE_BYTES_MAX }}">
   <div class="note-top">
     <div class="note-title">
       <b id="note-name">—</b>
@@ -17,8 +21,21 @@
     <button type="button" id="note-restore-yes">恢复到输入框</button>
     <button type="button" id="note-restore-no">丢弃草稿</button>
   </div>
-  <textarea id="note-body" placeholder="读完这份财报，写下：收入与利润为什么涨/跌、增长是量还是价、现金流跟得上吗、下个季度看什么…&#10;&#10;（输入会自动保存，不用点保存按钮）"
+  <textarea id="note-body" placeholder="读完这份财报，写下：收入与利润为什么涨/跌、增长是量还是价、现金流跟得上吗、下个季度看什么…&#10;&#10;（输入会自动保存，不用点保存按钮；财报截图可直接 Ctrl+V 贴进来）"
             spellcheck="false"></textarea>
+  {# 附图：缩略图一行，点开看原图，右上角 × 删。「＋ 添加图片」走隐藏的
+     file input；粘贴截图与拖文件到抽屉上也在 growth-note.js 里接管。 #}
+  <div class="note-images" id="note-images-wrap">
+    <div class="note-image-list" id="note-images"></div>
+    <div class="note-image-bar">
+      <label class="note-image-add" for="note-image-input" id="note-image-add"
+             title="选一张或多张图片；也可以直接把截图粘贴到笔记里">＋ 添加图片</label>
+      <input type="file" id="note-image-input" multiple hidden
+             accept="image/png,image/jpeg,image/gif,image/webp">
+      <span class="note-image-status" id="note-image-status"></span>
+      <span class="note-image-hint">可粘贴截图（Ctrl+V）</span>
+    </div>
+  </div>
   <div class="note-foot">
     <span>字数 <b id="note-chars">0</b></span>
     <button type="button" id="note-flush">立即保存</button>

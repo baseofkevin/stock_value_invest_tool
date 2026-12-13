@@ -24,7 +24,7 @@
 
 1. **这段代码发请求了吗？** 发了 → 必须在 `stock_data_fetch/`（唯一例外：`scripts/` 下的一次性脚本，见 §6 例外表）。
 2. **是在算还是在画？** 算 → 模块包内纯函数，入参是行、出参是结论、能单测；画 → `web/templates/`。
-3. **我要写哪个库？** `shared.db` 只有数据层（原件 + `coverage`/`watermark`/`meta` 三本账，同事务）和两个旁路包（各自的 `market_*` / `price`）能写；`web` 只许写 `results.db` 的四张人工表：`excluded`、`growth_note`、`batch_note` 与 `researched`。
+3. **我要写哪个库？** `shared.db` 只有数据层（原件 + `coverage`/`watermark`/`meta` 三本账，同事务）和两个旁路包（各自的 `market_*` / `price`）能写；`web` 只许写 `results.db` 的五张人工表：`excluded`、`growth_note`、`growth_note_image`（笔记附图，BLOB）、`batch_note` 与 `researched`。
 
 ## 3. 五条红线（§5 三笔旧账换来的，别再欠第四笔）
 

@@ -38,8 +38,9 @@
 
 工具页都接受两个参数：`?date=YYYY-MM-DD` 看指定批次，`?run=<id>` 看那一次运行；
 不给就停在最新批次。页面之间靠股票代码串联，没有登录；**写操作只有人工内容**
-——`/exclude`（排除名单）、`/growth/note`（读财报笔记）、`/batch/note`（每批的行业重点）、
-`/researched`（已研究标记），都写进 `results.db` 自己的表，随时能改、能清空。
+——`/exclude`（排除名单）、`/growth/note`（读财报笔记）、`/growth/note/image`
+（笔记里的截图）、`/batch/note`（每批的行业重点）、`/researched`（已研究标记），
+都写进 `results.db` 自己的表，随时能改、能清空。
 """
 from __future__ import annotations
 
@@ -73,6 +74,10 @@ from stock_cycle_elastic.cycle import readings as _cycle_readings
 from stock_market_trend import series as trend_series
 # 超级成长的市值阈值属于那个包：看板不重写一遍判定口径。
 from stock_super_growth import config as growth_config
+# 笔记附图的上限（单张大小 / 每条张数）也只有一处口径，在模块的 store.py 里；
+# 路由、抽屉模板（data-max）和 JS 都读同一组常量，不各写一个数字。
+from stock_super_growth.store import (NOTE_IMAGE_BYTES_MAX, NOTE_IMAGES_MAX,
+                                      image_ext)
 
 
 def _cycle_reads(detail):
@@ -328,6 +333,22 @@ def _clock(value):
     if len(text) < 16:
         return text or "—"
     return text[5:10].replace("-", "-") + " " + text[11:16]
+
+
+def _note_badge(note) -> str:
+    """笔记按钮上的字，`/growth` 与 `/review` 两页共用一套说法。
+
+    `写笔记` / `已写 1200 字` / `3 张图` / `已写 1200 字 · 3 图`。
+    JS 那边的 `badgeText()` 是同一句话（保存/传图后不刷页面也得跟着变），
+    改这里时记得一起改 `static/growth-note.js`。
+    """
+    n = int((note or {}).get("chars") or 0)
+    m = int((note or {}).get("images") or 0)
+    if not n and not m:
+        return "写笔记"
+    if n and m:
+        return f"已写 {n} 字 · {m} 图"
+    return f"已写 {n} 字" if n else f"{m} 张图"
 
 
 def _iso_or_none(value):
@@ -619,6 +640,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 static_folder=str(here / "static"))
     app.json.ensure_ascii = False
     app.config["DB_PATH"] = db_path or os.environ.get("STOCK_RESULTS_DB") or db.DEFAULT_DB
+    # 一次请求的请求体上限：主要是给笔记附图留的（单张 6 MB + multipart 余量）。
+    # 其它路由最大的请求体是 20 万字的笔记正文（约 600 KB），离它很远；
+    # 超过这个数的上传在解析前就被 Flask 挡掉，不会先落成一个临时大文件。
+    app.config["MAX_CONTENT_LENGTH"] = NOTE_IMAGE_BYTES_MAX + 1024 * 1024
 
     # Jinja 里要用的格式化/配色工具，一次性注入，模板里不用 import
     app.jinja_env.filters.update(pct=_fmt_pct, num=_fmt_num, ratio=_fmt_ratio,
@@ -630,7 +655,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                  cyclereads=_cycle_reads, season=_season_label,
                                  deadline=_season_deadline)
     app.jinja_env.globals.update(TOOLS=db.TOOLS, ORDER=db.ORDER, TODAY=dt.date.today,
-                                 KIND_LABEL=db.KIND_LABEL, tips=tips)
+                                 KIND_LABEL=db.KIND_LABEL, tips=tips,
+                                 note_badge=_note_badge,
+                                 NOTE_IMAGES_MAX=NOTE_IMAGES_MAX,
+                                 NOTE_IMAGE_BYTES_MAX=NOTE_IMAGE_BYTES_MAX)
 
     @contextmanager
     def conn():
@@ -901,6 +929,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             for it in report["rows"]:
                 n = meta.get((it["note_period"], it["symbol"])) or {}
                 it["note"] = {"chars": n.get("chars") or 0,
+                              "images": n.get("images") or 0,
                               "updated_at": n.get("updated_at")}
                 # 研究标记按股票存（不按报告期）：两页看到的是同一个状态
                 it["researched"] = it["symbol"] in marks
@@ -974,8 +1003,14 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     def growth_note():
         """读 / 实时保存笔记。**看板第二个写入口**（第一个是 `/exclude`）。
 
-        `GET  ?period=&symbol=` → `{period, symbol, body, chars, updated_at}`
-        `POST {period, symbol, body}` → 同上（保存后的那一份）
+        `GET  ?period=&symbol=` → `{period, symbol, body, chars, updated_at, images}`
+        `POST {period, symbol, body}` → `{period, symbol, body, chars, updated_at}`
+        （存正文不返附图列表：图没变，前端本地那份就是对的）
+
+        附图（2026-12-13 加）**不走这条路由**：传图是
+        `POST /growth/note/image`，取图是 `GET /growth/note/image/<id>`，
+        删图是 `POST /growth/note/image/<id>/delete`。正文和附图各自独立保存，
+        写正文不会碰到图，反过来也一样。
 
         自动保存是前端每 1.5 秒最多发一次（`static/growth-note.js` 里 debounce），
         所以这里不做任何节流；`no-store` 让浏览器别缓存 GET 的结果，
@@ -1001,6 +1036,66 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         resp = jsonify(db.growth_note(period, symbol, app.config["DB_PATH"]))
         resp.headers["Cache-Control"] = "no-store"
         return resp
+
+    @app.route("/growth/note/image", methods=["POST"])
+    def growth_note_image_upload():
+        """给一条笔记传一张附图（2026-12-13 加）。
+
+        `multipart/form-data`：`period` / `symbol` / `image`（一个文件）。
+        返回 `{ok, image, images}`——`images` 是这条笔记上传后的完整列表，
+        前端拿它整体替换缩略图，不用自己拼"第几张"。
+
+        三道闸与笔记正文共用：报告期 / 代码写法、`_note_target_exists()`
+        （名单内或该票最新报告期）；图片本身的三条（文件头、单张 6 MB、
+        一条笔记 12 张）在 `store.add_image()` 里，路由只负责翻译成 4xx。
+        """
+        period = _growth_period(str(request.form.get("period") or ""))
+        symbol = _growth_symbol(str(request.form.get("symbol") or ""))
+        if not _note_target_exists(period, symbol):
+            return jsonify({"ok": False,
+                            "error": "这不是这只票的最新报告期，也不在这一季的名单里"}), 404
+        upload = request.files.get("image")
+        if upload is None:
+            return jsonify({"ok": False, "error": "没收到图片"}), 400
+        data = upload.read(NOTE_IMAGE_BYTES_MAX + 1)
+        if len(data) > NOTE_IMAGE_BYTES_MAX:
+            return jsonify({"ok": False,
+                            "error": f"图片太大（上限 "
+                                     f"{NOTE_IMAGE_BYTES_MAX // (1024 * 1024)} MB）"}), 413
+        try:
+            saved = db.growth_add_note_image(period, symbol, upload.filename,
+                                             data, app.config["DB_PATH"])
+        except ValueError as err:
+            return jsonify({"ok": False, "error": str(err)}), 400
+        return jsonify({"ok": True, "image": saved,
+                        "images": db.growth_note_images(period, symbol,
+                                                        app.config["DB_PATH"]),
+                        "max": NOTE_IMAGES_MAX})
+
+    @app.route("/growth/note/image/<int:image_id>")
+    def growth_note_image_file(image_id: int):
+        """按 id 吐出附图二进制。
+
+        `Content-Type` 用入库时**按文件头认出来**的 mime（不是上传时客户端说的），
+        再加 `nosniff`：即使浏览器猜错也不会把文件当 HTML/JS 执行。
+        图片 id 的内容不会变，所以给长缓存；删掉后 id 不会复用。
+        """
+        row = db.growth_note_image(image_id, app.config["DB_PATH"])
+        if not row:
+            abort(404, description="没有这张图片")
+        resp = Response(row["data"], mimetype=row["mime"])
+        resp.headers["Content-Disposition"] = (
+            f'inline; filename="note-{image_id}.{image_ext(row["mime"])}"')
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        return resp
+
+    @app.route("/growth/note/image/<int:image_id>/delete", methods=["POST"])
+    def growth_note_image_delete(image_id: int):
+        """删一张附图。图片 id 只能来自上传接口，所以这里不再校验报告期。"""
+        if not db.growth_delete_note_image(image_id, app.config["DB_PATH"]):
+            return jsonify({"ok": False, "error": "没有这张图片"}), 404
+        return jsonify({"ok": True})
 
     @app.route("/extreme")
     def extreme_page():
