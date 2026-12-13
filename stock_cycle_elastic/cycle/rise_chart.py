@@ -10,8 +10,9 @@
     PE / PB / PS                       —— 同一件事的三个角度
 
 八条里既有金额（千差万别）又有倍数（跨数量级），**共用一根纵轴是不可能的**，
-所以每条泳道各自一个 canvas、各自一套刻度、都不标纵轴数字：读的是"形状与拐点"，
-不是绝对值；绝对值看右端标签与下面的表。脚注写明这一点，避免被当定量图引用。
+所以每条泳道各自一个 canvas、各自一套刻度。每条泳道标 **最多 3 个参考刻度**，
+但读图仍以"形状与拐点"为主；精确绝对值看右端标签与下面的表。脚注写明这一点，
+避免被当定量图引用。
 
 倍数取对数轴：2018 年 12 倍到 2026 年 300 倍，线性轴会把前六年压成一条直线。
 金额取线性并**强制包含 0**：扣非会转负，对数轴画不出来，而"业绩掉到 0 以下"
@@ -66,6 +67,15 @@ def esc(value):
     return "" if value is None else _escape(str(value), quote=True)
 
 
+def _rgba(color, alpha):
+    """`#1f2933` → `rgba(31,41,51,.08)`；泳道底色用，颜色是模块内常量。"""
+    h = str(color).lstrip("#")
+    if len(h) == 3:
+        h = "".join(c + c for c in h)
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
+
+
 #: 基本面三列的稀疏化：这些量两个披露日之间是常数，逐周铺成数组会画成"阶梯"，
 #: 只在换期那一周落点、由 spanGaps 连直线，才是读者要的"连续曲线"。
 SPARSE = ("rev", "ded", "cf")
@@ -98,20 +108,87 @@ def _lane_values(series, key, kind):
     return out
 
 
+#: 稳健分位：线性取 p1~p99，对数取 p2~p98。样本太少时退回 min/max。
+#: 极值不丢——超出这个范围的周末会在泳道边缘标一个小菱形，悬停给真值。
+#: 不用 p5/p95：对数泳道会标出近 10% 的点，菱形太密，反而看不清主线。
+ROBUST_Q = {1: (0.01, 0.99), 2: (0.02, 0.98)}
+#: 少于这么多**非空点**时，分位没有统计意义，直接用 min/max。
+ROBUST_MIN_N = 20
+
+
+def _quantile(clean, q):
+    """已排序列表的线性插值分位（numpy 默认口径，不引 numpy）。"""
+    pos = (len(clean) - 1) * q
+    lo = int(pos)
+    hi = min(lo + 1, len(clean) - 1)
+    return clean[lo] + (clean[hi] - clean[lo]) * (pos - lo)
+
+
 def _bounds(values, kind):
-    clean = [v for v in values if v is not None]
+    """返回 `(显示下限, 显示上限, 极值列表)`。
+
+    原始 min/max 会让一个 385 倍的 PE、一笔 -16 亿的现金流把其余几年的波动
+    压成一条直线。这里先按稳健分位裁出"主体区间"，再留 8%~12% 边距；
+    超出主体区间的点不静默丢掉，放进 `outliers` 由前端画边缘标记。
+    """
+    clean = sorted(v for v in values if v is not None)
     if not clean:
-        return None, None
+        return None, None, []
+    if kind == 2 and clean[-1] <= 0:
+        return None, None, []
+
+    if len(clean) < ROBUST_MIN_N:
+        cut_low, cut_high = clean[0], clean[-1]
+    else:
+        q_low, q_high = ROBUST_Q[2 if kind == 2 else 1]
+        cut_low, cut_high = _quantile(clean, q_low), _quantile(clean, q_high)
+
+    # 含零轴：只有真的转负了才把 0 拉进来，一直为正就别浪费高度。
+    if kind == 1 and clean[0] < 0:
+        cut_low = min(cut_low, 0.0)
+        cut_high = max(cut_high, 0.0)
+
+    span = cut_high - cut_low
+    if span <= 0:
+        span = abs(cut_high) or 1.0
+
     if kind == 2:
-        low, high = min(clean), max(clean)
-        if high <= 0:
-            return None, None
-        return round(low * 0.82, 4), round(high * 1.18, 4)
-    low, high = min(clean), max(clean)
-    if kind == 1 and low < 0:
-        high = max(high, 0.0)      # 只有真的转负了才把 0 拉进来；一直为正就别浪费高度
-    span = high - low or (abs(high) or 1.0)
-    return round(low - span * 0.10, 4), round(high + span * 0.10, 4)
+        low = max(1e-9, cut_low * 0.88)
+        high = cut_high * 1.12
+    else:
+        low = cut_low - span * 0.08
+        high = cut_high + span * 0.08
+
+    # 连续超出范围的周只标**这一段最极端的那个点**：否则 PB 早期一连十几周
+    # 都在上边缘，会排出一串菱形，把主线遮住。分开的几段各标一个。
+    outliers = []
+    i = 0
+    while i < len(values):
+        value = values[i]
+        if value is None:
+            i += 1
+            continue
+        if value > cut_high:
+            j = i
+            best = i
+            while j < len(values) and values[j] is not None and values[j] > cut_high:
+                if values[j] > values[best]:
+                    best = j
+                j += 1
+            outliers.append({"i": best, "v": values[best], "edge": "high"})
+            i = j
+        elif value < cut_low:
+            j = i
+            best = i
+            while j < len(values) and values[j] is not None and values[j] < cut_low:
+                if values[j] < values[best]:
+                    best = j
+                j += 1
+            outliers.append({"i": best, "v": values[best], "edge": "low"})
+            i = j
+        else:
+            i += 1
+    return round(low, 4), round(high, 4), outliers
 
 
 def _last(series, key, kind):
@@ -152,11 +229,12 @@ def _data(payload):
     lanes = []
     for key, label, unit, color, kind in LANES:
         values = _lane_values(series, key, kind)
-        low, high = _bounds(values, kind)
+        low, high, outliers = _bounds(values, kind)
         lanes.append({
             "key": key, "label": label, "unit": unit, "color": color,
             "log": kind == 2, "min": low, "max": high,
             "last": _last(series, key, kind), "data": values,
+            "outliers": outliers,
         })
 
     peaks = []
@@ -205,8 +283,10 @@ def build_html(payload, name, code):
         empty = not any(v is not None for v in lane["data"])
         plot = ('<div class="rl-plot rl-none">库内无此序列</div>' if empty
                 else '<div class="rl-plot"><canvas></canvas></div>')
+        tint = _rgba(lane["color"], 0.08)
         rows.append(
-            '<div class="rl%s">' % (" last" if pos == total - 1 else "") +
+            '<div class="rl%s" style="background:%s;box-shadow:inset 3px 0 0 %s">'
+            % (" last" if pos == total - 1 else "", tint, lane["color"]) +
             f'<div class="rl-name" style="color:{lane["color"]}">{esc(lane["label"])}'
             f'<em>{esc(lane["unit"])}</em></div>'
             + plot +
@@ -217,12 +297,13 @@ def build_html(payload, name, code):
 
     note = (f'{esc(data["start"])} 至 {esc(data["end"])}　|　周频 {data["weeks"]} 周　|　'
             "竖虚线 = 已拆解的历史大顶　|　灰点 = 局部最高但未拆解（悬停看原因）"
+            "　|　菱形 = 超出稳健显示范围的极值（悬停看真值）"
             "　|　空白 = 净利为负或未披露　|　PE/PB/PS 对数轴")
 
     return (
         '<div class="rise8">'
         f'<div class="rise8-head"><b>{esc(name)} {esc(code)}</b>'
-        "<span>每条泳道独立刻度 · 纵轴不标刻度</span></div>"
+        "<span>每条泳道独立刻度 · 纵轴标最多 3 个参考刻度</span></div>"
         f'{"".join(rows)}'
         f'<div class="rise8-foot">{note}</div>'
         '<div class="rise8-fail" hidden>图需联网加载 Chart.js；本节表格与结论不受影响。</div>'
@@ -253,6 +334,14 @@ window.__rise8boot = function(){
     if (unit === '点') return Math.round(v).toLocaleString('en-US');
     if (unit === '亿元') return v.toFixed(1);
     return Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2);
+  }
+
+  function rgba(hex, alpha){
+    var h = String(hex || '').replace('#', '');
+    if (h.length === 3) h = h.split('').map(function(c){ return c + c; }).join('');
+    var n = parseInt(h, 16);
+    if (!isFinite(n)) return 'rgba(120,135,150,' + alpha + ')';
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')';
   }
 
   var axis = {
@@ -303,11 +392,47 @@ window.__rise8boot = function(){
       D.peaks.forEach(function(p){ if (p.px) markers[p.i] = p.px; });
     }
     var datasets = [{
-      data: lane.data, borderColor: lane.color, backgroundColor: lane.color,
-      borderWidth: 1.7, pointRadius: 0, pointHoverRadius: 3.5,
-      tension: 0, fill: false, borderJoinStyle: 'round', borderCapStyle: 'round',
+      data: lane.data, borderColor: lane.color,
+      backgroundColor: function(ctx){
+        var chart = ctx.chart, area = chart.chartArea;
+        if (!area) return rgba(lane.color, .06);
+        var grad = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+        grad.addColorStop(0, rgba(lane.color, .16));
+        grad.addColorStop(1, rgba(lane.color, .015));
+        return grad;
+      },
+      borderWidth: 2.0, pointRadius: 0, pointHoverRadius: 4,
+      tension: 0, fill: lane.log ? 'start' : 'origin',
+      borderJoinStyle: 'round', borderCapStyle: 'round',
       spanGaps: lane.key === 'rev' || lane.key === 'ded' || lane.key === 'cf'
     }];
+    // 末点圆点：曲线结束的位置要一眼能找到
+    if (lane.last !== null) {
+      var endData = D.labels.map(function(){ return null; });
+      for (var e = lane.data.length - 1; e >= 0; e--) {
+        if (lane.data[e] !== null) { endData[e] = lane.data[e]; break; }
+      }
+      datasets.push({
+        data: endData, showLine: false, pointRadius: 3.2, pointHoverRadius: 4.5,
+        pointBackgroundColor: lane.color, pointBorderColor: '#fff',
+        pointBorderWidth: 1.2, endDot: true
+      });
+    }
+    // 稳健区间外的极值：不静默裁掉，贴在泳道边缘画菱形，悬停给真值。
+    if (lane.outliers && lane.outliers.length) {
+      var outlierData = D.labels.map(function(){ return null; });
+      lane.outliers.forEach(function(p){
+        // 真值仍在显示区间内就画在真值上；只有真的越界才贴边，别把 10.6 亿
+        // 的营收低点画到 -1 亿的底边。
+        outlierData[p.i] = p.edge === 'low'
+          ? Math.max(p.v, lane.min) : Math.min(p.v, lane.max);
+      });
+      datasets.push({
+        data: outlierData, showLine: false, pointRadius: 4, pointHoverRadius: 5,
+        pointStyle: 'rectRot', pointBackgroundColor: lane.color,
+        pointBorderColor: '#fff', pointBorderWidth: 1.2, outlier: true, clip: false
+      });
+    }
     if (lane.key === 'px') {
       datasets.push({
         data: markers, showLine: false, pointRadius: 4, pointHoverRadius: 5,
@@ -339,6 +464,15 @@ window.__rise8boot = function(){
             callbacks: {
               title: function(items){ return items.length ? D.labels[items[0].dataIndex] : ''; },
               label: function(item){
+                if (item.dataset && item.dataset.outlier) {
+                  var hit = null;
+                  for (var k = 0; k < lane.outliers.length; k++) {
+                    if (lane.outliers[k].i === item.dataIndex) { hit = lane.outliers[k]; break; }
+                  }
+                  var ou = lane.unit === '倍' ? ' 倍' : lane.unit === '亿元' ? ' 亿元' : ' ' + lane.unit;
+                  return lane.label + ' ' + fmt(hit ? hit.v : item.parsed.y, lane.unit)
+                    + ou + '（极值，超出显示范围）';
+                }
                 if (item.dataset && item.dataset.unmarked) {
                   var hit = null;
                   for (var k = 0; k < D.unmarked.length; k++) {
@@ -361,10 +495,19 @@ window.__rise8boot = function(){
           },
           y: {
             type: lane.log ? 'logarithmic' : 'linear',
-            display: false,
+            display: true,
+            position: 'left',
             min: lane.min === null ? undefined : lane.min,
             max: lane.max === null ? undefined : lane.max,
-            grace: 0
+            grace: 0,
+            border: { display: false },
+            grid: { display: true, color: 'rgba(120,135,150,.10)', drawTicks: false },
+            ticks: {
+              display: true, maxTicksLimit: 3, autoSkip: true,
+              color: '#8a96a3', padding: 2,
+              font: { size: 9 },
+              callback: function(v){ return fmt(v, lane.unit); }
+            }
           }
         }
       },

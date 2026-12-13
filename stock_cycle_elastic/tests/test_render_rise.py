@@ -49,6 +49,7 @@ class TestRenderRise(unittest.TestCase):
         self.assertIn("判档", html)
         self.assertIn("兑现率", html)
         self.assertIn("Ⅲ 估值先行", html)
+        self.assertIn("纵轴标最多 3 个参考刻度", html)
 
     def test_json_block_is_script_safe(self):
         html = render.render_rise(payload_of(), "顺灏股份", "002565")
@@ -58,6 +59,13 @@ class TestRenderRise(unittest.TestCase):
         data = json.loads(block)
         self.assertEqual(len(data["lanes"]), 8)
         self.assertEqual(len(data["labels"]), 80)
+
+    def test_each_lane_has_its_own_tinted_background(self):
+        html = render.render_rise(payload_of(), "顺灏股份", "002565")
+        tints = re.findall(r"background:(rgba\([^)]*\))", html)
+        self.assertEqual(len(tints), 8)
+        self.assertEqual(len(set(tints)), 8)       # 8 条泳道底色各不相同
+        self.assertEqual(html.count("box-shadow:inset 3px 0 0 #"), 8)
 
     def test_uses_local_chartjs_first(self):
         html = render.render_rise(payload_of(), "顺灏股份", "002565")
@@ -93,6 +101,57 @@ class TestRenderRise(unittest.TestCase):
         data["peaks"][0]["tier"] = "口径受限"
         text = rise.summary(data)
         self.assertIn("无法拆解", text)
+
+    def test_robust_bounds_clip_extreme_and_keep_outlier(self):
+        from cycle import rise_chart
+
+        values = [float(i) for i in range(1, 101)] + [10000.0]
+        low, high, outliers = rise_chart._bounds(values, 1)
+        self.assertLess(high, 10000.0)
+        self.assertGreater(low, -100.0)
+        self.assertTrue(any(p["v"] == 10000.0 and p["edge"] == "high" for p in outliers))
+        self.assertFalse(any(p["v"] == 50.0 for p in outliers))
+
+    def test_outlier_run_collapses_to_one_extreme(self):
+        from cycle import rise_chart
+
+        values = [float(i) for i in range(1, 101)] + [10000.0, 10001.0, 10002.0]
+        _, _, outliers = rise_chart._bounds(values, 1)
+        highs = [p for p in outliers if p["edge"] == "high"]
+        self.assertEqual(len(highs), 1)
+        self.assertEqual(highs[0]["v"], 10002.0)
+
+    def test_data_exposes_outliers_and_marks_extreme(self):
+        from cycle import rise_chart
+
+        data = payload_of()
+        data["series"][-1]["pe"] = 10000.0
+        lanes = {lane["key"]: lane for lane in rise_chart._data(data)["lanes"]}
+        self.assertTrue(any(p["v"] == 10000.0 for p in lanes["pe"]["outliers"]))
+        self.assertLess(lanes["pe"]["max"], 10000.0)
+        html = render.render_rise(data, "顺灏股份", "002565")
+        self.assertIn("菱形 = 超出稳健显示范围的极值", html)
+
+
+class TestThin(unittest.TestCase):
+    def test_spike_and_report_change_survive_stride(self):
+        rows = []
+        for i in range(600):
+            rows.append({
+                "d": f"20{18 + i // 52}-{1 + (i % 52) // 4:02d}-{(i % 4) * 7 + 1:02d}",
+                "idx": 3000.0, "px": 10.0, "rev": 1e9, "ded": 1e8, "cf": 1e8,
+                "pe": 20.0, "pb": 2.0, "ps": 2.0,
+            })
+        spike = rows[301]["d"]
+        rows[301]["px"] = 100.0           # 一周尖峰，按等步长会被跳过
+        report = rows[299]["d"]
+        rows[299]["rev"] = 2e9            # 财报换期
+        charted = rise._thin(rows, [])
+        kept = {r["d"] for r in charted}
+        self.assertIn(spike, kept)
+        self.assertIn(report, kept)
+        self.assertEqual(charted[0]["d"], rows[0]["d"])
+        self.assertEqual(charted[-1]["d"], rows[-1]["d"])
 
 
 if __name__ == "__main__":

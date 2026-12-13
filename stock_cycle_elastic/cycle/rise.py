@@ -554,12 +554,23 @@ def flags(attr):
 # 对外唯一入口
 # ---------------------------------------------------------------------------
 
-#: 画图降采样目标点数（8 条泳道 × 457 周会撑大 HTML，300 点足够 1px 精度）
+#: 画图降采样**目标**点数。实际会因保峰多留，振荡剧烈时可能接近原序列；
+#: 最长估值序列也就 459 周，8 条全留的 HTML 体积仍然可接受，形状优先。
 CHART_POINTS = 300
 
 
+#: 抽稀时要保形的列：每条的局部极值、全局极值都留，避免一周尖峰被等步长跳过。
+_THIN_KEYS = ("idx", "px", "rev", "ded", "cf", "pe", "pb", "ps")
+
+
 def _thin(series, keep_dates):
-    """等间隔抽稀，但**峰位和末点必须保留**（否则图上的竖线和表对不上）。"""
+    """等间隔抽稀 + **保峰位、局部极值、财报换期日和末点**。
+
+    只按步长取点会漏掉一周的急涨急跌：457 周取每 2 周，尖峰刚好落在奇数周就
+    消失。这里在等步长基础上，把每条泳道的局部最高/最低、全局最高/最低，
+    以及营收/扣非/现金流的换期日并进来；点数会多于 300（极端振荡时接近原序列），
+    但形状不会说谎。
+    """
     n = len(series)
     if n <= CHART_POINTS:
         return list(series)
@@ -570,6 +581,33 @@ def _thin(series, keep_dates):
     for day in keep_dates:
         if day in dates:
             kept.add(dates[day])
+
+    for key in _THIN_KEYS:
+        points = [(i, r.get(key)) for i, r in enumerate(series) if r.get(key) is not None]
+        if not points:
+            continue
+        lo = min(points, key=lambda p: p[1])
+        hi = max(points, key=lambda p: p[1])
+        kept.update((lo[0], hi[0]))
+        # 局部极值：左右都在它下面（顶）或上面（底），一周尖峰也算。
+        for j in range(1, len(points) - 1):
+            i0, v0 = points[j - 1]
+            i1, v1 = points[j]
+            i2, v2 = points[j + 1]
+            if v1 != v0 and v1 != v2 and (v1 - v0) * (v2 - v1) <= 0:
+                kept.add(i1)
+
+    # 财报是阶梯：换期那一周必须留，否则线性插值会把台阶画斜。
+    for key in ("rev", "ded", "cf"):
+        previous = object()
+        for i, row in enumerate(series):
+            value = row.get(key)
+            if value is None:
+                continue
+            if value != previous:
+                kept.add(i)
+            previous = value
+
     return [series[i] for i in sorted(kept)]
 
 

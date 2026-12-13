@@ -242,3 +242,36 @@ class TestDisclosureAlignment(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFetchRise(unittest.TestCase):
+    """涨因拆解的取数门槛：只要求 40 周，不能沿用估值分位的 430 周。
+
+    sh688388（2019-07 上市，379 周）2026-12-13 的单只报告就栽在这里：
+    `ensure` 把 379 周写进库后仍按 430 周抛 `InsufficientDepth`，外层 except
+    又把数据丢掉，页面于是显示「估值序列不足 40 周」。
+    """
+
+    def test_uses_40_week_gate_not_430(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from cycle import fetch
+
+        rows = [{"trade_date": "2026-12-11", "total_mv": 1.2e10}]
+        fake = SimpleNamespace(
+            target="2026-12-11",
+            cal=None,
+            ensured=False,
+            need=None,
+            rows=rows,
+            read=lambda domain, symbol, need: SimpleNamespace(
+                rows=rows if fake.ensured and domain == "valuation" else []),
+            ensure=lambda domain, symbol, need: (
+                setattr(fake, "ensured", True), setattr(fake, "need", need)),
+            finance_full=lambda symbol, need: {"income": [], "balance": [], "cashflow": []},
+            conn=SimpleNamespace(execute=lambda *a, **kw: []),
+        )
+        with mock.patch.object(fetch, "hub", return_value=fake):
+            got = fetch.fetch_rise("688388")
+        self.assertEqual(fake.need.min_points, 40)
+        self.assertEqual(len(got["valuation"]), 1)

@@ -473,7 +473,11 @@ def fetch_rise(code):
 
     valuation = []
     try:
-        need = N.want.valuation(h.cal, h.target, years=10)
+        # 这里只服务 rise.build 的 **40 周**门槛，不能沿用估值分位的 430 周：
+        # 次新股（如 sh688388，2019-07 上市，379 周）足够画涨因拆解，但用 430
+        # 去 ensure 时，数据会先落库、随后仍抛 InsufficientDepth，外层 except
+        # 把刚取到的 379 周丢掉，页面就变成「估值序列不足 40 周」的假缺口。
+        need = N.want.valuation(h.cal, h.target, years=10, min_weeks=40)
         valuation = [dict(r) for r in h.read("valuation", symbol, need).rows]
         if not valuation:
             # 池子外的票可能一次都没被别的工具取过：这时才补一次（池内 298 只全有，
