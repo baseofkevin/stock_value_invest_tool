@@ -98,7 +98,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
    - 附图按 id 缓存（内容不变，删掉不复用 id）；列表徽标上的「N 图」来自
      `store.rows()` / `note_meta()` 的批量计数，正文和图都只在抽屉打开时按需取。
 
-## 页面地图（26 条路由）
+## 页面地图（25 条路由）
 
 | 路由 | 页面 | 数据来源 | 备注 |
 |---|---|---|---|
@@ -126,12 +126,11 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/trend/day.json` | 同上 | `shared.db.market_index_day` | 日视图翻页/换跨度/跳日期时按需取的一段（JSON） |
 | `/stock/<code>` | 个股 | 五张结果表（按 `db.ORDER`） | 五边结论并排、标签切换；`?focus=` 决定打开时停在哪一页 |
 | `/stock/<code>/report/<tool>` | 原版单股报告 | `payload.report_src`（**实时渲染**），旧行退回 `payload.report_html` | 每次请求用工具自己的渲染器现画；`?run=` 指定哪一次；响应头 `X-Report-Rendered: live|snapshot` |
-| `/book` | 原书学习 | `static/five-rules-book-full-learning.html` | 5.5MB 自包含 HTML，只在末尾补一个返回浮标 |
 | `/dataflow` | 代码流程 | 仓库根目录的 `dataflow.html` | 图由 `scripts/gen_dataflow.py` 生成；**只读根目录那一份**，不往 `static/` 存副本（副本最容易忘记更新） |
 | `/dataflow` | 代码执行流程 | 仓库根的 `dataflow.html` | 同上，补另一个配色的浮标 |
 
-导航（`nav`，11 项，写在 `context_processor` 里）：
-首页 / 选股 / 周期 / 质量 / 估值 / 顶部 / 评估 / A股大势 / **超级成长** / 冷热极点 / 原书学习。
+导航（`nav`，10 项，写在 `context_processor` 里）：
+首页 / 选股 / 周期 / 质量 / 估值 / 顶部 / 评估 / A股大势 / **超级成长** / 冷热极点。
 
 `/` 与 `/dataflow` **不在**导航里：前者只是跳转，后者是"给自己看的流程图"。
 高亮判据是 `request.path == href` 或 `request.path.startswith(href)`
@@ -540,18 +539,15 @@ V 里不出现 Q、不出现 Q×V 买卖结论，与个股估值页同一个口�
 `report_src`，缺了就按"没算过"重算——否则"改了模板 / 新加一章，页面一动不动"，
 而且重跑多少次都不会变好。旧行第一次续跑会全量重算一遍，之后恢复成秒级复用。
 
-### `/book` 与 `/dataflow`
+### `/dataflow`
 
-两个都是"整页原样端出 + 补一个返回浮标"，且都按**文件 mtime 缓存**
-（`app.config["BOOK_CACHE"]` / `FLOW_CACHE`）：重画一次图、重新生成一次书页，
-mtime 一变缓存自然失效，不用手工清。
+"整页原样端出 + 补一个返回浮标"，按**文件 mtime 缓存**（`FLOW_CACHE`）：
+重画一次图 mtime 一变缓存自然失效，不用手工清。
 
-- `/book` 读 `web/static/five-rules-book-full-learning.html`，浮标用书页自己的
-  CSS 变量上色（换主题会跟着变），位置在左下角（右下角被"术语提问"悬浮球占了）。
-- `/dataflow` 读**仓库根**的 `dataflow.html`（由 `scripts/gen_dataflow.py` 生成）。
+- 读**仓库根**的 `dataflow.html`（由 `scripts/gen_dataflow.py` 生成）。
   不在 `static/` 复制副本：图是会重画的，副本最容易忘记更新。它没有 CSS 变量可借，
   浮标颜色写死（墨绿 `#2f6152`）。
-- 两者都是 `_with_back_home()` 在 `</body>` 前插入；找不到 `</body>` 就原样返回
+- 浮标由 `_with_back_home()` 在 `</body>` 前插入；找不到 `</body>` 就原样返回
   （宁可不加，也不弄坏页面）。
 - 文件缺失 → `abort(404)` 带 description，不是 500。
 
@@ -592,7 +588,7 @@ web/
   review.py          14 行：兼容层，规则已搬到 stock_review_assess/
   templates/        20 个 Jinja 模板（1 个壳 + 19 个整页/片段）
   static/           style.css / chart.umd.min.js / chart-filter.js /
-                    stock-jump.js / price-history.js / growth-note.js / 书页 HTML
+                    stock-jump.js / price-history.js / growth-note.js
 ```
 
 模板分两类：`base.html` 是所有页面的壳（顶栏 + 导航 + 《股市真规则》五条规则 +
@@ -692,12 +688,10 @@ db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML�
 5. **量能曲线不在 `web/db.py` 里算了**（2026-12-04 搬回 `stock_market_trend/series.py`）。
    曾经这里有一份 `rules.py` 常量与四个派生函数的副本，靠一条"两边同值"的断言钉住；
    搬回模块之后那条断言连同副本一起删了——**改阈值只改 `rules.py` 一处**。
-6. **`/book` 依赖一个 5.5MB 的生成文件**。仓库里没有这个文件时该页 404，
-   导航里那一项照样在。
-7. **除了「排除」「读财报笔记（含附图）」「批次行业重点」「研究标记」五处，没有别的写操作**；也没有登录和分页。
+6. **除了「排除」「读财报笔记（含附图）」「批次行业重点」「研究标记」五处，没有别的写操作**；也没有登录和分页。
    `/batches` 最多 52 批、`/extreme` 一次拉一天的全市场（约 5500 行），
    图表靠前端过滤（`chart-filter.js`）。
-8. **笔记没有版本历史**：`growth_note` 一行一版（`updated_at` 只留最后一次），
+7. **笔记没有版本历史**：`growth_note` 一行一版（`updated_at` 只留最后一次），
    覆盖就是覆盖。草稿在浏览器 `localStorage` 里，换机器看不到——
    这是"实时保存"换来的代价，想留历史得自己往 `archive/notes/` 里存。
 
@@ -722,7 +716,7 @@ STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 | `TestResearched` | 4 | 两页「研究」标记：渲染、写读、反选删行、非法/未知代码拒绝、读页面不建表 |
 | `TestReviewNotes` | 4 | `/review` 笔记列：挂最新报告期、写读、旧期仍 404、与 `/growth` 共用同一篇 |
 | `TurnoverSeriesTest` | 9 | 三条线逐周重算、窗口不足、`partial_index`、**与 `rules` 常量对齐** |
-| `TestNavAndLinks` | 9 | 11 项导航、高亮、链接不 404 |
+| `TestNavAndLinks` | 9 | 10 项导航、高亮、链接不 404 |
 | `TestExclude` | 8 | 「排除」开关（唯一那处写库的边界） |
 | `TestBatches` | 8 | 批次分组、缺步提示、`n_tools/4` |
 | `WeekWindowTest` | 6 | 周线区间浏览：四种口子、滚动线向左多取一个窗口 |

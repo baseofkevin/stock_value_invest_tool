@@ -17,8 +17,6 @@
     /top         顶部：距 250 日高点的横条（谁在高位）+ 四因子状态矩阵
     /review      评估：硬门槛（只做标识）+ 赔率分（排序），标出「可以开始研究」的票
     /extreme       冷热极点：**results.db** 的全市场价格/估值（按日横截面 + 每日摘要）
-    /book        原书学习：《成功投资的五条法则》全书页（static 下的自包含 HTML，
-                 只在末尾补一个「返回看板」浮标，正文一个字不动）
     /dataflow    本项目代码执行流程：仓库根目录的 dataflow.html（数据流转与筛选条件
                  全景图，自包含 HTML）原样吐出，同样只补一个返回浮标
     /stock/<code> 个股：四边结论并排 + 报告标签（**只摆最近一份**，取 `run.id` 最大的那条）
@@ -487,33 +485,6 @@ def _mv_split(rows, rng, caps=None) -> tuple[list[dict], int]:
     return keep, hidden
 
 
-#: 《成功投资的五条法则》原书学习页：整本书是一个 5.5MB 的自包含 HTML
-#: （样式、图、脚本全内联，没有外部依赖），放在 `static/` 下随看板一起发布。
-#: 它不走静态路由直接访问，只因为要在页面里补一个「返回看板」的浮标——
-#: 书页是独立排版、没有看板顶栏，读完除了浏览器后退没有别的出口。
-BOOK_FILE = Path("static") / "five-rules-book-full-learning.html"
-
-#: 塞在书页 `</body>` 前的浮标。刻意用书页自己的 CSS 变量上色，换主题
-#: （海盐云纱 / 黑白水墨 / 竹月清）它会跟着变；位置选左下角，因为右下角
-#: 被「术语提问」的悬浮球占了、右上角是书页自己的工具条。
-BACK_HOME = """
-<style>
-.back-home { position: fixed; left: 20px; bottom: 20px; z-index: 121;
-  display: inline-flex; align-items: center; gap: 6px; padding: 9px 15px;
-  border: 1px solid var(--line); border-radius: 999px;
-  background: var(--surface-strong); color: var(--ink);
-  font: 600 13px/1 var(--font-display); text-decoration: none;
-  box-shadow: 0 6px 18px rgba(40, 52, 76, .16); opacity: .92;
-  transition: opacity .18s ease, transform .18s ease, border-color .18s ease; }
-.back-home:hover { opacity: 1; transform: translateY(-1px);
-  color: var(--ink); border-color: var(--gold); }
-.back-home:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
-@media print { .back-home { display: none; } }
-</style>
-<a class="back-home" href="/batches" title="返回 SVI 看板">&larr; 返回看板</a>
-"""
-
-
 #: 笔记正文的字数上限。**不是存储上限，是"一次 POST 别拖垮页面"的上限**：
 #: 一篇手写财报笔记通常是几千字，20 万字只有粘贴整份年报时才可能到。
 NOTE_MAX = 200_000
@@ -600,7 +571,7 @@ def _season_label(period):
         return s
 
 
-def _with_back_home(html: str, snippet: str = BACK_HOME) -> str:
+def _with_back_home(html: str, snippet: str) -> str:
     """在整页 HTML 收尾前插一段浮标；找不到 `</body>` 就原样返回（宁可不加，也不弄坏页面）。"""
     at = html.rfind("</body>")
     if at < 0:
@@ -614,7 +585,7 @@ def _with_back_home(html: str, snippet: str = BACK_HOME) -> str:
 FLOW_HTML = "dataflow.html"
 
 #: 流程图那一页没有看板顶栏（它有自己的吸顶条），所以同样补一个浮标。
-#: 它不像书页那样有一套 CSS 变量可借（dataflow.html 全是硬编码色值），
+#: 它没有一套现成的 CSS 变量可借（dataflow.html 全是硬编码色值），
 #: 所以这里把颜色写死：墨绿 #2f6152 是那张图自己的强调色，底白、浅绿描边。
 FLOW_BACK = """
 <style>
@@ -715,7 +686,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             ("/batches", "首页"), ("/select", "选股"),
             ("/cycle", "周期"), ("/quality", "质量"), ("/valuation", "估值"), ("/top", "顶部"),
             ("/review", "评估"), ("/trend", "A股大势"), ("/growth", "超级成长"),
-            ("/extreme", "冷热极点"), ("/book", "原书学习"),
+            ("/extreme", "冷热极点"),
         ], "excluded": getattr(g, "excluded", {}) or {}}
 
     def _remembered_date(conn) -> str | None:
@@ -1193,30 +1164,11 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             start, end = end, start
         return jsonify(trend_series.day_series(n=n, start=start, end=end))
 
-    @app.route("/book")
-    def book_page():
-        """原书学习：《成功投资的五条法则》全书页。
-
-        书页是独立生成的单文件 HTML，这里只做两件事——读出来、补一个返回浮标。
-        结果按文件 mtime 缓存：5.5MB 的正文没必要每个请求重读一遍、重拼一遍；
-        重新生成书页后 mtime 一变，缓存自然失效。
-        """
-        path = here / BOOK_FILE
-        try:
-            mtime = path.stat().st_mtime
-        except OSError:
-            abort(404, description="原书学习页还没生成（缺 static/ 下的书页 HTML）")
-        cache = app.config.get("BOOK_CACHE")
-        if not cache or cache[0] != mtime:
-            cache = (mtime, _with_back_home(path.read_text(encoding="utf-8")))
-            app.config["BOOK_CACHE"] = cache
-        return Response(cache[1], mimetype="text/html")
-
     @app.route("/dataflow")
     def dataflow_page():
         """本项目代码执行流程：仓库根目录的 dataflow.html。
 
-        和 /book 一个套路——整页原样端出，只在末尾补一个返回浮标（这页也没有顶栏）。
+        整页原样端出，只在末尾补一个返回浮标（这页也没有顶栏）。
         按 mtime 缓存：图重画一次就失效，不用手工清缓存。
         """
         path = here.parent / FLOW_HTML

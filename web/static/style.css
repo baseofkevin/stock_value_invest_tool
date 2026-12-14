@@ -32,12 +32,12 @@ a:hover{text-decoration:underline}
    渐变从墨蓝走到青绿，与 hero 同一套色，右边那排导航不会跟它抢。
    先给实色，再在支持 background-clip 的浏览器上换渐变——否则一旦不支持，
    color:transparent 会让字标整块消失。 */
-/* 顶栏要在一行里同时放下「字标 + 胶囊 + 铭文」和十一项导航，所以这三块的
+/* 顶栏要在一行里同时放下「字标 + 胶囊」和十项导航，所以这两块的
    字号、字距、内边距都收得很紧：gap 由 10 收到 8，只为把宽度让给右边那排。
-   想再松一点，就得给导航换行或砍掉铭文，二者都试过，不如收紧字距耐看。 */
-.brand{display:flex;align-items:center;gap:8px}
+   想再松一点，就得给导航换行，试过不如收紧字距耐看。 */
+.brand{display:flex;align-items:center;gap:10px}
 .brand-mark{
-  font-size:22px;font-weight:800;line-height:1;letter-spacing:.14em;
+  font-size:34px;font-weight:800;line-height:1;letter-spacing:.14em;
   margin-right:-.14em;              /* 抵消最后一个字母的字距，右侧不留空 */
   color:var(--navy);font-family:var(--font-display,inherit);
 }
@@ -47,34 +47,9 @@ a:hover{text-decoration:underline}
    （原先这里是「中文副题 + 胶囊」两级，副题删掉后胶囊直接跟在字标后面，
      间距由 .brand 的 gap 给（现为 8px，见上），不再靠分隔线撑。） */
 .brand-motto{
-  font-size:10.5px;font-weight:600;line-height:1.2;letter-spacing:.1em;
+  font-size:15px;font-weight:600;line-height:1.2;letter-spacing:.12em;
   color:var(--teal);background:var(--ok-bg);border:1px solid #9fe1cb;
-  border-radius:999px;padding:3px 9px;white-space:nowrap;
-}
-/* 纪律胶囊之后的四原则：深研财报 · 做好估值 · 重视预期 · 跟着庄家。
-   用衬线体（宋体一类）配更开的字距，读起来像一句铭文；前面一道细竖线
-   把它和胶囊分开，避免四个徽标连成一条看不完的横带。
-   先给实色兜底，再叠渐变——与字标同一套色，只是更淡。 */
-.brand-creed{
-  font-family:Georgia,"Songti SC","Noto Serif SC","Source Han Serif SC",serif;
-  font-size:12px;font-weight:700;line-height:1.2;letter-spacing:.12em;
-  color:#1e3a5f;white-space:nowrap;
-  margin-left:2px;padding-left:11px;border-left:1px solid #cbd5e1;
-  font-feature-settings:"palt";
-}
-@supports (background-clip:text) or (-webkit-background-clip:text){
-  .brand-creed{
-    background:linear-gradient(90deg,#1e3a5f 8%,#0f766e 92%);
-    -webkit-background-clip:text;background-clip:text;
-    -webkit-text-fill-color:transparent;color:transparent;
-  }
-}
-/* 顶栏挤不下时，最先舍掉的是这句铭文：十六个汉字 + 三个间隔点，宽度比
-   「字标 + 胶囊」加起来还长，而它只是读着有味道的注脚，不承担导航。
-   断点取 760px——与站内其他小屏档位对齐；只在窄屏整段 display:none，
-   不做省略号截断（截到「重视预…」比没有更难看），也不换行（顶栏会从一行变成两行）。 */
-@media (max-width:760px){
-  .brand-creed{display:none}
+  border-radius:999px;padding:5px 14px;white-space:nowrap;
 }
 @supports (background-clip:text) or (-webkit-background-clip:text){
   .brand-mark{
@@ -93,7 +68,7 @@ a:hover{text-decoration:underline}
 /* ---------------------------------------------------------------- 两组清单 */
 /* 《股市真规则》的五条规则 / 七个要避开的错误：全站最该被记住的两段话，
    摆在顶栏正下方、hero 之前，每页一打开就先读到。
-   版式跟页尾的"三条纪律"卡同源：同圆角 16、同顶部 3px 渐变线、同 10px 小英文标签，
+   版式跟页尾的"三条纪律"卡同源：同圆角 16、同顶部 3px 渐变线、同通栏白卡，
    两块一上一下正好把页面框住——上面是书里的清单，下面是自己的纪律。
    内部不沿用"一卡一段"的旧版（两个标题 + 两行流排的纯文字），
    改成两条浅色子面板：左固定一栏放标签（✓/✗ 圆章 + 英文 + 一句中文），
@@ -930,13 +905,8 @@ table.grid td .quote-link{white-space:nowrap;font-size:12px}
   content:"";position:absolute;left:0;right:0;top:0;height:3px;
   background:linear-gradient(90deg,#0f766e 0%,#0891b2 50%,#1d4ed8 100%);
 }
-/* 抬头一行：小英文标签 + 中文标题 + 右侧一句用途说明。
-   英文用大写 + 宽字距，只当"这里开始新的一节"的信号，字号压到 10.5px。 */
+/* 抬头一行：中文标题 + 右侧一句用途说明（原左侧的英文小标签已删）。 */
 .motto-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin:2px 0 14px}
-.motto-eyebrow{
-  font-size:10.5px;font-weight:800;letter-spacing:.18em;text-transform:uppercase;
-  color:var(--teal);
-}
 .motto-title{
   margin:0;font-size:15px;font-weight:800;line-height:1.2;
   letter-spacing:.04em;color:var(--navy);

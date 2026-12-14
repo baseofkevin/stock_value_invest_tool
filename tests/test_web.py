@@ -1584,25 +1584,19 @@ class TestNavAndLinks(WebCase):
         html = self.client().get("/review").get_data(as_text=True)
         self.assertEqual(self.nav_labels(html),
                          ["首页", "选股", "周期", "质量", "估值", "顶部", "评估",
-                          "A股大势", "超级成长", "冷热极点", "原书学习"])
+                          "A股大势", "超级成长", "冷热极点"])
         self.assertNotIn("运行记录", html)
 
-    def test_book_page_is_served_whole_with_back_home(self):
-        """原书学习：整本书原样吐出（自包含 HTML，不裁不改），只在收尾补返回浮标。"""
-        resp = self.client().get("/book")
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn("text/html", resp.headers.get("Content-Type", ""))
-        html = resp.get_data(as_text=True)
-        self.assertIn("成功投资的五条法则", html)
-        self.assertIn('<a class="back-home" href="/batches"', html)
-        self.assertTrue(html.rstrip().endswith("</html>"))
+    def test_book_page_removed(self):
+        """原书学习页与导航项已下线（2026-12-14）：路由不存在。"""
+        self.assertEqual(self.client().get("/book").status_code, 404)
 
     def test_home_hero_has_dataflow_entry(self):
         """首页 hero 右上角那个「本项目代码执行流程」入口（2026-11-20 加）。"""
         html = self.client().get("/batches").get_data(as_text=True)
         self.assertIn('<a class="hero-flow" href="/dataflow"', html)
         self.assertIn("本项目代码执行流程", html)
-        # 单独成入口，不混进导航（导航仍是 9 项，见上一个用例）
+        # 单独成入口，不混进导航（项数见上一个用例）
         self.assertNotIn("本项目代码执行流程", html.split("</nav>", 1)[0])
 
     def test_dataflow_page_is_served_with_back_home(self):
