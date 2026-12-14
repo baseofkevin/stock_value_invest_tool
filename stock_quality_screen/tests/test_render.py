@@ -143,6 +143,69 @@ class TestQualityRender(unittest.TestCase):
         html = render_html(helpers.render_data(shareholder=sh))
         self.assertIn("全部季度（共 17 季）", html)
 
+    # ------------------------------------------------ 2026-12-14 十名股东 / 限售 / 质押
+
+    def _shareholder_with_extras(self, pledge=None):
+        return {
+            "available": True, "as_of": "2026-09-30", "notes": [], "series": [],
+            "charts": {},
+            "top10": {"date": "2026-09-30", "total_ratio": 32.13,
+                      "limited_count": 1, "rows": [
+                          {"rank": 1, "name": "仲汉根", "ratio": 28.75,
+                           "hold_wan": 43342.3, "change": "不变",
+                           "shares_type": "流通A股,限售流通A股", "limited": True},
+                          {"rank": 2, "name": "张宏德", "ratio": 3.38,
+                           "hold_wan": 5092.8, "change": "-440300",
+                           "shares_type": "流通A股", "limited": False}]},
+            "equity": {"date": "2026-06-30", "limited_yi": 3.2629,
+                       "limited_ratio": 21.64},
+            "pledge": (pledge if pledge is not None else
+                       {"date": "2026-12-11", "ratio": 0.84,
+                        "shares_wan": 1260.0, "deal_num": 1}),
+        }
+
+    def test_shareholder_top10_table_and_limited_marker(self):
+        html = render_html(helpers.render_data(
+            shareholder=self._shareholder_with_extras()))
+        self.assertIn("前十名股东（2026-09-30）", html)
+        self.assertIn("仲汉根", html)
+        self.assertIn("含限售", html)
+        self.assertIn("前十名合计持股 32.13%", html)
+        self.assertIn("43,342", html)                 # 股数换成万股
+        self.assertIn("-44.0 万股", html)             # 较上期股数换万股
+        self.assertIn("流通A股、限售流通A股", html)     # 类型里的逗号换成顿号
+
+    def test_shareholder_structure_block(self):
+        html = render_html(helpers.render_data(
+            shareholder=self._shareholder_with_extras()))
+        self.assertIn("限售与质押", html)
+        self.assertIn("限售股合计", html)
+        self.assertIn("3.26 亿股", html)
+        self.assertIn("占总股本 21.64%（股本变动日 2026-06-30）", html)
+        self.assertIn("股权质押", html)
+        self.assertIn("0.84%", html)
+        self.assertIn("1,260 万股 · 1 笔（2026-12-11）", html)
+        # 冻结没有可用源，只在口径里说明不收录
+        self.assertIn("股权冻结", html)
+
+    def test_shareholder_zero_pledge_says_no_pledge(self):
+        html = render_html(helpers.render_data(shareholder=self._shareholder_with_extras(
+            pledge={"date": "2026-12-11", "ratio": 0.0, "shares_wan": 0.0,
+                    "deal_num": 0})))
+        self.assertIn("无质押", html)
+        self.assertNotIn("东财本次未返回质押快照", html)
+
+    def test_shareholder_without_extras_is_unchanged(self):
+        """旧 report_src（没有三块新数据）→ 只画图，不出现空表和空标题。"""
+        sh = {"available": True, "as_of": "2026-09-30", "notes": [],
+              "series": [{"date": "2026-09-30", "label": "26Q3"}],
+              "charts": {"holder": {
+                  "title": "股东户数", "color": "#b45309", "conclusion": "户数结论",
+                  "points": [{"date": "2026-09-30", "label": "26Q3", "value": 10.0}]}}}
+        html = render_html(helpers.render_data(shareholder=sh))
+        self.assertNotIn("前十名股东（", html)     # 口径段仍有“前十名股东取最新报告期”
+        self.assertNotIn("限售与质押", html)
+
     def test_old_valuation_decision_is_normalized(self):
         """旧 report_src 里存的是 Q×V 结论，实时渲染必须翻成纯质量结论。"""
         self.assertNotIn("好公司，等价格", self.html)

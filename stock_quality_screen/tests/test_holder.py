@@ -102,6 +102,76 @@ class TestShareholder(unittest.TestCase):
         sh = build_shareholder({})
         self.assertFalse(sh["available"])
         self.assertEqual(sh["charts"], {})
+        self.assertIsNone(sh["top10"])
+        self.assertIsNone(sh["equity"])
+        self.assertIsNone(sh["pledge"])
+
+    # ---------------------------------------------------------------- 2026-12-14 新增块
+
+    def _with_extras(self):
+        data = raw()
+        data["top10"] = {"date": "2026-09-30", "rows": [
+            {"rank": 1, "name": "大股东A", "hold_num": 433423393,
+             "ratio": 28.75, "change": "不变",
+             "shares_type": "流通A股,限售流通A股", "limited": True},
+            {"rank": 2, "name": "大股东B", "hold_num": 50927900,
+             "ratio": 3.38, "change": "-440300",
+             "shares_type": "流通A股", "limited": False},
+        ]}
+        data["equity"] = {"date": "2026-06-30", "total_shares": 1507589677,
+                          "limited_shares": 326290193,
+                          "limited_ratio": 21.6432}
+        data["pledge"] = {"date": "2026-12-11", "ratio": 0.84,
+                          "shares_wan": 1260.0, "deal_num": 1}
+        return data
+
+    def test_top10_names_ratios_and_limited_markers(self):
+        sh = build_shareholder(self._with_extras())
+        top = sh["top10"]
+        self.assertEqual(top["date"], "2026-09-30")
+        self.assertEqual([r["rank"] for r in top["rows"]], [1, 2])
+        self.assertEqual(top["rows"][0]["name"], "大股东A")
+        self.assertAlmostEqual(top["rows"][0]["ratio"], 28.75)
+        self.assertAlmostEqual(top["rows"][1]["hold_wan"], 5092.79)
+        self.assertTrue(top["rows"][0]["limited"])
+        self.assertFalse(top["rows"][1]["limited"])
+        self.assertEqual(top["limited_count"], 1)
+        self.assertAlmostEqual(top["total_ratio"], 32.13)
+        self.assertTrue(sh["available"])
+
+    def test_equity_and_pledge_units(self):
+        sh = build_shareholder(self._with_extras())
+        self.assertAlmostEqual(sh["equity"]["limited_yi"], 3.26290193)
+        self.assertAlmostEqual(sh["equity"]["limited_ratio"], 21.6432)
+        self.assertAlmostEqual(sh["pledge"]["ratio"], 0.84)
+        self.assertAlmostEqual(sh["pledge"]["shares_wan"], 1260.0)
+        self.assertEqual(sh["pledge"]["deal_num"], 1)
+
+    def test_zero_pledge_is_not_missing(self):
+        """质押比例 0 = 查过没质押；取不到才是 None。两者不能混。"""
+        data = self._with_extras()
+        data["pledge"] = {"date": "2026-12-11", "ratio": 0.0,
+                          "shares_wan": 0.0, "deal_num": 0}
+        sh = build_shareholder(data)
+        self.assertEqual(sh["pledge"]["ratio"], 0.0)
+        self.assertIsNotNone(sh["pledge"])
+
+    def test_extras_survive_without_quarter_series(self):
+        """只有十名股东快照、没有季度序列时也要 available，报告不能当没数据。"""
+        sh = build_shareholder({"top10": {"date": "2026-09-30", "rows": [
+            {"rank": 1, "name": "A", "hold_num": 1, "ratio": 10.0,
+             "change": "", "shares_type": "流通A股", "limited": False}]}})
+        self.assertTrue(sh["available"])
+        self.assertEqual(sh["charts"], {})
+        self.assertEqual(len(sh["top10"]["rows"]), 1)
+
+    def test_old_payload_without_extras_still_works(self):
+        """旧 report_src 没有 top10/equity/pledge 三键：渲染不能炸。"""
+        sh = build_shareholder(raw())
+        self.assertIsNone(sh["top10"])
+        self.assertIsNone(sh["equity"])
+        self.assertIsNone(sh["pledge"])
+        self.assertTrue(sh["available"])
 
 
 if __name__ == "__main__":

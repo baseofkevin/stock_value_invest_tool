@@ -212,13 +212,18 @@ class _Want:
 
     @staticmethod
     def shareholder(target: str) -> Need:
-        """股本股东：股东户数 / 机构持仓 / QFII / 北向，一次取整份历史。
+        """股本股东：股东户数 / 机构持仓 / QFII / 北向 + 十大股东 / 股本结构 / 质押。
 
         和 `gbalance()` 一样是多期数据，但**只存一份 payload**：四个来源的报告期
         并不严格对齐（北向在 2024-08-16 后停止逐日披露），各自保留原始日期，
         由 quality 侧对齐成季度序列。`as_of` 用最新应有报告期，季报出来后才重取。
+
+        **fp 带 `v=2`**（2026-12-14）：payload 新增 `top10` / `equity` / `pledge`
+        三组字段。覆盖表的主键是 `(domain, symbol, fp)`，fp 不加版本的话，旧行
+        `sub=shareholder` 会一直命中，`hit()` 放行、不重取——报告第四节新加的三块
+        永远是空的，而且没有任何报错。加版本号等于"旧覆盖作废"，下次跑重取一次。
         """
-        return Need("snapshot", "sub=shareholder",
+        return Need("snapshot", "sub=shareholder;v=2",
                     end=latest_report_period(target), start=None,
                     points=1, min_points=1,
                     extra={"snapshot_domain": "shareholder"})

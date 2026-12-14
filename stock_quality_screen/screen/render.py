@@ -853,17 +853,122 @@ def _section_score(data: dict[str, Any]) -> str:
 </section>"""
 
 
+def _holder_change(change: Any) -> str:
+    """「较上期」：上游给的是股数（字符串）就直接换成万股，给的是文字就原样。"""
+    text = str(change or "").strip()
+    if not text:
+        return "—"
+    try:
+        value = float(text)
+    except ValueError:
+        return esc(text)                     # 不变 / 新进 / 加仓 / 减仓 …
+    return f"{value / 10000.0:+,.1f} 万股"
+
+
+def _holder_top10_block(top: dict[str, Any]) -> str:
+    """前十名股东表（2026-12-14 新增）。
+
+    只给「含限售」标记、不给单个股东的限售数量：上游十大股东表没有那一列，
+    试过的 `LIMITED_SHARES` 等全部 `9501 字段不存在`。限售**合计**在下面的
+    「限售与质押」块里，两者不混成一个数。
+    """
+    rows = []
+    for r in top.get("rows") or []:
+        ratio = (f"{r['ratio']:.2f}%" if r.get("ratio") is not None else "—")
+        hold = (f"{r['hold_wan']:,.0f}" if r.get("hold_wan") is not None else "—")
+        tag = (' <span class="status watch">含限售</span>'
+               if r.get("limited") else "")
+        shares_type = str(r.get("shares_type") or "—").replace(",", "、")
+        rows.append(
+            "<tr>"
+            f"<td>{esc(r.get('rank'))}</td>"
+            f"<td>{esc(r.get('name'))}{tag}</td>"
+            f"<td>{ratio}</td>"
+            f"<td>{hold}</td>"
+            f"<td>{_holder_change(r.get('change'))}</td>"
+            f"<td>{esc(shares_type)}</td>"
+            "</tr>")
+    limited_n = top.get("limited_count") or 0
+    if limited_n:
+        hint = (f"其中 {limited_n} 家股东持有的股份含有限售条件股份（标「含限售」）。"
+                "东财只披露限售股合计，不披露单个股东持有的限售数量。")
+    else:
+        hint = "前十名股东持有的均为流通股。"
+    total = top.get("total_ratio")
+    total_text = f"{total:.2f}%" if isinstance(total, (int, float)) else "—"
+    return f"""
+  <h3>前十名股东（{esc(top.get('date') or '—')}）</h3>
+  <p class="small">前十名合计持股 {total_text}。{esc(hint)}</p>
+  <table class="holders">
+    <thead><tr><th>名次</th><th>股东名称</th><th>持股比例</th>
+      <th>持股数量（万股）</th><th>较上期</th><th>股份类型</th></tr></thead>
+    <tbody>{''.join(rows)}</tbody>
+  </table>"""
+
+
+def _holder_structure_block(equity: dict[str, Any],
+                            pledge: dict[str, Any]) -> str:
+    """限售股合计 + 股权质押（2026-12-14 新增）。
+
+    `ratio == 0` 是“中登快照查过、确实没有质押”，与“没取到”（块不存在）
+    必须分开写：前者能当结论用，后者只能标数据缺口。
+    """
+    rows: list[tuple[str, str, str]] = []
+    if equity:
+        value = (f"{equity['limited_yi']:,.2f} 亿股"
+                 if equity.get("limited_yi") is not None else "—")
+        ratio = equity.get("limited_ratio")
+        note = (f"占总股本 {ratio:.2f}%" if ratio is not None else "占比未披露")
+        note += f"（股本变动日 {equity.get('date') or '—'}）"
+        rows.append(("限售股合计", value, note))
+    else:
+        rows.append(("限售股合计", "—", "东财本次未返回股本结构"))
+    if pledge:
+        ratio = pledge.get("ratio")
+        if ratio is None:
+            value, note = "—", "东财本次未返回质押比例"
+        elif ratio == 0:
+            value, note = "无质押", "中登快照显示质押比例为 0"
+        else:
+            value = f"{ratio:.2f}%"
+            bits = []
+            if pledge.get("shares_wan") is not None:
+                bits.append(f"{pledge['shares_wan']:,.0f} 万股")
+            if pledge.get("deal_num") is not None:
+                bits.append(f"{pledge['deal_num']} 笔")
+            note = " · ".join(bits) or "—"
+        if pledge.get("date"):
+            note += f"（{pledge['date']}）"
+        rows.append(("股权质押", value, note))
+    else:
+        rows.append(("股权质押", "—", "东财本次未返回质押快照"))
+    body = "".join(
+        f"<tr><td>{esc(k)}</td><td>{esc(v)}</td><td>{esc(note)}</td></tr>"
+        for k, v, note in rows)
+    return f"""
+  <h3>限售与质押</h3>
+  <table class="holdstruct">
+    <thead><tr><th>项目</th><th>数值</th><th>口径</th></tr></thead>
+    <tbody>{body}</tbody>
+  </table>"""
+
+
 def _section_shareholder(data: dict[str, Any]) -> str:
-    """四、股本股东：三张柱状图 + 每张一句结论。
+    """四、股本股东：三张柱状图 + 每张一句结论 + 十名股东 / 限售 / 质押。
 
     只展示，不进 Q 分。股东户数与机构持仓回答“筹码在谁手里”，北向回答
     “外资在不在”；它们可能互相矛盾（机构增持但北向减持），报告不合成一个总分。
 
     2026-12-09 按需求方要求：图用库里已有的**全部季度**（不再只画最近 12 季），
     「境外大型基金（QFII）持仓比例」那张图已删除。
+    2026-12-14 按需求方要求新增：前十名股东名称/比例、限售（合计 + 单个标记）、
+    质押（比例/股数/笔数）。**股权冻结不画**——东财没有可直接读的报表。
     """
     sh = data.get("shareholder") or {}
     charts = sh.get("charts") or {}
+    top10 = sh.get("top10") or {}
+    equity = sh.get("equity") or {}
+    pledge = sh.get("pledge") or {}
     order = [
         ("institution", "机构持仓比例", "%", lambda v: f"{v:.1f}%", ""),
         ("holder", "股东户数", "万户", lambda v: f"{v:.1f}", "万户"),
@@ -885,25 +990,42 @@ def _section_shareholder(data: dict[str, Any]) -> str:
             f'{chart}'
             f'<p class="small"><b>结论</b>：{esc(c.get("conclusion") or "—")}</p>'
             f'</div>')
-    if not panels:
-        body = ('<p class="small">暂无股东数据：东财接口本次未返回股东户数/机构持仓，'
-                '或该股为次新股。质量分与风险检查不受影响。</p>')
-    else:
+    blocks = []
+    if panels:
         # 三张图上下各占一整行（2026-12-09 需求）：季度动辄几十上百根，两列并排
         # 会把柱子压成一条线，宽度让给横轴更值得。
-        body = f'<div class="chart-grid one">{"".join(panels)}</div>'
+        blocks.append(f'<div class="chart-grid one">{"".join(panels)}</div>')
+    if top10.get("rows"):
+        blocks.append(_holder_top10_block(top10))
+    if equity or pledge:
+        blocks.append(_holder_structure_block(equity, pledge))
+    if not blocks:
+        body = ('<p class="small">暂无股东数据：东财接口本次未返回股东户数/机构持仓/'
+                '十大股东，或该股为次新股。质量分与风险检查不受影响。</p>')
+    else:
+        body = "".join(blocks)
     notes = "".join(f'<li>{esc(x)}</li>' for x in sh.get("notes") or [])
+    series = sh.get("series") or []
     asof = sh.get("as_of") or "—"
+    if series:
+        intro = (f"库里已有的全部季度（共 {len(series)} 季）；数据截至 {esc(asof)}。"
+                 "三张图各看各的，不合成总分：机构持仓看筹码集中度，"
+                 "股东户数看分散/集中，北向看外资行为。")
+    elif blocks:
+        intro = "本次没有可画成季度序列的股东户数/机构/北向数据，只列最新一期快照。"
+    else:
+        intro = "本次未取到股东数据。"
     return f"""
 <section>
   <h2>四、股本股东</h2>
-  <p class="muted">库里已有的全部季度（共 {len(sh.get("series") or [])} 季）；
-     数据截至 {esc(asof)}。三张图各看各的，不合成总分：
-     机构持仓看筹码集中度，股东户数看分散/集中，北向看外资行为。</p>
+  <p class="muted">{intro}</p>
   {body}
   <p class="small"><b>口径</b>：机构持仓 = 东财 F10 机构合计 / 总股本；股东户数为披露口径，
      图中换成万户；北向 = 陆股通合计 / 总股本。各来源历史长短不同，缺的季度留空，
-     不插值。</p>
+     不插值。前十名股东取最新报告期（RPT_F10_EH_HOLDERS），持股比例按总股本；
+     限售股合计取东财股本结构（RPT_F10_EH_EQUITY）；质押取中登周频快照
+     （RPT_CSDC_LIST_NEWEST，质押股数为万股）。<b>股权冻结</b>东财没有可直接读取的
+     报表，本报告不收录、也不猜。</p>
   {('<ul class="small">' + notes + '</ul>') if notes else ''}
 </section>"""
 
@@ -956,7 +1078,9 @@ def render_html(data: dict[str, Any]) -> str:
     sources = ("腾讯自选股 WeStock：data_profile / data_quote / data_finance；"
                "东方财富：RPT_F10_FN_MAINOP 主营构成、RPT_F10_FINANCE_GCASHFLOW 资本支出、"
                "RPT_HOLDERNUM_DET 股东户数、RPT_F10_MAIN_ORGHOLD 机构持仓、"
-               "RPT_MUTUAL_HOLDSTOCKNDATE_STA 北向持股。")
+               "RPT_MUTUAL_HOLDSTOCKNDATE_STA 北向持股、"
+               "RPT_F10_EH_HOLDERS 前十名股东、RPT_F10_EH_EQUITY 股本结构、"
+               "RPT_CSDC_LIST_NEWEST 股权质押。")
     method = (f"质量分 Q：{_weight_text(config.QUALITY_WEIGHTS, config.QUALITY_WEIGHT_TEXT)}；"
               "另 14 条风险检查（含一票否决位）；股本股东只展示，不参与 Q。估值分 V、机构预期与买卖结论"
               "由「估值」工具读取本工具写入结果库的 Q，再结合 V 给出。权重与阈值见 config.py。")

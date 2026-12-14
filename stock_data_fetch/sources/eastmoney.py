@@ -375,6 +375,36 @@ INST_COLS = "SECURITY_CODE,REPORT_DATE,TOTAL_ORG_NUM,TOTAL_SHARES_RATIO"
 QFII_COLS = "SECURITY_CODE,REPORT_DATE,HOLDER_NAME,TOTALSHARES_RATIO"
 NORTH_COLS = "SECURITY_CODE,TRADE_DATE,TOTAL_SHARES_RATIO,HOLD_SHARES_RATIO"
 
+TOP10_COLS = ("SECURITY_CODE,END_DATE,HOLDER_RANK,HOLDER_NAME,HOLD_NUM,"
+              "HOLD_NUM_RATIO,HOLD_NUM_CHANGE,SHARES_TYPE")
+"""十大股东明细（`RPT_F10_EH_HOLDERS`）。**没有单个股东的限售数量列**。
+
+实测 `LIMITED_SHARES` / `LIMITED_HOLD_NUM` / `HOLD_LIMITED_SHARES` /
+`RESTRICTED_SHARES` / `FREE_HOLD_NUM` / `UNLIMITED_SHARES` 全部返回
+`9501 字段不存在`：东财只给「股份类型」（`流通A股` / `流通A股,限售流通A股`），
+单个股东持多少限售股要另找源。所以这里只留类型，限售**合计**走 `EQUITY_COLS`。
+"""
+
+EQUITY_COLS = ("SECURITY_CODE,END_DATE,TOTAL_SHARES,LIMITED_SHARES,"
+               "UNLIMITED_SHARES,LIMITED_SHARES_RATIO,LIMITED_A_SHARES")
+"""股本结构（`RPT_F10_EH_EQUITY`）：按**股本变动日**给总股本 / 限售股 / 流通股。
+
+`END_DATE` 是变动的生效日（600519 最近一条是 2026-05-28 回购注销），不是
+财报报告期。没变过的股（如 600036 自 2013 年 H 股发行后）最新一条就是 2013 年，
+但那是"结构到今天仍未变"的正确答案，不是旧数据。
+"""
+
+PLEDGE_COLS = ("SECUCODE,TRADE_DATE,PLEDGE_RATIO,REPURCHASE_BALANCE,"
+               "PLEDGE_DEAL_NUM")
+"""股权质押周频快照（`RPT_CSDC_LIST_NEWEST`，中登口径）。
+
+`REPURCHASE_BALANCE` 单位是**万股**（实测 永泰能源 18.72% 对应 408338.09），
+`PLEDGE_RATIO` 是质押股数 / 总股本（%），`PLEDGE_DEAL_NUM` 是质押笔数。
+**没有「股权冻结」**：东财 datacenter 试过 `RPT_F10_EH_FREEZE` /
+`RPT_CSDC_FREEZE` / `RPT_STOCK_FREEZE` 等名字，全部 `9501 报表配置不存在`；
+冻结只在公告正文里，本层不取，报告也不展示。
+"""
+
 
 def _quarter_of(day: str) -> str:
     """`2026-09-30` → `2026Q3`；日期不合法时返回空串。"""
@@ -388,17 +418,26 @@ def _quarter_of(day: str) -> str:
 
 
 def _shareholder(codes: list[str], need: Need) -> Got:
-    """股本股东四组历史，**一份 payload**。
+    """股本股东**一份 payload**，七组数据。
 
-    四个来源的报告期并不对齐：
+    四个历史来源的报告期并不对齐：
     - 股东户数 `RPT_HOLDERNUM_DET`：按披露期，历史可到 20 年以上；
     - 机构持仓 `RPT_F10_MAIN_ORGHOLD`：按报告期，`TOTAL_SHARES_RATIO` 是机构合计；
     - QFII 明细 `RPT_MAIN_ORGHOLDDETAIL`：只取 `ORG_TYPE=02` 的境外机构；
     - 北向 `RPT_MUTUAL_HOLDSTOCKNDATE_STA`：**2024-08-16 后停止逐日披露**，
       再补一条 `RPT_MUTUAL_HOLDSTOCKNORTH_STA` 的最新季度快照。
 
+    2026-12-14 又补了三组**只给最新一期**的快照（给质量报告第四节用）：
+    - 十大股东 `RPT_F10_EH_HOLDERS`：名称 / 持股数 / 比例 / 增减 / 股份类型；
+    - 股本结构 `RPT_F10_EH_EQUITY`：限售股合计与占比；
+    - 股权质押 `RPT_CSDC_LIST_NEWEST`：质押比例 / 股数（万股）/ 笔数。
+
     所以这里**不强行拼成一张表**，只保留各自日期，由 quality 侧按季度对齐。
     北向的断档也原样保留，不把 2024Q2 的值填进后面几个季度。
+    三组新快照是**可选**的：接口改名或该股没数据时留 `None`，不影响下面四组历史。
+
+    `payload` 的 `fp` 见 `need.want.shareholder()`：新增字段会 bump 版本，
+    否则旧覆盖会一直命中、报告里新加的三块永远是空的。
     """
     got = Got()
     for sym in codes:
@@ -411,9 +450,8 @@ def _shareholder(codes: list[str], need: Need) -> Got:
                                sort="REPORT_DATE", page_size=200)
         except SourceUnavailable:
             raise
-        if not holder and not inst:
-            got.empty_reason = got.empty_reason or "no_data"
-            continue
+        # 注意：这里**不**因为 holder/inst 为空就跳过——下面三组快照可能仍有数据
+        # （次新股/北交所有时只有十大股东，没有机构合计）。整份空的判定放到最后。
 
         holder_rows = []
         for r in holder:
@@ -482,10 +520,87 @@ def _shareholder(codes: list[str], need: Need) -> Got:
                 by_q[q] = {"date": day, "ratio": ratio, "kind": "quarterly"}
         north_rows = sorted(by_q.values(), key=lambda x: x["date"], reverse=True)
 
+        # 十大股东：只留最新报告期，按名次排序。上游按 END_DATE 降序、每期 10 行，
+        # 取 30 行够覆盖 3 期；这里仍按报告期归组取最新，不假设第一页就是整期。
+        try:
+            top_raw = _datacenter("RPT_F10_EH_HOLDERS", TOP10_COLS, filt,
+                                  sort="END_DATE", page_size=30, max_pages=1)
+        except SourceUnavailable:
+            top_raw = []
+        top_rows: list[dict] = []
+        top_day = max((_date(r.get("END_DATE")) or "" for r in top_raw), default="")
+        for r in top_raw:
+            if (_date(r.get("END_DATE")) or "") != top_day:
+                continue
+            rank = _num(r.get("HOLDER_RANK"))
+            name = (r.get("HOLDER_NAME") or "").strip()
+            ratio = _num(r.get("HOLD_NUM_RATIO"))
+            if not name or ratio is None or (rank is not None and rank > 10):
+                continue
+            shares_type = (r.get("SHARES_TYPE") or "").strip()
+            top_rows.append({
+                "rank": int(rank) if rank is not None else len(top_rows) + 1,
+                "name": name,
+                "hold_num": _num(r.get("HOLD_NUM")),
+                "ratio": ratio,
+                "change": str(r.get("HOLD_NUM_CHANGE") or "").strip(),
+                "shares_type": shares_type,
+                "limited": "限售" in shares_type,
+            })
+        top_rows.sort(key=lambda x: x["rank"])
+        top10 = ({"date": top_day, "rows": top_rows} if top_rows else None)
+
+        # 股本结构：最新报告期一行，用来给报告写「限售股合计 / 占总股本」。
+        try:
+            eq_raw = _datacenter("RPT_F10_EH_EQUITY", EQUITY_COLS, filt,
+                                 sort="END_DATE", page_size=1, max_pages=1)
+        except SourceUnavailable:
+            eq_raw = []
+        equity = None
+        if eq_raw:
+            eq_raw = sorted(eq_raw,
+                            key=lambda r: _date(r.get("END_DATE")) or "",
+                            reverse=True)
+            r = eq_raw[0]
+            limited = _num(r.get("LIMITED_SHARES"))
+            ratio = _num(r.get("LIMITED_SHARES_RATIO"))
+            if limited is not None or ratio is not None:
+                equity = {
+                    "date": _date(r.get("END_DATE")) or "",
+                    "total_shares": _num(r.get("TOTAL_SHARES")),
+                    "limited_shares": limited,
+                    "limited_ratio": ratio,
+                    "unlimited_shares": _num(r.get("UNLIMITED_SHARES")),
+                }
+
+        # 股权质押：周频快照一份。比例 0 也是有效值（"查过，没质押"），
+        # 与"没取到"（None）必须分开。
+        try:
+            pledge_raw = _datacenter("RPT_CSDC_LIST_NEWEST", PLEDGE_COLS,
+                                     f'(SECURITY_CODE="{code}")',
+                                     sort="TRADE_DATE", page_size=1, max_pages=1)
+        except SourceUnavailable:
+            pledge_raw = []
+        pledge = None
+        if pledge_raw:
+            r = pledge_raw[0]
+            pledge = {
+                "date": _date(r.get("TRADE_DATE")) or "",
+                "ratio": _num(r.get("PLEDGE_RATIO")),
+                "shares_wan": _num(r.get("REPURCHASE_BALANCE")),
+                "deal_num": _num(r.get("PLEDGE_DEAL_NUM")),
+            }
+
         # as_of 用最近报告期（机构持仓）；股东户数常夹带季度内临时披露
         # （如 2026-11-05），拿它当 as_of 会让报告写“数据截至 11-05”。
         dates = [r["date"] for r in inst_rows] or [r["date"] for r in holder_rows]
+        if not dates and top10:
+            dates = [top10["date"]]          # 只有十大股东时，报告期就是它
         as_of = max(dates) if dates else ""
+        if not (holder_rows or inst_rows or qfii_rows or north_rows
+                or top10 or equity or pledge):
+            got.empty_reason = got.empty_reason or "no_data"
+            continue
         payload = {
             "as_of": as_of,
             "holder_num": holder_rows,
@@ -494,6 +609,9 @@ def _shareholder(codes: list[str], need: Need) -> Got:
             "north": north_rows,
             "north_note": ("北向逐日披露止于 2024-08-16，之后只补最新季度快照；"
                            "中间季度不插值"),
+            "top10": top10,
+            "equity": equity,
+            "pledge": pledge,
         }
         got.rows[sym] = [{"symbol": sym, "domain": "shareholder", "as_of": as_of,
                           "payload": json.dumps(payload, ensure_ascii=False)}]
@@ -504,11 +622,16 @@ def _shareholder(codes: list[str], need: Need) -> Got:
 
 def _datacenter(report: str, columns: str, filter_text: str, *,
                 sort: str, page_size: int = 1000,
-                stop_before: str | None = None) -> list[dict]:
+                stop_before: str | None = None,
+                max_pages: int = MAX_PAGES) -> list[dict]:
     """`datacenter.eastmoney.com` 的分页读取。**降序翻页**，够到 `stop_before` 就停。
 
     为什么要"降序 + 早停"：升序翻页要翻完 30 页才知道最新值在哪，而降序第一页就是最新
     十天。估值需求只覆盖最近 10 年（约 2400 个交易日 / 3 页），早停能省掉启动时那几秒。
+
+    `max_pages` 是调用方对"只要第一页"的显式声明。分页的 `pages` 是**总页数**，
+    不封顶就会为了 10 行最新数据把几十页历史全拉下来——十大股东、股本结构、质押
+    三份快照都只要最新一期，调用处一律 `max_pages=1`。
 
     **`success: false` 一律抛 `SourceUnavailable`**，不当空表：这些 `reportName` 没有
     官方文档，改名/改列是常态（实测列名拼错返回 `code 9501`）。当空表处理的话，
@@ -516,7 +639,7 @@ def _datacenter(report: str, columns: str, filter_text: str, *,
     """
     rows: list[dict] = []
     page = 1
-    while page <= MAX_PAGES:
+    while page <= max_pages:
         params = {"reportName": report, "columns": columns, "pageNumber": page,
                   "pageSize": page_size, "sortColumns": sort, "sortTypes": "-1",
                   "source": "HSF10", "client": "PC", "filter": filter_text}
@@ -544,7 +667,7 @@ def _datacenter(report: str, columns: str, filter_text: str, *,
         rows.extend(data)
         if stop_before and min((_date(r.get(sort)) or "9999-99-99") for r in data) < stop_before:
             break
-        if page >= min(int(result.get("pages") or 1), MAX_PAGES):
+        if page >= min(int(result.get("pages") or 1), max_pages):
             break
         page += 1
     return rows

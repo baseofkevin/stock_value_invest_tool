@@ -20,6 +20,7 @@ from unittest import mock
 
 from tests import helpers  # noqa: F401  （顺带把项目根塞进 sys.path）
 import stock_report
+from screen.holder import REVISION as HOLDER_REVISION
 from screen.fetch import DataError
 from screen.validate import ScreenError, SkipStock
 from stock_data_fetch import results as results_db
@@ -246,7 +247,7 @@ class TestBatchList(unittest.TestCase):
                   "valuation_score": {"score": 80.0, "grade": "低估"},
                   "data_quality": {"risk_known": 9, "risk_total": 14, "risk_na": 0},
                   "risks": {"checks": [{"status": "hit"}]},
-                  "shareholder": {"available": False, "revision": 2},
+                  "shareholder": {"available": False, "revision": HOLDER_REVISION},
                   "financials": {"periods": [], "check": {}}})
 
     def write_csv(self, codes):
@@ -322,7 +323,7 @@ class TestBatchList(unittest.TestCase):
             "payload": {"q_score": 70.0, "label": "质量良好",
                         "report_src": results_db.pack_json({
                             "meta": {"code": "sh600519"},
-                            "shareholder": {"available": False, "revision": 2},
+                            "shareholder": {"available": False, "revision": HOLDER_REVISION},
                             "financials": {"periods": []}})},
         }], "2026-11-16", argv="test")
         self.names.clear()
@@ -332,11 +333,11 @@ class TestBatchList(unittest.TestCase):
         self.assertNotIn("复用 1 只", out)
 
     def test_old_shareholder_revision_is_recomputed(self):
-        """股本股东口径变了（v2：全部季度、删 QFII 图）→ 旧行必须重算。
+        """股本股东口径变了（v3：十名股东/限售/质押）→ 旧行必须重算。
 
-        2026-12-09：季度不再截到 12 个、QFII 图删除。旧行的
-        `shareholder.revision` 是 1 或干脆没有，若照样复用，页面会一直只有
-        12 根柱子。
+        2026-12-09：季度不再截到 12 个、QFII 图删除；2026-12-14：新增十名股东、
+        限售股合计与质押。旧行的 `shareholder.revision` 小于当前值或干脆没有，
+        若照样复用，页面会一直缺新块。
         """
         results_db.save("select", [{"symbol": "600519", "name": "贵州茅台"}],
                         "2026-11-17", argv="test")
@@ -345,7 +346,7 @@ class TestBatchList(unittest.TestCase):
             "payload": {"q_score": 70.0, "label": "质量良好",
                         "report_src": results_db.pack_json({
                             "meta": {"code": "sh600519"},
-                            "shareholder": {"available": True, "revision": 1},
+                            "shareholder": {"available": True, "revision": HOLDER_REVISION - 1},
                             "financials": {"periods": [], "check": {}}})},
         }], "2026-11-17", argv="test")
         self.names.clear()
@@ -365,7 +366,7 @@ class TestBatchList(unittest.TestCase):
             "payload": {"q_score": 70.0, "label": "质量良好",
                         "report_src": results_db.pack_json({
                             "meta": {"code": "sh600519"},
-                            "shareholder": {"available": False, "revision": 2},
+                            "shareholder": {"available": False, "revision": HOLDER_REVISION},
                             "financials": {"periods": [], "check": {}}})},
         }], "2026-11-15", argv="test")
         self.names.clear()

@@ -347,8 +347,28 @@ coverage 不承诺"旧值永久有效"。
 |---|---|
 | `mainop` | **报告期末**（主营构成按报告期披露） |
 | `consensus` / `rating` | 目标交易日 |
+| `shareholder` | 最新应有报告期（机构持仓报告期）；股东户数的季度内临时披露不当 `as_of` |
 
 两个含义混在一列是刻意的：拆成两列会让每行一半是 NULL，查询要写 COALESCE。
+
+`snapshot.shareholder` 的 payload 是**七组**：四组历史（`holder_num` / `institution` /
+`qfii` / `north`，各自带日期）＋ 三组只给最新一期的快照（2026-12-14 加，给质量报告
+第四节）：
+
+| key | 报表 | 内容 |
+|---|---|---|
+| `top10` | `RPT_F10_EH_HOLDERS` | 最新报告期十名股东：`name` / `hold_num` / `ratio` / `change` / `shares_type` / `limited` |
+| `equity` | `RPT_F10_EH_EQUITY` | `limited_shares` / `limited_ratio` / `total_shares`（股本结构） |
+| `pledge` | `RPT_CSDC_LIST_NEWEST` | 中登周频质押快照：`ratio` / `shares_wan`（**万股**）/ `deal_num` |
+
+`top10.date` 是报告期末，`equity.date` 是**股本变动日**（没变过的股会停在
+上一次变动，例如 600036 的 2013 年，不是旧数据），`pledge.date` 是中登快照日。
+
+三组都是**可选**的：接口改名或该股没数据时留 `None`，不影响四组历史。
+**单个股东的限售数量没有**（东财十大股东表只有「股份类型」，`LIMITED_SHARES` 等列
+全部 `9501 字段不存在`）；**股权冻结也没有**（试过 `RPT_F10_EH_FREEZE` /
+`RPT_CSDC_FREEZE` / `RPT_STOCK_FREEZE`，全部 `9501 报表配置不存在`，冻结只在公告
+正文里）。所以报告只展示限售**合计**与「含限售」标记，不展示冻结。
 
 **`finance_revision`** —— 上游更正留痕。只在真有差异时写一行（相对差 > 1e-6），量极小。
 财报 append-only 不等于"假装上游不会改数"，改了就记下来。
@@ -362,7 +382,7 @@ coverage 不承诺"旧值永久有效"。
 | `kline` | `fq=raw` |
 | `finance` | `type=all;fields=all` |
 | `valuation` | `freq=week` |
-| `snapshot` | `sub=mainop` / `sub=consensus` / `sub=rating` / `sub=gbalance;p=20` / `sub=gcashflow;p=20` |
+| `snapshot` | `sub=mainop` / `sub=consensus` / `sub=rating` / `sub=gbalance;p=20` / `sub=gcashflow;p=20` / `sub=shareholder;v=2` |
 | `scan` | `date=2026-11-13`（**带日期**） |
 | `dividend` / `quote` / `profile` / `annotation` | 空串 |
 
@@ -373,6 +393,10 @@ fp 一旦表达不出"这是哪一份"，`hit()` 就会拿 A 的覆盖去放行 
   `hit()` 返回 True 而按 `domain=mainop` 查出来是 0 行。这是第 5 步测试跑出来的真 bug。
 - `scan` 是"一天一份"，fp 不带日期 → 取完周五再要周四，`cov.end=2026-11-13 >= 2026-11-12`
   直接放行，查询查出 0 行、一句告警都没有。**同一类 bug 栽了两次**。
+- `snapshot.shareholder` 的 fp 带 `v=2`：payload 2026-12-14 多了 `top10` / `equity` /
+  `pledge` 三组。不加版本号，旧覆盖行会一直命中、`hit()` 放行，报告里新加的三块
+  永远是空的，而且没有任何报错——与上面两处是同一个病，只是这次的"B"是同一接口的
+  旧字段集。
 
 **`fp` 只管"口径变了就作废"，不管"换源了"**。换源要不要作废是另一件事，见 §5.5。
 

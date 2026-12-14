@@ -605,6 +605,16 @@ def test_eastmoney() -> None:
         check("降序翻页 + 够到起点就停（只请求 1 页）", len(pages_seen) == 1, str(len(pages_seen)))
         check("拿到第一页的 2 行", len(rows) == 2, str(len(rows)))
 
+    # 十大股东 / 股本结构 / 质押三份快照只要最新一期：pages=5 也必须只请 1 页。
+    # 不封顶会为了 10 行最新数据把 150 行历史全拉下来（每股多 4 个请求）。
+    pages_seen.clear()
+    with patch(em, "_get", fake_get):
+        rows = em._datacenter("RPT_F10_EH_HOLDERS", "ALL",
+                              '(SECUCODE="600519.SH")', sort="END_DATE",
+                              page_size=30, max_pages=1)
+        check("max_pages=1 只请求第一页", len(pages_seen) == 1, str(len(pages_seen)))
+        check("max_pages=1 仍返回第一页数据", len(rows) == 2, str(len(rows)))
+
     with patch(em, "_get", lambda url, **kw: json.dumps(
             {"success": False, "code": 9501, "message": "PE_TTM返回字段不存在"})):
         e = expect_raise("接口改名（字段不存在）→ SourceUnavailable，不当空表",

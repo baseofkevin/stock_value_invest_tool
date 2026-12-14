@@ -364,7 +364,8 @@ def fetch_all(code: str, timeout: float = 90.0, retries: int = 0,
     删掉会连锁改一堆签名，而多三个无用参数无害。真要调超时改 `STOCKHUB_*` 环境变量。
 
     `extra` 里放**不冒充原 tool** 的补充数据（`gbalance`：商誉 + 短期借款；
-    `shareholder`：股东户数 / 机构 / QFII / 北向四组历史）。
+    `shareholder`：股东户数 / 机构 / QFII / 北向四组历史 + 十大股东 /
+    股本结构 / 股权质押三组最新快照）。
     单独一个 key 而不是塞进 `calls`，是为了让"下游不认也不受影响"这件事成立。
     """
     c = normalize_code(code)
@@ -387,7 +388,7 @@ def fetch_all(code: str, timeout: float = 90.0, retries: int = 0,
         errors.append({"tool": "gbalance", "error": str(exc)})
     out_extra["gbalance"] = gbal
 
-    # ---- 可选：股本股东（股东户数 / 机构 / QFII / 北向） ----
+    # ---- 可选：股本股东（四组历史 + 十大股东/股本结构/质押三组快照） ----
     # 它不参与 Q 打分，只用于报告第四节；取不到就记缺口，报告照出。
     try:
         need_s = N.want.shareholder(h.target)

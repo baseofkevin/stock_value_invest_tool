@@ -12,6 +12,19 @@
 2026-12-09 按需求方要求：**不再只画最近 12 个季度**，库里有多少季度就画多少；
 「境外大型基金（QFII）持仓比例」那张图已删除（抓数仍在数据层保留，这里不再消费）。
 
+2026-12-14 需求方要求补「前十名股东名称及持股比例、持有有限售条件股份、
+质押情况」。能取到的都画：
+
+| 块 | 原始报表 | 口径 |
+|---|---|---|
+| 前十名股东 | `RPT_F10_EH_HOLDERS` | 最新报告期，按名次；比例按总股本 |
+| 限售股合计 | `RPT_F10_EH_EQUITY` | 最新股本变动日 `LIMITED_SHARES` / `LIMITED_SHARES_RATIO` |
+| 股权质押 | `RPT_CSDC_LIST_NEWEST` | 中登周频快照，`PLEDGE_RATIO` / 股数（万股）/ 笔数 |
+
+**单个股东持多少限售股取不到**：东财十大股东表只给「股份类型」，试过的
+`LIMITED_SHARES` 等列全部 `9501 字段不存在`。所以表里只标「含限售」，
+合计放下面。**股权冻结也不取**：东财没有这个报表，冻结只写在公告正文里。
+
 **北向有断档**：2024-08-16 后不再逐日披露，之后只有最新季度快照。本模块不插值、
 不把断档前的值复制到后面，图上直接留空；结论里也明说，避免把“没披露”看成“清零”。
 """
@@ -19,12 +32,13 @@ from __future__ import annotations
 
 from typing import Any
 
-REVISION = 2
+REVISION = 3
 """股本股东结果的口径版本；入 `report_src`，续跑靠它判断能不能复用旧行。
 
 1 → 2（2026-12-09）：季度不再截到 12 个（用库里全部历史），删掉 QFII 那张图。
-旧行的 `shareholder` 里 version 不等于它，`stock_report._reusable()` 就按没算过
-处理，重算一次把新口径带出来。
+2 → 3（2026-12-14）：新增 `top10` / `equity` / `pledge` 三块（十名股东、限售、
+质押）。旧行的 `shareholder` 里 version 不等于它，`stock_report._reusable()` 就按
+没算过处理，重算一次把新块带出来。
 """
 
 
@@ -155,14 +169,82 @@ def _chart(title: str, key: str, unit: str, color: str, series: list[dict],
             "points": points, "latest": latest, "conclusion": conclusion}
 
 
+def _build_top10(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """十大股东（最新报告期）→ 报告表格。取不到返回 None，不画空表。"""
+    block = raw.get("top10") or {}
+    rows: list[dict[str, Any]] = []
+    for item in block.get("rows") or []:
+        name = str(item.get("name") or "").strip()
+        ratio = _f(item.get("ratio"))
+        if not name or ratio is None:
+            continue
+        hold = _f(item.get("hold_num"))
+        rank = _f(item.get("rank"))
+        rows.append({
+            "rank": int(rank) if rank is not None else len(rows) + 1,
+            "name": name,
+            "ratio": ratio,
+            "hold_wan": (hold / 10000.0) if hold is not None else None,
+            "change": str(item.get("change") or "").strip(),
+            "shares_type": str(item.get("shares_type") or "").strip(),
+            # 单个股东的限售数量上游不给，只能给「股份类型里有没有限售」这一个标记。
+            "limited": bool(item.get("limited")),
+        })
+    if not rows:
+        return None
+    return {
+        "date": str(block.get("date") or ""),
+        "rows": rows,
+        "total_ratio": sum(r["ratio"] for r in rows),
+        "limited_count": sum(1 for r in rows if r["limited"]),
+    }
+
+
+def _build_equity(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """股本结构（限售股合计）→ 报告摘要。数量换成亿股。"""
+    block = raw.get("equity") or {}
+    limited = _f(block.get("limited_shares"))
+    ratio = _f(block.get("limited_ratio"))
+    if limited is None and ratio is None:
+        return None
+    return {
+        "date": str(block.get("date") or ""),
+        "limited_yi": (limited / 1e8) if limited is not None else None,
+        "limited_ratio": ratio,
+    }
+
+
+def _build_pledge(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """股权质押周频快照。`ratio=0` 是“查过、没质押”，与取不到（None）分开。"""
+    block = raw.get("pledge") or {}
+    ratio = _f(block.get("ratio"))
+    if not block.get("date") and ratio is None:
+        return None
+    deal = _f(block.get("deal_num"))
+    return {
+        "date": str(block.get("date") or ""),
+        "ratio": ratio,
+        "shares_wan": _f(block.get("shares_wan")),
+        "deal_num": int(deal) if deal is not None else None,
+    }
+
+
+def _extras(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {"top10": None, "equity": None, "pledge": None}
+    return {"top10": _build_top10(raw), "equity": _build_equity(raw),
+            "pledge": _build_pledge(raw)}
+
+
 def build_shareholder(raw: dict[str, Any] | None) -> dict[str, Any]:
-    """原始 payload → 报告用的季度序列 + 三句结论。
+    """原始 payload → 报告用的季度序列 + 三句结论 + 十名股东/限售/质押。
 
     返回 `available=False` 时报告只写一句“暂无数据”，不画空图。
     """
+    extras = _extras(raw)
     if not isinstance(raw, dict):
         return {"available": False, "charts": {}, "series": [], "notes": [],
-                "revision": REVISION}
+                "revision": REVISION, **extras}
     holder_rows = raw.get("holder_num") or []
     inst_rows = raw.get("institution") or []
     north_rows = raw.get("north") or []
@@ -194,8 +276,8 @@ def build_shareholder(raw: dict[str, Any] | None) -> dict[str, Any]:
     else:
         quarters = sorted(set(holder_by_q) | set(north_by_q))
     if not quarters:
-        return {"available": False, "charts": {}, "series": [], "notes": [],
-                "revision": REVISION}
+        return {"available": any(extras.values()), "charts": {}, "series": [],
+                "notes": [], "revision": REVISION, **extras}
 
     series: list[dict[str, Any]] = []
     inst_prev = None
@@ -271,7 +353,8 @@ def build_shareholder(raw: dict[str, Any] | None) -> dict[str, Any]:
     notes = [raw.get("north_note") or ""]
     notes = [x for x in notes if x]
     return {
-        "available": any([inst_points, holder_points, north_points]),
+        "available": any([inst_points, holder_points, north_points,
+                          *extras.values()]),
         "revision": REVISION,
         "as_of": series[-1]["date"] if series else (raw.get("as_of") or ""),
         "series": series,
@@ -282,4 +365,5 @@ def build_shareholder(raw: dict[str, Any] | None) -> dict[str, Any]:
             "north_ratio": latest.get("north_ratio"),
         },
         "notes": notes,
+        **extras,
     }
