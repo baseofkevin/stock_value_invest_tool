@@ -13,9 +13,9 @@
 
 为什么**一个库**而不是每个工具一个
 ----------------------------------
-真正要回答的问题是跨工具的："这只票选股进去了吗？Q 多少？顶部四因子怎么说？"
+真正要回答的问题是跨工具的："这只票选股进去了吗？Q 多少？估值多少？"
 一个库里 JOIN 就完了；多个库要用 ATTACH 拼，还得记住每个路径。
-体量也不构成理由：一次全流程 = 5 张表各 38 行左右，一年 52 周也就几万行。
+体量也不构成理由：一次全流程 = 4 张表各 38 行左右，一年 52 周也就几万行。
 
 表结构（每工具一张表 + 一张 run 台账）
 --------------------------------------
@@ -24,7 +24,6 @@
     cycle_result   周期弹性：是否周期股、毛利率 σ/CV/中位、弹性比值与档位、产能分位
     quality_result 质量初筛：Q 与档位、纯质量结论、风险命中/提示/已知
     valuation_result 估值：V 与档位、Q×V 结论、Q、目标价、机构覆盖
-    top_result     顶部判断：收盘、距 250 日高点、四因子状态、周期状态、PE 分位
 
 每张表都带 `payload`（该工具的完整结果 JSON）：加字段不必改表，
 但常用字段单独成列，方便直接 SQL 查。
@@ -61,7 +60,7 @@ from .clock import market_now
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PATH = ROOT / "data" / "results.db"
 
-TOOLS = ("select", "cycle", "quality", "valuation", "top")
+TOOLS = ("select", "cycle", "quality", "valuation")
 
 SCHEMA = """
 create table if not exists run(
@@ -153,30 +152,10 @@ create table if not exists valuation_result(
     primary key(run_id, symbol)
 );
 create index if not exists valuation_lookup on valuation_result(symbol);
-
-create table if not exists top_result(
-    run_id integer not null references run(id) on delete cascade,
-    symbol text not null,
-    name text,
-    close real,
-    pos250 real,
-    days_since_high integer,
-    momentum_state text,
-    turnover_state text,
-    earnings_state text,
-    volume_state text,
-    cycle_state text,
-    pe_pct real,
-    target_upside real,
-    payload text,
-    primary key(run_id, symbol)
-);
-create index if not exists top_lookup on top_result(symbol);
 """
 
 TABLE = {"select": "select_result", "cycle": "cycle_result",
-         "quality": "quality_result", "valuation": "valuation_result",
-         "top": "top_result"}
+         "quality": "quality_result", "valuation": "valuation_result"}
 
 
 def path(db: str | Path | None = None) -> Path:
@@ -230,7 +209,7 @@ def norm_symbol(code) -> str:
     """统一成 `sh600519` / `sz000001` / `bj920002` 这种带市场前缀的形式。
 
     各工具内部各有各的写法：kline_screen 用 `sh600519`，cycle 的 `codes.parse`
-    给的是 `600519`，judge_top 是 `sh600519`。结果库要能跨工具 JOIN，
+    给的是 `600519`。结果库要能跨工具 JOIN，
     **必须**在入库时归一，否则同一只票在两张表里是两个 symbol——
     这个坑不报错，只是查询静默查不到。
     """
@@ -341,42 +320,12 @@ def _quality_row(r: dict) -> tuple:
     )
 
 
-#: 卡片标题 → 结果库列名（标题在 views 里是中文，批量里存的是 (标题, 状态) 元组）
-_VIEW_KEYS = {"动量": "momentum", "换手": "turnover", "业绩": "earnings",
-              "量价": "volume", "周期位置": "cycle"}
-
-
 def _valuation_row(r: dict) -> tuple:
     return (
         r.get("symbol") or r.get("code"), r.get("name"),
         _num(r.get("q")), r.get("q_grade"), _num(r.get("v")), r.get("v_grade"),
         r.get("conclusion"), r.get("reason"),
         _num(r.get("target_price")), r.get("coverage"),
-        json.dumps(r, ensure_ascii=False, default=str),
-    )
-
-
-def _top_row(r: dict) -> tuple:
-    ex = r.get("extras") or {}
-    val = (ex.get("valuation") or {}).get("metrics") or {}
-    con = ex.get("consensus") or {}
-    views: dict = {}
-    for v in (r.get("views") or []):
-        if isinstance(v, (tuple, list)) and len(v) >= 2:
-            key = _VIEW_KEYS.get(str(v[0]).strip())
-            if key:
-                views[key] = v[1]
-        elif isinstance(v, dict):
-            key = v.get("key") or _VIEW_KEYS.get(str(v.get("title") or "").strip())
-            if key:
-                views[key] = v.get("state")
-    return (
-        r.get("code") or r.get("symbol"), r.get("name"),
-        _num(r.get("close")), _num(r.get("pos250")), r.get("days_since_high"),
-        views.get("momentum"), views.get("turnover"),
-        views.get("earnings"), views.get("volume"), views.get("cycle"),
-        _num((val.get("pe") or {}).get("percentile")),
-        _num(con.get("upside")),
         json.dumps(r, ensure_ascii=False, default=str),
     )
 
@@ -392,14 +341,10 @@ _COLUMNS = {
                 "risks_hit,risks_watch,risks_known,payload"),
     "valuation": ("symbol,name,q,q_grade,v,v_grade,conclusion,reason,"
                   "target_price,coverage,payload"),
-    "top": ("symbol,name,close,pos250,days_since_high,momentum_state,"
-            "turnover_state,earnings_state,volume_state,cycle_state,"
-            "pe_pct,target_upside,payload"),
 }
 
 _MAPPER = {"select": _select_row, "cycle": _cycle_row,
-           "quality": _quality_row, "valuation": _valuation_row,
-           "top": _top_row}
+           "quality": _quality_row, "valuation": _valuation_row}
 
 
 def save(tool: str, rows: list[dict], target_date: str, *, argv: str | None = None,
@@ -660,7 +605,7 @@ def dedupe(conn: sqlite3.Connection, *, apply: bool = False,
     为什么需要它
     ------------
     `run` 是追加表：同一批重跑一次，就多一行台账 + 一整批结果行，而 `payload`
-    是整份报告的 gzip（实测 quality 27.7 KB/行、cycle 14.4、top 13.1），占表
+    是整份报告的 gzip（实测 quality 27.7 KB/行、cycle 14.4），占表
     体积的 **91%**。2026-11-26 实测：`quality` 在 2026-11-15 跑了 **9 次**，光
     这一天被覆盖的旧 run 就占 24.5 MB——全库 71 MB 里 **39% 是"同一批的上一版"**。
     这些旧版本没有任何读者：看板永远取 `max(id)` 那一次，`?run=` 指到旧 id 也

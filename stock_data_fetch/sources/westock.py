@@ -406,12 +406,12 @@ def _kline(codes: list[str], need: Need) -> Got:
     - **volume 单位按板块不一致**（主板/创业板是手，科创板 688/689 是股），
       这里按 `amount/(close×volume)` 逐行判、统一成股，见 `_to_shares`；
     - **amount 有值**（tencent 通道没有、落库恒 0），正好补上这一列——
-      judge_top 的换手折算、kline_screen 的 turnover20 都吃 amount；
+      kline_screen 的 turnover20 吃 amount；
     - **`last` 是收盘**（westock 列名），落库前改名 `close`；
     - 返回**倒序**（新→旧），这里排回升序。
 
     上游还有一个 `exchange`（换手率%）字段，**故意不落库**：hub kline 表没有
-    这一列，judge_top 用 amount÷流通市值 折算（见 stock_judge_top/data.py §2.2）。
+    这一列，消费方用 amount ÷ 流通股本折算。
     """
     got = Got()
     start = need.start or ""

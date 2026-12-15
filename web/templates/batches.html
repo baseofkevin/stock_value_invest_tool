@@ -11,8 +11,8 @@
   </a>
   <p>
     每周五收盘后执行 <b style="color:#fff">run.py all</b>：选股工具先筛出入围股票，
-    接着自动跑周期、质量、顶部和 A 股大势；四份结论再汇成综合评估的赔率分，
-    一起显示在页面上。周期、质量、顶部这三块可以单独使用（单只，或批量 CSV 导入计算）。
+    接着自动跑周期、质量、估值和 A 股大势；三份结论再汇成综合评估的赔率分，
+    一起显示在页面上。周期、质量、估值这三块可以单独使用（单只，或批量 CSV 导入计算）。
     冷热极点用来留档 A 股全市场最冷最热时点的情况，也能记录个股。
     首页的 A 股大势同样可以单独使用。
   </p>
@@ -21,11 +21,11 @@
 {% set r = regime.row %}
 {# 市值过滤开关：默认关闭，默认上限 300 亿；下限留空 = 只看上限，
    两个都填 = 只看这个区间（如 100–200 亿），上限留空 = 只看下限。
-   状态存在 cookie 里，所以从这里打开后，**选股 / 质量 / 周期 / 顶部 / 评估**
-   五个模块一起生效——它们看的是同一批票，只过滤一个模块没有意义。
+   状态存在 cookie 里，所以从这里打开后，**选股 / 周期 / 质量 / 估值 / 评估**
+   一起生效——它们看的是同一批票，只过滤一个模块没有意义。
    `/extreme` 冷热极点是全市场价格页，不参与这个开关。 #}
 <form class="mvcap" method="get" action="{{ url_for('mvcap') }}">
-  <input type="hidden" name="back" value="{{ url_for('batches') }}">
+  <input type="hidden" name="back" value="{{ url_for('home') }}">
   <span class="mvcap-title">市值过滤</span>
   <label class="mvcap-switch">
     <input type="checkbox" name="on" value="1" {{ 'checked' if mv }}>
@@ -45,10 +45,10 @@
   <span class="mvcap-unit">亿元</span>
   <button type="submit">应用</button>
   {% if mv %}
-  <a class="mvcap-off" href="{{ url_for('mvcap', on=0, back=url_for('batches')) }}">取消过滤</a>
-  <span class="mvcap-state on">已开启 · 只看 {{ mv.label }} · 选股 / 质量 / 周期 / 顶部 / 评估 一起生效</span>
+  <a class="mvcap-off" href="{{ url_for('mvcap', on=0, back=url_for('home')) }}">取消过滤</a>
+  <span class="mvcap-state on">已开启 · 只看 {{ mv.label }} · 选股 / 周期 / 质量 / 估值 / 评估 一起生效</span>
   {% else %}
-  <span class="mvcap-state">当前关闭 · 五个模块显示全部股票（默认上限 300 亿，下限留空即不限）</span>
+  <span class="mvcap-state">当前关闭 · 所有模块显示全部股票（默认上限 300 亿，下限留空即不限）</span>
   {% endif %}
 </form>
 

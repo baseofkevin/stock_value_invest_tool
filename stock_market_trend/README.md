@@ -26,7 +26,7 @@ python3 -m stock_market_trend --quiet                      # 不打印 4 行抓�
   `SCHEMA_VERSION`；
 - `market_regime` 由本包自己 `create table if not exists` 建，**不跑本包就永远不存在**，
   老库零影响；
-- 它是**背景板**，五个工具（选股/周期/质量/估值/顶部）的结论一个字都不读它。
+- 它是**背景板**，四个工具（选股/周期/质量/估值）的结论一个字都不读它。
   所以 `run.py all` 里它排最后，而且**算不成也不拦主流程**。
 
 ## 设计立场：三路不合并
@@ -59,7 +59,7 @@ python3 -m stock_market_trend --quiet                      # 不打印 4 行抓�
   ⑤ 东财 push2his 日K        ┘   ← 只喂看板日线视图，不进判定
                                 └─ rules.judge()  ← 纯函数，不碰网络不碰库
                                      └─ results.db.market_regime（结果层，一次运行一行）
-                                          └─ 看板 /trend（历史表）与 /batches（横幅）
+                                          └─ 看板 /trend（历史表）与 /（横幅）
 ```
 
 **原件层不算派生。** 没有 MA、没有分位、没有任何派生列——一旦在原件层算派生，
@@ -482,7 +482,7 @@ market_temp_week(date, degree, wind_all_a, src, updated_at)  -- 有知有行，�
 
 | 页面 | 读什么 | 说明 |
 |---|---|---|
-| `/batches`（首页）顶部横幅 | `db.regime(conn)` 默认 `limit=8` | 只摆最近 8 周 |
+| `/`（首页）顶部横幅 | `db.regime(conn)` 默认 `limit=8` | 只摆最近 8 周 |
 | `/trend`（A股大势） | `db.regime(conn, limit=None, start=, end=)` | 全量历史表，`start`/`end` 是**闭区间**、按**基准日**过滤 |
 
 看板**不重算任何东西**：分位、状态都是本包跑完就定格的。`/trend` 那张量能图上的

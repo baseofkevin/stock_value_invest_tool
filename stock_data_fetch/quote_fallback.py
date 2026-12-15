@@ -14,7 +14,7 @@
 
 本模块只做**读取 + 合成**，不联网、不写 shared.db：
 
-* 收盘价 → `kline`（raw，不复权，与估值/选股/顶部同一口径）；
+* 收盘价 → `kline`（raw，不复权，与估值/选股同一口径）；
 * 总股本 → 最近一条 `quote.total_shares`；没有时退到同日 `valuation.total_mv / 收盘价`；
 * 流通股本 → 最近一条 `quote.float_shares`；没有时按该行 quote 的 `circ_mv / price` 反推。
 

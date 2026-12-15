@@ -1,6 +1,6 @@
 """`python3 -m stock_super_growth.tests` —— 跑全部测试，返回非 0 表示有失败。
 
-与 `stock_judge_top.tests` 同款入口：验收要跑的套数已经到九套，手敲
+与其它包的 `__main__` 入口同款：验收要跑的套数已经到八套，手敲
 `python3 -m unittest discover -s stock_super_growth/tests -t .` 这种长命令
 早晚漏一条，而漏掉的正好是挂掉的那条。
 

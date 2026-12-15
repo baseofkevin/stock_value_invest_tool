@@ -419,8 +419,8 @@ def _kline_call(h: Hub, c: str) -> dict[str, Any]:
     `hub.read()` 不满足条件也照样返回现状，所以这里不需要 `ensure()`；库里有
     多少根就用多少根（当前 K 线保留深度约 800 根，覆盖约 3 年）。
 
-    价格口径是 **raw（不复权）**，与 `stock_kline_screen` / `stock_judge_top`
-    一致；不要在这里换成 qfq，否则同一份报告里会出现两套历史价格。
+    价格口径是 **raw（不复权）**，与 `stock_kline_screen` 一致；不要在这里
+    换成 qfq，否则同一份报告里会出现两套历史价格。
     """
     need = N.want.kline(h.cal, h.target, bars=config.PRICE_RANGE_MAX_BARS,
                         min_bars=1)

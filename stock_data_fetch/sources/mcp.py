@@ -1,6 +1,6 @@
 """MCP 的最小 JSON-RPC 客户端（传输层，只做"怎么拿"）。
 
-搬自 `stock-judge-top-tool/judge/common/mcp.py`，改了三处：
+搬自旧版的 MCP 客户端，改了三处：
 
 1. **把 URL / 令牌变成构造参数**，不再读死 `judge.config`——同一个客户端要能给
    westock（令牌在 `~/.config/westock/tokens.json`）和 tdx（OAuth，目前拿不到）用；

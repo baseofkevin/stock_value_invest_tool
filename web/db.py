@@ -52,7 +52,7 @@ SHARED_DB = Path(os.environ.get("STOCK_SHARED_DB") or ROOT / "data" / "shared.db
 **这个库看板一个字都不写**：它的覆盖表 / 水位 / 同事务不变量一被旁人写，整套覆盖判定就失效。"""
 
 RESULTS_DB = Path(os.environ.get("STOCK_RESULTS_DB") or DEFAULT_DB)
-"""结果库（派生结论层）：五张结果表 + `run` + `market_regime` + `price_stat` + `excluded`。
+"""结果库（派生结论层）：四张结果表 + `run` + `market_regime` + `price_stat` + `excluded`。
 
 `create_app()` 传进来的路径优先。看板在这里唯一会写的是 `excluded`（见上面第 1 条）。"""
 
@@ -87,9 +87,8 @@ TOOLS = {
     "cycle": ("cycle_result", "周期弹性", "是不是周期股 / 弹性强弱 / 在周期哪个位置", "/cycle"),
     "quality": ("quality_result", "质量初筛", "质量分 Q + 14 条风险检查", "/quality"),
     "valuation": ("valuation_result", "估值", "估值分 V + 历史分位 + 机构预期", "/valuation"),
-    "top": ("top_result", "顶部判断", "动量 / 换手 / 业绩 / 量价 四因子独立观察", "/top"),
 }
-ORDER = ("select", "cycle", "quality", "valuation", "top")
+ORDER = ("select", "cycle", "quality", "valuation")
 
 #: `run.kind` 的取值。老库（schema v1）没有这一列，读的时候按 batch 算。
 #: `csv` 是用户自备名单的批量，只在个股页与批次下拉条的「单只 / CSV」组里出现，
@@ -1139,8 +1138,6 @@ def batches(conn, limit: int = 52) -> list[dict]:
 
 
 def _tool_command(tool: str, date: str) -> str:
-    if tool == "top":
-        return f"./run.py top --from-select --date {date}"
     return f"./run.py {tool} --date {date}"
 
 
@@ -1209,10 +1206,10 @@ def recent_runs(conn, tools=None, limit: int = 4) -> list[dict]:
     但页面上一直看不到"。
 
     这里只负责**列出可选的运行**（`_bar.html` 把 `run:<id>` 写进选项值，
-    `app._pick()` 拆回 `run_id`），不动批次口径：首页四张卡、`/batches`
+    `app._pick()` 拆回 `run_id`），不动批次口径：首页四张卡、`/`
     仍然只统计周五那一批。
 
-    `tools=None` 是 `/review` 的口径：它合并五个工具，单只结论出自哪个工具
+    `tools=None` 是 `/review` 的口径：它合并四个工具，单只结论出自哪个工具
     都行，同一只票的其它工具结果在评估页里由 `merged_symbols()` 补上。
 
     `stocks` 最多给 3 只（页面上够认出是哪次跑的就够），`more=True` 表示还有。
@@ -1419,25 +1416,23 @@ def scope(conn, tool: str, date: str | None = None,
     return meta, rows_of(conn, tool, meta["id"])
 
 
-def _merge_row(sym: str, sel: dict, cyc: dict, qua: dict, val: dict,
-               top: dict) -> dict:
-    """一只票的合并行（五个工具各一格）。`merged()` 与 `merged_symbols()` 共用。
+def _merge_row(sym: str, sel: dict, cyc: dict, qua: dict, val: dict) -> dict:
+    """一只票的合并行（四个工具各一格）。`merged()` 与 `merged_symbols()` 共用。
 
-    名称按"最能信的那一格"取：`top` → `quality` → `cycle` → `select`，
+    名称按"最能信的那一格"取：`quality` → `cycle` → `select`，
     和页面上列的先后无关，只跟哪个工具一定有名字有关。
     """
     return {
         "symbol": sym,
-        "name": (top or {}).get("name") or (qua or {}).get("name")
+        "name": (qua or {}).get("name")
                 or (cyc or {}).get("name") or (sel or {}).get("name") or "",
         "select": sel, "cycle": cyc, "quality": qua, "valuation": val,
-        "top": top,
         "in_select": bool(sel),
     }
 
 
 def merged(conn, date: str | None = None) -> list[dict]:
-    """合并表：一只票一行，五个工具的结论并排（默认最新批次）。"""
+    """合并表：一只票一行，四个工具的结论并排（默认最新批次）。"""
     date = date or batch_date(conn)
     runs = batch_runs(conn, date) if date else {}
     by_tool = {t: {r["symbol"]: r for r in rows_of(conn, t, runs[t]["id"])}
@@ -1449,13 +1444,12 @@ def merged(conn, date: str | None = None) -> list[dict]:
         out.append(_merge_row(sym, by_tool["select"].get(sym) or {},
                               by_tool["cycle"].get(sym) or {},
                               by_tool["quality"].get(sym) or {},
-                              by_tool["valuation"].get(sym) or {},
-                              by_tool["top"].get(sym) or {}))
+                              by_tool["valuation"].get(sym) or {}))
     return out
 
 
 def merged_symbols(conn, symbols) -> list[dict]:
-    """给定代码，五个工具各取**最近一次**结果并排（个股页口径）。
+    """给定代码，四个工具各取**最近一次**结果并排（个股页口径）。
 
     给 `/review` 看单只 / CSV 用：那次运行可能只有一个工具的结果，其余工具用
     库里的最近一次补上——看到的就是 `/stock/<代码>` 上那几份，不凑数、不猜。
@@ -1467,7 +1461,7 @@ def merged_symbols(conn, symbols) -> list[dict]:
         if not any(cells.values()):
             continue
         out.append(_merge_row(sym, cells["select"], cells["cycle"],
-                              cells["quality"], cells["valuation"], cells["top"]))
+                              cells["quality"], cells["valuation"]))
     return out
 
 
@@ -1475,7 +1469,7 @@ def latest_review_dates(symbols, db: str | Path | None = None) -> dict[str, str]
     """`symbol → 最近一个出现在 /review 全表里的正式批次日期`。
 
     `/growth` 的名单按财报季走，和周五批次不同频；同一只票可能只在**历史**
-    某一批里出现过。这里把五张结果表都翻一遍，取最新那个正式周五批次，
+    某一批里出现过。这里把四张结果表都翻一遍，取最新那个正式周五批次，
     页面据此决定股票名能不能点、点了去哪个 `?date=`。
 
     只认 `run.kind='batch'` 且基准日是周五的批次（与 `batches()` 同一口径），

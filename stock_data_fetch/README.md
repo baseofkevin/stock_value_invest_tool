@@ -214,6 +214,9 @@ ST 前缀剥掉了（5031 只里带 `ST` 的 0 只），只有这份 `zwjc` 能�
 
 #### 另一份库：`results.db`（8 张表，本层只管它的台账命令）
 
+> 老库可能还留着已停用的 `top_result` 表和 `tool='top'` 的 `run` 行：历史数据
+> 原样保留，不删表、不迁移；本层不再创建或读取它们。
+
 本层的 `shared.db` 只放**上游原件**；各工具算出来的结论在**另一个文件**里
 （`STOCK_RESULTS_DB`，默认 `data/results.db`）。分开的理由见 `ARCHITECTURE.md`
 原则二：`shared.db` 有不变量（只追加 raw、覆盖与数据同事务），`maintain --apply`
@@ -221,7 +224,7 @@ ST 前缀剥掉了（5031 只里带 `ST` 的 0 只），只有这份 `zwjc` 能�
 
 | 表 | 谁写 | 装什么 |
 |---|---|---|
-| `select_result` / `cycle_result` / `quality_result` / `valuation_result` / `top_result` | 各工具 | 每批每只一行；`payload` 是完整 JSON（质量/估值/顶部还压着整份报告） |
+| `select_result` / `cycle_result` / `quality_result` / `valuation_result` | 各工具 | 每批每只一行；`payload` 是完整 JSON（质量/估值还压着整份报告） |
 | `run` | 各工具 | 运行台账：`tool` / `target_date` / `kind`（`batch` / `single` / `csv`）/ 起止时间 / 成功 `n_ok` / 失败 `n_fail` / 跳过 `n_skip`（v3 加：跳过是主动不处理，不是失败） |
 | `market_regime` | `stock_market_trend` | A股大势周记，一周一行 |
 | `price_stat` | `stock_extreme_point` | 全市场每日摘要（涨跌家数、涨跌停、PE/PB/PS 中位数） |
@@ -231,17 +234,18 @@ ST 前缀剥掉了（5031 只里带 `ST` 的 0 只），只有这份 `zwjc` 能�
 跨工具联合查询就是普通 JOIN——这是"一张库而不是四个库"的理由：
 
 ```sql
-select t.symbol, t.name, s.pool_turnover_rank, q.conclusion, t.momentum_state
-from (select * from top_result   where run_id=(select max(id) from run where tool='top'))      t
-left join (select * from select_result  where run_id=(select max(id) from run where tool='select')) s on s.symbol=t.symbol
-left join (select * from quality_result where run_id=(select max(id) from run where tool='quality')) q on q.symbol=t.symbol;
+select q.symbol, q.name, q.conclusion as q_conclusion, v.conclusion as qv_conclusion,
+       s.pool_turnover_rank
+from (select * from quality_result   where run_id=(select max(id) from run where tool='quality')) q
+left join (select * from select_result  where run_id=(select max(id) from run where tool='select')) s on s.symbol=q.symbol
+left join (select * from valuation_result where run_id=(select max(id) from run where tool='valuation')) v on v.symbol=q.symbol;
 ```
 
 台账命令（`results` 是本层的一个只读小工具，给"这周到底跑没跑、跑了几只"用）：
 
 ```bash
 python3 -m stock_data_fetch.results                    # 各工具最近一次运行
-python3 -m stock_data_fetch.results --tool top         # 只看顶部判断
+python3 -m stock_data_fetch.results --tool quality     # 只看质量初筛
 python3 -m stock_data_fetch.results --tool quality --symbol sh600019   # 一只票的历史
 python3 -m stock_data_fetch.results --prune            # 每工具只留最近一次运行
 python3 -m stock_data_fetch.results --dedupe           # 同一批只留最后一次（默认只预览）
@@ -1057,7 +1061,7 @@ python3 scripts/mark_stmt_gaps.py            # 只打印：哪些票缺表、缺
 python3 scripts/mark_stmt_gaps.py --apply    # 只改 coverage（partial=1 + 记洞），不联网
 ```
 
-之后下次运行命中不了缓存会自己去重取（cycle 要 44 期、top 要 60 期，一次就补齐）。
+之后下次运行命中不了缓存会自己去重取（cycle 要 44 期、quality 要 20 期，一次就补齐）。
 2026-12-04 对全库跑过一次：544 只里 49 只缺表，改写后下次运行自愈。
 
 ---
@@ -1261,13 +1265,13 @@ hub = preflight()
 
 | 域 | need 形态 | 深度 | 消费者 |
 |---|---|---|---|
-| `kline` | `want.kline(cal, end, bars=750, min_bars=71)` | 要 750 根（库保留 800） | kline-screen（71）、judge-top（30） |
-| `finance` | `(periods=44)` | 44 期（上游实际最多回 43 期） | cycle（44）、quality（20）、judge（60） |
+| `kline` | `want.kline(cal, end, bars=750, min_bars=71)` | 要 750 根（库保留 800） | kline-screen（71） |
+| `finance` | `(periods=44)` | 44 期（上游实际最多回 43 期） | cycle（44）、quality（20） |
 | `finance`（浅口径） | `market_need(want.finance, periods=6)` | **6 期**（`LIGHT_PERIODS`） | 只有 `stock_super_growth`（`warm_market()`） |
 
-| `dividend` | `(since = kline 起点 − 1 年)` | 覆盖 K 线全程 | judge-top |
+| `dividend` | `(since = kline 起点 − 1 年)` | 覆盖 K 线全程 | kline-screen 的除权校验 |
 | `valuation` | `(years=10, min_weeks=430)` | **430 周 ≈ 8.3 年**（上游上限 454 周） | quality-screen |
-| `quote` | `(target_date)` | 当期 | kline-screen / quality / judge |
+| `quote` | `(target_date)` | 当期 | kline-screen / quality |
 | `profile` | `(无上界)` | 取过一次就不再问 | quality / cycle |
 | `snapshot` | `(子域, as_of=target)` | 当期（`gbalance`/`gcashflow` 是 20 期） | quality / cycle |
 | `scan` | `want.scan(day)` | **一天一份全市场**（约 5,100 行） | kline-screen 粗筛 |
@@ -1726,7 +1730,7 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 | **baostock 不可用** | `bs.login()` 返回 `10001011 黑名单用户`（网络侧被拒）。因子金标准与估值独立校验两条暂时落不了地 | 换网络/换机器再试 |
 | **`factor` 的探针跑不了自动化** | 因子校验基准是 tdx qfq 价格，而 tdx 在 CLI 进程 401。`纪要` 那次是手工调的宿主 MCP | 手工季度跑，或等 baostock |
 | **东财封禁时长未知** | 密集取数后 `push2his` 会整段拒连（0.2s 内关闭），2026-11-14 实测**持续 20 分钟以上未恢复**，而"静默几十秒恢复"是稀疏取数时的表现 | 长跑测出恢复曲线，再决定 `cooldown_*` 要不要按次数而非时间退避 |
-| **`amount = 0` 有两种含义** | `tencent` 通道没有成交额字段，而 `kline.amount` 是 `NOT NULL DEFAULT 0`，只能落 0。于是 0 既可能是"上游明确给了 0"，也可能是"这一行来自腾讯通道"。区分只能看 `kline.src`。而 `judge_top` 的换手折算与 `kline_screen` 的 `turnover20` **现在都读 `amount`** | 换过源的股票在那段拼接期里 `amount` 会从 0 变有值，指标会跳一下。要干净就按 `probe` 对账后整段重取；或让指标显式跳过 `amount = 0` 的行 |
+| **`amount = 0` 有两种含义** | `tencent` 通道没有成交额字段，而 `kline.amount` 是 `NOT NULL DEFAULT 0`，只能落 0。于是 0 既可能是"上游明确给了 0"，也可能是"这一行来自腾讯通道"。区分只能看 `kline.src`。而 `kline_screen` 的 `turnover20` **读 `amount`** | 换过源的股票在那段拼接期里 `amount` 会从 0 变有值，指标会跳一下。要干净就按 `probe` 对账后整段重取；或让指标显式跳过 `amount = 0` 的行 |
 | **估值只能到 8.9 年** | 东财 `RPT_VALUEANALYSIS_DET` 最早 2018-01-02（454 周），门槛已按此定 430 | 要"十年分位"必须换源（理杏仁/tdx），先验口径再定 |
 | **长日历是生成物，不会自己变长** | `state/trading_calendar.json` 的末日停在生成那一天（当前 2026-11-23），往后不再长。闸 5 会在"末日距今天 > 30 天"时报 `HubNotReady`，`doctor` 另有 `cal.short` 告警 | 写进季度维护清单：`python3 -m stock_data_fetch.build_calendar` 重跑一次（13 次请求，取并集，不会变短） |
 | **股票级 GC 没有实现** | `stock.last_access_at` 一直在写（`touch_access`），但**没有任何代码按它回收数据**——`grep "DELETE FROM stock"` 零命中。原设计里那句"`last_access_at` 早于 90 天 → 删该股 `kline`/`valuation`"只是设想，相关注释已于 2026-11-17 改成"只写不读" | 真要做时注意：删 `kline` 必须同事务重算 coverage，否则 `hit()` 会拿一条指向空表的覆盖去放行 |

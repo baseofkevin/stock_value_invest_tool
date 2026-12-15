@@ -42,13 +42,17 @@
 
 **判据**：重跑一遍就有吗？有 → 结果库。没有 → 原件库。
 
-现在是 **15 张表**：五个工具各一张（`select_result` / `cycle_result` /
-`quality_result` / `valuation_result` / `top_result`）+ 台账 `run` +
+现在是 **14 张表**：四个工具各一张（`select_result` / `cycle_result` /
+`quality_result` / `valuation_result`）+ 台账 `run` +
 大势周记 `market_regime` + 全市场摘要 `price_stat` + 看板的个人排除名单 `excluded` +
 超级成长四张（`growth_result` 名单 / `growth_note` 笔记 / `growth_note_image`
 笔记附图 / `growth_scan` 每季扫描规模台账）+
 首页批次备注 `batch_note`（“这批显示的行业重点”，人工填写）+
 已研究标记 `researched`（`/growth` 与 `/review` 两处共用，人工点选）。
+
+> **历史遗留**：2026-12-15 删除 `stock_judge_top` 后，旧库里仍保留 `top_result`
+> 表与对应的 `run` 行（`tool='top'`）。为保留历史数据，不删表、不迁移；
+> 新代码不再创建或读取它们，新初始化的库也不会有这张表。
 
 **绝不允许**的是"顺手复制一份原件过来"。这是最容易被说服自己的一条：
 "看板要读，原件库那边连接麻烦，复制一份省事"——省的那点事，代价是
@@ -122,12 +126,12 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 | 全市场价格横截面 | `shared.db.price` / `index_price` | `stock_extreme_point` | `/extreme` |
 | 大势四个原件 | `shared.db.market_*` | `stock_market_trend` | 大势自己的 `rules` |
 | 人工垄断标注 | `shared.db.annotation` | `stock_data_fetch.annotation`（CLI）| `stock_review_assess.load` |
-| 五个工具的结论 | `results.db` 五张结果表 | 各工具 | `web/db.py` |
+| 四个工具的结论 | `results.db` 四张结果表 | 各工具 | `web/db.py` |
 | 超级成长名单 | `results.db.growth_result` | `stock_super_growth` | `/growth` |
 | 每季扫描规模 | `results.db.growth_scan` | `stock_super_growth` | `/growth`（“全市场扫描多少只，命中多少只”） |
 | 读财报的笔记 | `results.db.growth_note` | `web`（与 `excluded` 同一笔例外） | `/growth`、`/review`（挂该票最新报告期） |
 | 笔记里的附图 | `results.db.growth_note_image` | `web`（同一笔例外；按文件头认类型，单张 ≤ 6 MB、一条 ≤ 12 张） | `/growth`、`/review` 的笔记抽屉 |
-| 每批的行业重点 | `results.db.batch_note` | `web`（同一笔例外） | `/batches` |
+| 每批的行业重点 | `results.db.batch_note` | `web`（同一笔例外） | `/` |
 | 已研究标记 | `results.db.researched` | `web`（同一笔例外） | `/growth`、`/review` 全表 |
 | 全市场每日摘要 | `results.db.price_stat` | `stock_extreme_point`（`--sync` / `--restat` 也能补）| `/extreme` |
 | 排除名单 | `results.db.excluded` | `web`（人工表）| 各工具页 |
@@ -155,10 +159,10 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 # ② 路由里没有 SQL（应该零命中）
 grep -rn "SELECT \|INSERT \|UPDATE " web/app.py
 
-# ③ 九套测试全绿（看板 / run.py / 跨模块 + 八个工具包）
+# ③ 八套测试全绿（看板 / run.py / 跨模块 + 七个工具包）
 python3 -m unittest discover -s tests -t .            # 看板 / run.py / 跨模块
 python3 -m stock_extreme_point.tests && python3 -m stock_data_fetch.tests
-python3 -m stock_kline_screen.tests && python3 -m stock_judge_top.tests
+python3 -m stock_kline_screen.tests
 python3 -m stock_super_growth.tests                    # 超级成长（56 条，不联网）
 (cd stock_cycle_elastic && python3 -m unittest discover -s tests -t .)
 (cd stock_quality_screen && python3 -m unittest discover -s tests -t .)

@@ -1,7 +1,7 @@
 """综合评估：四条硬门槛 + 赔率分，给一批候选票排优先级。
 
 和 `stock_kline_screen` / `stock_quality_screen` / `stock_cycle_elastic` /
-`stock_judge_top` 平级——都是顶层包，都不 import `web`，也都不自己连库：
+`stock_valuation_screen` 平级——都是顶层包，都不 import `web`，也都不自己连库：
 
     stock_review_assess.config   全部阈值（改一个数刷新页面就生效）
     stock_review_assess.gates    四条硬门槛（纯函数）

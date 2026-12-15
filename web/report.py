@@ -43,7 +43,6 @@ FB_WORKER = Path(__file__).resolve().with_name("fb_worker.py")
 
 #: 结果库的 tool 名 → 仓库里的工具目录（子进程的 sys.path[0]）
 TOOL_DIR = {
-    "top": "stock_judge_top",
     "quality": "stock_quality_screen",
     "valuation": "stock_valuation_screen",
     "cycle": "stock_cycle_elastic",
@@ -81,7 +80,7 @@ def render(tool: str, src: dict, payload: dict | None = None,
     """用工具的渲染器把 `src` 画成整份 HTML；失败返回空串。
 
     `payload` 只有 cycle 需要：`render(stock, decision, ...)` 的 `decision`
-    就是入库的那份 payload（三判断 + 明细 + 报告原文都在里面）。top / quality
+    就是入库的那份 payload（三判断 + 明细 + 报告原文都在里面）。quality
     的渲染器只吃一份入参，不必把几十 KB 的 payload 再塞进管道。
     """
     if tool not in TOOL_DIR or not src:

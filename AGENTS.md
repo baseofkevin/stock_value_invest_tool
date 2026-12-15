@@ -45,10 +45,10 @@ grep -rn "^import urllib\|^import http\|^import requests" --include=*.py . | gre
 # ② 路由里没有 SQL：应零命中
 grep -rn "SELECT \|INSERT \|UPDATE " web/app.py
 
-# ③ 九套测试全绿（看板 / run.py / 跨模块 + 八个工具包）
+# ③ 八套测试全绿（看板 / run.py / 跨模块 + 七个工具包）
 python3 -m unittest discover -s tests -t .
 python3 -m stock_extreme_point.tests && python3 -m stock_data_fetch.tests
-python3 -m stock_kline_screen.tests && python3 -m stock_judge_top.tests
+python3 -m stock_kline_screen.tests
 python3 -m stock_super_growth.tests
 (cd stock_cycle_elastic && python3 -m unittest discover -s tests -t .)
 (cd stock_quality_screen && python3 -m unittest discover -s tests -t .)

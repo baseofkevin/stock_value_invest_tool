@@ -1,6 +1,6 @@
 # web — results.db 的本地看板（Flask + Chart.js）
 
-把 `results.db` 渲染成一组页面：批次总览、五个工具的结论页、综合评估、超级成长、
+把 `results.db` 渲染成一组页面：批次总览、四个工具的结论页、综合评估、超级成长、
 冷热极点、A股大势历史、个股合并页。**只读**——工具照旧把结果写进去，刷新页面即最新；
 唯一的写是五处**人在页面上产生的**东西：`excluded`（排除名单）、`growth_note`
 （读财报的笔记）、`growth_note_image`（笔记里贴的财报截图，BLOB）、`batch_note`
@@ -45,7 +45,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 
 - 写只走 `connect_rw()`：一次 UPSERT / DELETE，写完立刻关。WAL 下写不挡读，
   工具那边该写还写。
-- 五张 `*_result` 表、`run`、`price` 一行都不碰；`summary()` / `counts()`
+- 四张 `*_result` 表、`run`、`price` 一行都不碰；`summary()` / `counts()`
   也不看这张表——排队/统计口径保持"工具算出多少只就是多少只"。
 - 表不存在（老库、从没排过）时读的一侧按空处理，页面照常开；
   建表发生在第一次点「排除」的时候。
@@ -98,12 +98,12 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
    - 附图按 id 缓存（内容不变，删掉不复用 id）；列表徽标上的「N 图」来自
      `store.rows()` / `note_meta()` 的批量计数，正文和图都只在抽屉打开时按需取。
 
-## 页面地图（25 条路由）
+## 页面地图（24 条路由）
 
 | 路由 | 页面 | 数据来源 | 备注 |
 |---|---|---|---|
-| `/` | — | — | `redirect` 到 `/batches`（保留只为旧书签和 `run.py runweb` 打印的地址） |
-| `/batches` | **首页** | `run` + 五张结果表 + `market_regime` + `shared.db.market_temp_week` | 全流程总览 + 每周五那批票五步齐不齐 + 顶部 A股大势横幅（三路 + 温度共四张卡） |
+| `/` | **首页** | `run` + 四张结果表 + `market_regime` + `shared.db.market_temp_week` | 全流程总览 + 每周五那批票四步齐不齐 + 顶部 A股大势横幅（三路 + 温度共四张卡） |
+| `/batches` | — | — | `redirect` 到 `/`（保留只为旧书签） |
 | `/select` | 选股 | `select_result` | 池内换手分位（排序依据）+ 行业分布（名称可点进 `/stock/<代码>`）；名称后有「排除」开关 |
 | `/exclude` | — | 写 `results.db` 的 `excluded` | 排除 / 恢复一只票（`?symbol=&on=1&back=`）；JSON 或 302 回原页 |
 | `/batch/note` | — | 写/读 `results.db.batch_note` | 首页批次表「这批显示的行业重点」：POST `{date, body}` 保存；非正式周五批次 404、超 5000 字符 413、`no-store` |
@@ -112,7 +112,6 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/cycle` | 周期 | `cycle_result` + `shared.db.finance` | 三个判断的分布 + 毛利率波动 × 弹性散点；额外挂合同负债限定语 |
 | `/quality` | 质量 | `quality_result` | Q 分布 + 纯质量结论分布 |
 | `/valuation` | 估值 | `valuation_result` | V 分档分布（点柱子按档筛明细）+ 结论分布 |
-| `/top` | 顶部 | `top_result` | 距 250 日高点的横条 + 四因子状态矩阵 |
 | `/review` | 评估 | `db.merged()`（单只/CSV 时 `db.merged_symbols()`）+ `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算；「提示」列的订单那条复用 `finance` 里的合同负债 |
 | `/extreme` | 冷热极点 | `shared.db` 的 `price` / `index_price` + `results.db.price_stat` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
 | `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302）；页头写明四季的**开始日**（最早可执行 `getfinancial`，`start` 过滤器）与**披露截止日**（`deadline`），并显示本季**已标记「已研究」**的只数；同时注明 4 月年报与一季报窗口重叠、不传 `--period` 时两季一起更新；并给出默认 `./run.py getfinancial` 与显式 `./run.py getfinancial --period 2026Q4` 的执行说明（显式指定只更新那一季）；命中名单上方并排两张行业柱图：左为命中只数（`growth_industry_counts()`），右为已写笔记只数（`growth_note_industry_counts()`，只列有笔记的行业）；点柱子筛选下方名单、再点或「显示全部」恢复（点笔记柱只留该行业已写笔记的股票）；股票名在评估历史里出现过时链到 `/review?date=&symbol=#review-all-table` 并定位 |
@@ -124,15 +123,15 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/trend` | A股大势 | `results.db.market_regime` + `shared.db.market_index_week` / `market_index_day` / `market_temp_week` | 全量历史表 + 量能曲线（周/日两个视图，各自可翻历史区间）+ 周视图叠加全市场温度/万得全A |
 | `/trend/week.json` | 同上 | `shared.db.market_index_week` / `market_temp_week` | 周视图翻页/换跨度/跳日期时按需取的一段（JSON，含同窗口的 `temperature`） |
 | `/trend/day.json` | 同上 | `shared.db.market_index_day` | 日视图翻页/换跨度/跳日期时按需取的一段（JSON） |
-| `/stock/<code>` | 个股 | 五张结果表（按 `db.ORDER`） | 五边结论并排、标签切换；`?focus=` 决定打开时停在哪一页 |
+| `/stock/<code>` | 个股 | 四张结果表（按 `db.ORDER`） | 四边结论并排、标签切换；`?focus=` 决定打开时停在哪一页 |
 | `/stock/<code>/report/<tool>` | 原版单股报告 | `payload.report_src`（**实时渲染**），旧行退回 `payload.report_html` | 每次请求用工具自己的渲染器现画；`?run=` 指定哪一次；响应头 `X-Report-Rendered: live|snapshot` |
 | `/dataflow` | 代码流程 | 仓库根目录的 `dataflow.html` | 图由 `scripts/gen_dataflow.py` 生成；**只读根目录那一份**，不往 `static/` 存副本（副本最容易忘记更新） |
 | `/dataflow` | 代码执行流程 | 仓库根的 `dataflow.html` | 同上，补另一个配色的浮标 |
 
-导航（`nav`，10 项，写在 `context_processor` 里）：
-首页 / 选股 / 周期 / 质量 / 估值 / 顶部 / 评估 / A股大势 / **超级成长** / 冷热极点。
+导航（`nav`，9 项，写在 `context_processor` 里）：
+首页 / 选股 / 弹性 / 质量 / 估值 / 评估 / A股大势 / **超级成长** / 冷热极点。
 
-`/` 与 `/dataflow` **不在**导航里：前者只是跳转，后者是"给自己看的流程图"。
+`/batches` 与 `/dataflow` **不在**导航里：前者只是旧首页地址的跳转，后者是"给自己看的流程图"。
 高亮判据是 `request.path == href` 或 `request.path.startswith(href)`
 （`/stock/...` 不会点亮任何一项，符合预期）。
 
@@ -140,7 +139,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 
 | | 字段 | 含义 |
 |---|---|---|
-| **批次** | `run.target_date` | 那个周五。五个工具同一天的结果是一批，页面上永远整批看，**不把周三单跑的一只票掺进周五的统计** |
+| **批次** | `run.target_date` | 那个周五。四个工具同一天的结果是一批，页面上永远整批看，**不把周三单跑的一只票掺进周五的统计** |
 | **运行** | `run.started_at` + `run.id` | 实际跑的时刻。同一只票可能被跑过很多次 |
 
 个股页**只取 `run.id` 最大的那一次**（`db.symbol_row()`）。周三单只重算过，就不该
@@ -154,15 +153,15 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 **单只 / CSV 在哪选**（2026-12-12 加）：顶部「批次」下拉条里，周五批次后面多了一个
 `optgroup`「单只 / CSV（不在批次里）」，选项文字带「单只」/「CSV 批量」标识和股票名。
 
-- 五个工具页用 `db.recent_singles(conn, tool)`：只看本工具，同一份名单只留最新一次；
-- `/review` 用 `db.recent_runs(conn)`：**跨五个工具**合并，因为评估页本来就是五格并排；
+- 四个工具页用 `db.recent_singles(conn, tool)`：只看本工具，同一份名单只留最新一次；
+- `/review` 用 `db.recent_runs(conn)`：**跨四个工具**合并，因为评估页本来就是四格并排；
 - 选项的 `value` 是 `run:<id>`；`_pick()` 认这个前缀，等同于 `?run=<id>`，
   所以不写 JS、`noscript` 的提交按钮也能用；
 - 选中后 `scope()` 精确到那一次运行，`cur_date` 变成它的 `target_date`，
-  但批次统计（首页四张卡、`/batches`）**一点不动**；
+  但批次统计（首页四张卡、`/`）**一点不动**；
 - `/review` 选中单只 / CSV 时走 `db.merged_symbols()`：把那次运行的代码列出来，
-  五个工具各取**这只票最近一次**结果补齐（与 `/stock/<代码>` 同一份数），
-  所以只跑过 quality 的票，评估页里 V / 周期 / 顶部几格照样有值（有就显示、没有就 `—`）；
+  四个工具各取**这只票最近一次**结果补齐（与 `/stock/<代码>` 同一份数），
+  所以只跑过 quality 的票，评估页里 V / 周期 / 选股几格照样有值（有就显示、没有就 `—`）；
 - 没有这个入口时，`--stock` / `--csv` 跑完在页面上**一只都看不到**：批次表按
   `target_date` 的周五 + `kind='batch'` 取数，而它们的 `target_date` 是运行当天、
   `kind` 也不是 `batch`，永远选不中（数据其实已经进库，只剩 `/stock/<代码>` 和
@@ -179,7 +178,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 - 周一到周四、周末跑出来的批量是**测试批次**（调参、验数据），首页不列，
   也不当默认批次——否则首页列 11-27，点进选股页却停在 12-03 那个试跑。
 - `stock_data_fetch.results.prune_test_batches()` 负责删：只删 `kind='batch'`
-  且基准日非周五的行，五张 `*_result` 跟着 `on delete cascade` 走；单只运行
+  且基准日非周五的行，四张 `*_result` 跟着 `on delete cascade` 走；单只运行
   （`kind='single'`）不碰。
 - 执行时机在 `run.py cmd_web()`：**启动时**扫一次（兜底上次被 kill -9 的残留）、
   **退出时**（Ctrl-C / SIGTERM / 正常返回）再扫一次。
@@ -188,7 +187,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 
 ## 通用查询参数
 
-五个工具页（`/select` `/cycle` `/quality` `/valuation` `/top`）和 `/review` 共用 `_pick()`：
+四个工具页（`/select` `/cycle` `/quality` `/valuation`）和 `/review` 共用 `_pick()`：
 
 | 参数 | 含义 |
 |---|---|
@@ -203,7 +202,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 
 **批次是跟着人走的**：`?date=` / `?run=` 定下来的基准日会写进 cookie
 （`batch_date`，一年期），导航链接因此不用带任何参数——在选股页切到 11-20，
-点「周期」「质量」「估值」「顶部」「评估」过去还是 11-20。实现见 `_pick()`
+点「周期」「质量」「估值」「评估」过去还是 11-20。实现见 `_pick()`
 + `_remembered_date()` + `after_request` 的 `remember_batch()`。
 
 两条自我约束：
@@ -215,7 +214,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
   周五批次）。看板每次启停都会清试跑批次，手敲的日期也可能已经没了；
   拿一个查不到数据的日期去渲染，页面会空得像坏了，所以对不上就退回最新。
 
-`/stock/<code>` 另有 `?focus=top|quality|cycle`（不在 `TAB_TOOLS` 里就当没给），
+`/stock/<code>` 另有 `?focus=quality|valuation|cycle`（不在 `TAB_TOOLS` 里就当没给），
 `/stock/<code>/report/<tool>` 有 `?run=`，`/extreme` 和 `/trend` 有自己的一套
 （见下两节）。
 
@@ -225,7 +224,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 ### 市值区间开关（`/mvcap`，同样跨页）
 
 首页那条「只看市值区间」不是 URL 参数，而是**存在 cookie `mv_cap` 里**：
-开了它，`/select` `/cycle` `/quality` `/top` `/review` 一起只留区间内的票。
+开了它，`/select` `/cycle` `/quality` `/valuation` `/review` 一起只留区间内的票。
 用 URL 参数会跟着换页丢掉，而这是一个"我想一直只看小盘"的开关。
 
 - `?on=1&lo=100&hi=200` 只看 100–200 亿；`lo` 留空只限上限、`hi` 留空只限下限；
@@ -237,7 +236,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 
 ## 各页要点
 
-### `/batches`（首页）
+### `/`（首页；旧 `/batches` 302 到 `/`）
 
 三块：
 
@@ -253,7 +252,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
    的一天，常年比基准日早一到几天（乐咕晚一天 + 周换手要等本周收盘）。把 `数据截至`
    当主词，会让人看着「跑在 11-23、数据截至 11-20」以为面板停在上一行；
 2. **批次卡片列表** — `db.batches(conn, limit=52)`，每个基准日一条，显示
-   五步各自的 `n_ok/n_skip/n_fail`、缺哪几步（`missing` + `miss` 里的补跑命令）
+   四步各自的 `n_ok/n_skip/n_fail`、缺哪几步（`missing` + `miss` 里的补跑命令）
    与最后一列 **「这批显示的行业重点」**（人工填写，`batch_note` 按基准日存；
    文本框失焦或点「保存」时落到 `results.db`，刷新页面还在）。
    每个格子写"成功 `n_ok` 只"，后面按需追加"跳过 `n_skip` 只""失败 `n_fail` 只"——
@@ -277,8 +276,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 
 缺步的提示会区分"能补跑"和"周日/节假日不用补"：`_is_trading_day()` 先读交易日历
 （`state/trading_calendar.json`，可用 `STOCKHUB_CALENDAR` 指到别处），读不到就退回
-按周一至周五判断。补跑命令由 `_tool_command()` 生成，`top` 那条是
-`./run.py top --from-select --date <day>`（其余是 `./run.py <tool> --date <day>`）。
+按周一至周五判断。补跑命令由 `_tool_command()` 生成，是 `./run.py <tool> --date <day>`。
 
 ### `/trend`（A股大势历史）
 
@@ -407,14 +405,14 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 其余页面不显示；取消勾选立刻恢复。
 
 - **选股页必须留着那行**（灰显 + 名称删除线）：勾选框只在这一页，行一藏起来，
-  就再也没有"取消"的入口了。其余四处（周期 / 质量 / 顶部 / 评估）由
+  就再也没有"取消"的入口了。其余四处（周期 / 质量 / 估值 / 评估）由
   `app.py` 的 `_drop_excluded()` 直接滤掉，是"不显示"，不是"变灰"。
 - **图和计数只算在册的**：散点、行业柱、市值柱、「名单 N 只」都按未排除的票重算。
   勾/取消时整页**不刷新**（`buildCharts()` 重画三张图），当前的框选 / 行业 /
   市值筛选状态原样保住——为勾一只票丢掉筛选，比多一次请求难受得多。
 - **筛选值存数值不存像素**：重画后坐标轴会变，框选的矩形由
   `brushPixels()` 从 `filter.minX…maxY` 反算回来，不会跑位。
-- **不改任何结论**：五张结果表一行不动，取消排除后票原样回来；赔率分那几个
+- **不改任何结论**：四张结果表一行不动，取消排除后票原样回来；赔率分那几个
   计数是过滤之后再算的，所以"名单里没有、标题却算进去"的错位不会出现。
 - 顶栏 `_bar.html` 的「已排除 N 只」是全局提示（`/extreme` 除外：那是全市场
   价格，排除只管名单，那里一只都不藏）。
@@ -423,13 +421,13 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 
 ### `/review`（评估）
 
-不查任何新表：`db.merged(conn, date)` 把五个工具的结论并成一只票一行，然后交给
+不查任何新表：`db.merged(conn, date)` 把四个工具的结论并成一只票一行，然后交给
 `stock_review_assess.build(rows, moats, financials)` 现算。
 
 从批次下拉条选了**单只 / CSV**（`?date=run:<id>`，见「单只 / CSV 在哪选」）时换成
-`db.merged_symbols(conn, symbols)`：按那次运行的代码，五个工具各取这只票**最近一次**
+`db.merged_symbols(conn, symbols)`：按那次运行的代码，四个工具各取这只票**最近一次**
 结果补齐（与 `/stock/<代码>` 同一份数），所以只跑过 quality 的票，评估页里
-V / 周期 / 顶部几格照样有值（有就显示、没有就 `—`）；批次统计不受影响。三类外部数据里只有两项
+V / 周期 / 选股几格照样有值（有就显示、没有就 `—`）；批次统计不受影响。三类外部数据里只有两项
 来自 `shared.db`：
 
 ```text
@@ -512,8 +510,8 @@ V 里不出现 Q、不出现 Q×V 买卖结论，与个股估值页同一个口�
 
 ### `/stock/<code>` 与 `/stock/<code>/report/<tool>`
 
-五边结论并排，用标签切换（`TAB_TOOLS = ["top", "quality", "valuation", "cycle"]`，
-顺序固定，`?focus=` 只决定打开时停在哪一页）。五张结果表全部 404 才算查不到。
+四边结论并排，用标签切换（`TAB_TOOLS = ["quality", "valuation", "cycle"]`，
+顺序固定，`?focus=` 只决定打开时停在哪一页）。四张结果表全部 404 才算查不到。
 
 `views` 优先用 `payload.views_full`（比 `views` 多 `headline` / `metrics`）：
 单只页那张卡要说清"为什么是这个结论"，只有状态词是不够的。
@@ -556,11 +554,11 @@ V 里不出现 Q、不出现 Q×V 买卖结论，与个股估值页同一个口�
 - **原则条**：每页正文最前面（顶栏与 hero 之间）一条通栏，装《股市真规则》的两段清单
   ——上行青绿「The Five Rules ✅」、下行红「Seven Mistakes to Avoid ❌」，中间一条虚线。
   这两段是全站最该被记住的知识，所以摆在最先看到的位置，而不是压成灰色注脚。
-- **五张股票汇总表**（周期 / 质量 / 估值 / 顶部 / 评估）都收在**固定高度的滚动框**里，表头吸顶；
+- **四张股票汇总表**（周期 / 质量 / 估值 / 评估）都收在**固定高度的滚动框**里，表头吸顶；
   表上方有「**定位股票**」下拉（按名称排序），选中直接跳到那一行并短暂高亮。
 - **「东财」列**：点「打开 ↗」跳东方财富行情页。沪深 `sh600519` / 北交所 `bj/920992`
   地址格式不同，由 `app.py` 的 `_quote_url()` 统一生成。
-- **名称能不能点**：六个股票汇总页（选股 / 周期 / 质量 / 估值 / 顶部 / 评估）点了都进
+- **名称能不能点**：五个股票汇总页（选股 / 周期 / 质量 / 估值 / 评估）点了都进
   `/stock/<代码>`（带 `?focus=`）。选股页原先**故意不可点**（理由是"那页看的是名单和排序依据"），
   2026-12-05 按用户要求放开——名单里看到一只票，第一反应就是点进去看它。
 
@@ -689,7 +687,7 @@ db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML�
    曾经这里有一份 `rules.py` 常量与四个派生函数的副本，靠一条"两边同值"的断言钉住；
    搬回模块之后那条断言连同副本一起删了——**改阈值只改 `rules.py` 一处**。
 6. **除了「排除」「读财报笔记（含附图）」「批次行业重点」「研究标记」五处，没有别的写操作**；也没有登录和分页。
-   `/batches` 最多 52 批、`/extreme` 一次拉一天的全市场（约 5500 行），
+   `/` 最多 52 批、`/extreme` 一次拉一天的全市场（约 5500 行），
    图表靠前端过滤（`chart-filter.js`）。
 7. **笔记没有版本历史**：`growth_note` 一行一版（`updated_at` 只留最后一次），
    覆盖就是覆盖。草稿在浏览器 `localStorage` 里，换机器看不到——
@@ -702,25 +700,25 @@ cd /home/kevin/MyData/stock_value_invest_tool
 STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 ```
 
-**206 项，2026-12-15 实跑全绿**（`tests/test_web.py`，不是一个包内的 tests 目录）。
+**207 项，2026-12-15 实跑全绿**（`tests/test_web.py`，不是一个包内的 tests 目录）。
 按类拆开：
 
 | 类 | 项数 | 盯什么 |
 |---|---|---|
-| `TestReviewRules` | 31 | 综合评估规则本身（借 `from web import review` 引，规则在 `stock_review_assess/`） |
+| `TestReviewRules` | 30 | 综合评估规则本身（借 `from web import review` 引，规则在 `stock_review_assess/`） |
 | `TestExtremePage` | 16 | 五种 `shape`、排序白名单、区间筛选、坏值排最后 |
 | `TestStockReports` | 12 | gzip payload 解压、`?run=` 定位、缺失时 404 |
-| `TestPages` | 11 | 五个工具页能开、空库不炸 |
+| `TestPages` | 11 | 四个工具页能开、空库不炸 |
 | `TestGrowthPage` | 15 | **超级成长**：空状态、选季、名单与门槛、行业/笔记柱图与筛节点、无「当期财报」列、名字按评估历史定位、笔记写读、读页面不建表 |
 | `TestBatchNotes` | 5 | 首页批次表：列替换、按基准日保存/清空、非周五 404、超长 413、读页面不建表 |
 | `TestResearched` | 4 | 两页「研究」标记：渲染、写读、反选删行、非法/未知代码拒绝、读页面不建表 |
 | `TestReviewNotes` | 4 | `/review` 笔记列：挂最新报告期、写读、旧期仍 404、与 `/growth` 共用同一篇 |
 | `TurnoverSeriesTest` | 9 | 三条线逐周重算、窗口不足、`partial_index`、**与 `rules` 常量对齐** |
-| `TestNavAndLinks` | 9 | 10 项导航、高亮、链接不 404 |
+| `TestNavAndLinks` | 9 | 9 项导航、高亮、链接不 404 |
 | `TestExclude` | 8 | 「排除」开关（唯一那处写库的边界） |
 | `TestBatches` | 8 | 批次分组、缺步提示、`n_tools/4` |
 | `WeekWindowTest` | 6 | 周线区间浏览：四种口子、滚动线向左多取一个窗口 |
-| `TestStockDetail` | 6 | 个股页五边并排、`?focus=` |
+| `TestStockDetail` | 6 | 个股页四边并排、`?focus=` |
 | `TestReviewFundamentalBottom` | 6 | 「基本面底」列：位置、确认/恶化/未确认、实时重算、三组读数、供需已下线 |
 | `TestBatchFollow` | 6 | 批次跟着人走：cookie 记住/清掉/过期退回最新 |
 | `TestRegimeBanner` | 5 | 横幅三路/缺一路/表不存在 |

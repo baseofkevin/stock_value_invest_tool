@@ -20,7 +20,7 @@
 「优先研究」直接清零。显示被改掉比不显示更糟，所以退回来只加标识。）
 
 与 `stock_kline_screen` / `stock_quality_screen` / `stock_valuation_screen` /
-`stock_cycle_elastic` / `stock_judge_top` 平级：都是顶层包，都**不 import `web`**，都**不自己连库**。
+`stock_cycle_elastic` 平级：都是顶层包，都**不 import `web`**，都**不自己连库**。
 数据由 `web/db.py` 读好，以字典传进来，所以这一层可以单测。
 
 ## 代码结构
@@ -165,7 +165,7 @@ web/db.py                       ← 负责取数：merged() / moats() / financia
 
 | 函数 | 读什么 | 粒度 |
 |---|---|---|
-| `merged(conn, date)` | `results.db` 五个工具的结果 | 一只票一行 |
+| `merged(conn, date)` | `results.db` 四个工具的结果 | 一只票一行 |
 | `moats()` | `shared.db` 的 `annotation`（垄断性） | 全市场 |
 | `financials(symbols)` | `shared.db` 的 `finance`（最近 5 个报告期） | 按批取，0.3s |
 

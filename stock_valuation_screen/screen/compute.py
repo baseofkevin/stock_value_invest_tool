@@ -828,7 +828,7 @@ def _price_range(calls: list[dict[str, Any]], price: Any,
 
     需求方 2026-12-08 确认的口径：
 
-    * 价格用**不复权 raw**（与选股 / 顶部工具一致）；
+    * 价格用**不复权 raw**（与选股工具一致）；
     * 最高 / 最低取日 K 的 ``high`` / ``low``，窗口最多 10 年；库里不足 10 年
       就按全部可用历史算，并在报告里写明实际覆盖区间；
     * 判定「当前价是否落在区间下三分之一」：
@@ -849,7 +849,7 @@ def _price_range(calls: list[dict[str, Any]], price: Any,
                 rows.append({"date": d, "high": high, "low": low})
     if not rows:
         return {"available": False,
-                "reason": "库里没有日 K 数据（先跑选股/顶部把 K 线补上，或重跑一次）"}
+                "reason": "库里没有日 K 数据（先跑选股把 K 线补上，或重跑一次）"}
 
     current = num(price)
     if current is None or current <= 0:

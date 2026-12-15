@@ -8,26 +8,25 @@
 
 页面分工
 --------
-    /            跳转到 /batches（首页：批次表 + A股大势；原来的「概览」页已删）
-    /batches     首页：全流程总览 + 每周五盘后那一批票四步齐不齐；顶部是 A股大势横幅
+    /            首页：批次表 + A股大势（原来的「概览」页已删）
+    /batches     旧首页地址，302 到 `/`（兼容旧书签）
     /select      选股：池内换手分位（排序依据）+ 行业分布（名称可点进个股页）
     /exclude     排除 / 恢复一只票（选股页名称后的勾选框走这里；**唯一写库的入口**）
     /cycle       周期：三个判断的分布 + 毛利率波动 × 弹性散点
     /quality     质量：Q × V 散点（结论用颜色区分）+ 结论分布
-    /top         顶部：距 250 日高点的横条（谁在高位）+ 四因子状态矩阵
     /review      评估：硬门槛（只做标识）+ 赔率分（排序），标出「可以开始研究」的票
     /extreme       冷热极点：**results.db** 的全市场价格/估值（按日横截面 + 每日摘要）
     /dataflow    本项目代码执行流程：仓库根目录的 dataflow.html（数据流转与筛选条件
                  全景图，自包含 HTML）原样吐出，同样只补一个返回浮标
-    /stock/<code> 个股：四边结论并排 + 报告标签（**只摆最近一份**，取 `run.id` 最大的那条）
-                 `?focus=cycle|quality|top` 决定打开时停在哪一份报告（从哪个工具页点进来的）
+    /stock/<code> 个股：三个工具结论并排 + 报告标签（**只摆最近一份**，取 `run.id` 最大的那条）
+                 `?focus=quality|valuation|cycle` 决定打开时停在哪一份报告（从哪个工具页点进来的）
     /stock/<code>/report/<tool>
                  单股报告：**每次请求用当前代码重画**（`payload.report_src` → 工具自己的
                  渲染器，子进程隔离同名 config）；旧行退回 `payload.report_html` 快照
 
 两种"时间"要分开看
 ------------------
-* **批次**（`run.target_date`）= 那个周五。四个工具同一天的结果是一批，
+* **批次**（`run.target_date`）= 那个周五。各工具同一天的结果是一批，
   页面上永远整批看，不把周三单跑的一只票掺进周五的统计。
 * **运行**（`run.started_at`）= 实际跑的时刻。同一只票可能被跑过很多次，
   个股页**只取 `run.id` 最大的那一次**（周三单只重算过，就不该再显示周五那批的旧数）。
@@ -60,8 +59,6 @@ from stock_review_assess import load as review_load
 # 合同负债 → 订单方向：判定与措辞只有一份，`/cycle` 的位置限定语和 `/review`
 # 的「提示」列共用，免得同一只票在两页各说一套（见 stock_review_assess/demand.py）
 from stock_review_assess import demand as review_demand
-# 旁证表的"一句话解读"和工具的报告页共用同一份阈值逻辑，避免两处口径漂移
-from stock_judge_top.extras import plain_reads
 # 周期页三张指标图的解读同理：阈值取 cycle 工具的 config（该文件只依赖 os，
 # 可以在 web 进程里直接加载），算式用 cycle.readings 的纯函数
 from stock_cycle_elastic.config import (GM_STD_CYCLE, POSITION_MIN_SAMPLES,
@@ -266,18 +263,6 @@ def _poslabel(value):
     return POSITION_LABEL.get(text.lower(), text)
 
 
-def _cycle_state(value):
-    """顶部那张卡里的周期位置：`周期·高位` → `高位`。
-
-    列头已经写着「周期位置」，单元格里再重复一次「周期·」只是噪音。
-    """
-    text = str(value or "").strip()
-    for sep in ("·", "・", "|"):
-        if sep in text:
-            text = text.split(sep, 1)[1]
-    return _poslabel(text) if text else "—"
-
-
 def _detail(row):
     """结果行 → 工具写进 payload 的那块「明细」（Q/V 分项、风险 14 条、指标序列…）。
 
@@ -364,10 +349,10 @@ def _iso_or_none(value):
         return None
 
 
-#: 市值过滤开关：首页 `/batches` 上那条「只看市值区间」。
+#: 市值过滤开关：首页 `/` 上那条「只看市值区间」。
 #:
 #: 为什么存在 cookie 里而不是 URL 参数：这是一个**跨模块**的开关——在首页
-#: 打开后，点「选股」「质量」「周期」「顶部」「综合评估」也得照样过滤。
+#: 打开后，点「选股」「质量」「周期」「综合评估」也得照样过滤。
 #: URL 参数带不过去，cookie 能。关掉开关就删 cookie，页面恢复全量。
 #:
 #: 开关管的是**区间**（下限可空 = 不限），所以不做成单个"上限"：
@@ -625,7 +610,7 @@ FLOW_BACK = """
 .flow-back:focus-visible { outline: 2px solid #2f6152; outline-offset: 3px; }
 @media print { .flow-back { display: none; } }
 </style>
-<a class="flow-back" href="/batches" title="返回 SVI 看板">&larr; 返回看板</a>
+<a class="flow-back" href="/" title="返回 SVI 看板">&larr; 返回看板</a>
 """
 
 
@@ -645,7 +630,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                  date=_date, clock=_clock, tone=tone,
                                  weekday=_weekday, yi=_fmt_yi, spct=_fmt_spct,
                                  pe=_fmt_pe, pos=_fmt_pos, quoteurl=_quote_url,
-                                 poslabel=_poslabel, cycle_state=_cycle_state,
+                                 poslabel=_poslabel,
                                  detail=_detail, hasreport=_has_report,
                                  cyclereads=_cycle_reads, season=_season_label,
                                  deadline=_season_deadline, start=_season_start)
@@ -707,8 +692,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         # 运行台账原打算挂在个股页的「历次结果」里，2026-11-15 也一起去掉了；
         # 现在查"某一次运行"从首页点进那只票，或直接用 `?run=<id>` 定位。
         return {"nav": [
-            ("/batches", "首页"), ("/select", "选股"),
-            ("/cycle", "周期"), ("/quality", "质量"), ("/valuation", "估值"), ("/top", "顶部"),
+            ("/", "首页"), ("/select", "选股"),
+            ("/cycle", "弹性"), ("/quality", "质量"), ("/valuation", "估值"),
             ("/review", "评估"), ("/trend", "A股大势"), ("/growth", "超级成长"),
             ("/extreme", "冷热极点"),
         ], "excluded": getattr(g, "excluded", {}) or {}}
@@ -729,7 +714,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         """页面当前的批次与运行：`?date=` > cookie（上次挑的那批）> 最新。
 
         跟随是这样做到的：在选股页切到 11-20，`?date=2026-11-20` 会被记进
-        cookie；点导航去「周期」「质量」「顶部」「综合评估」时那些链接本身不带
+        cookie；点导航去「周期」「质量」「综合评估」时那些链接本身不带
         参数，`_pick()` 就在 cookie 里把它捞回来，四个模块停在同一批上。
 
         `?latest=1` 是"回到最新批次"：清掉 cookie，回到"永远跟最新"的状态。
@@ -783,7 +768,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
 
         **`/select` 不走这里**：那一页要留着灰色的行——勾选框只在选股页上有，
         行没了就再也取消不了（用户要的是"变灰"，不是"消失"）。
-        其它四个页面（周期 / 质量 / 顶部 / 综合评估）直接不显示。
+        其它页面（周期 / 质量 / 综合评估）直接不显示。
 
         排除只在这一层生效，不回写任何 `*_result` 表：取消排除后票原样回来，
         工具算的结论一条都没动过。
@@ -837,15 +822,24 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             msg="还找不到 results.db：先把四个工具跑一遍（./run.py all），"
                 "结果会自动写进库。"), 500
 
+    def _batches_page():
+        with conn() as c:
+            return render_template("batches.html", batches=db.batches(c),
+                                   cur_date=db.batch_date(c), meta=None,
+                                   regime=db.regime(c),
+                                   temperature=trend_series.latest_temperature(),
+                                   temp_map=trend_series.temperature_map(),
+                                   summary=db.summary(c), counts=db.counts(c),
+                                   mv=_mv_range(), batch_note_max=BATCH_NOTE_MAX)
+
     @app.route("/")
-    def index():
-        """根路径进首页（2026-11-20 用户指定）。保留 `/` 是为了旧书签和
-        `./run.py runweb` 打印的那个地址都还能用。
+    def home():
+        """首页（2026-12-15 用户指定根路径就是首页）。
 
         顺序是「先挑批次，再看四个工具，最后看汇总」——首页就是这条链的
         第一格，所以它当门面：四步齐不齐、缺哪一步、要不要补跑，一眼看完。
         """
-        return redirect(url_for("batches"))
+        return _batches_page()
 
     @app.route("/review")
     def review_page():
@@ -865,7 +859,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         `stock_review_assess` 自己不连库：它只吃字典，所以能单测、也能换数据源。
 
         从批次下拉条选了单只 / CSV（`?date=run:<id>`）时，取数换成
-        `merged_symbols()`：按那次运行的代码，五个工具各取这只票最近一次结果
+        `merged_symbols()`：按那次运行的代码，四个工具各取这只票最近一次结果
         补齐（与 `/stock/<代码>` 同一份数），批次统计不受影响。
         """
         with conn() as c:
@@ -873,7 +867,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             picked = db.run_row(c, run_id) if run_id else None
             if picked and picked.get("kind") != db.KIND_BATCH:
                 # 单只 / CSV：那次运行可能只跑了一个工具（甚至一只票），
-                # 五格按"各工具最近一次"补齐——就是 `/stock/<代码>` 看到的那几份。
+                # 四格按"各工具最近一次"补齐——就是 `/stock/<代码>` 看到的那几份。
                 symbols = [r["symbol"] for r in
                            db.rows_of(c, picked["tool"], picked["id"])]
                 rows = db.merged_symbols(c, symbols)
@@ -1127,14 +1121,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
 
     @app.route("/batches")
     def batches():
-        with conn() as c:
-            return render_template("batches.html", batches=db.batches(c),
-                                   cur_date=db.batch_date(c), meta=None,
-                                   regime=db.regime(c),
-                                   temperature=trend_series.latest_temperature(),
-                                   temp_map=trend_series.temperature_map(),
-                                   summary=db.summary(c), counts=db.counts(c),
-                                   mv=_mv_range(), batch_note_max=BATCH_NOTE_MAX)
+        """旧首页地址：保留兼容旧书签，统一跳到 `/`。"""
+        return redirect(url_for("home"))
 
     @app.route("/trend")
     def trend_page():
@@ -1230,7 +1218,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         """
         back = str(request.args.get("back") or "")
         if not back.startswith("/") or back.startswith("//"):
-            back = url_for("batches")
+            back = url_for("home")
         resp = redirect(back)
         if (request.args.get("on") or "").lower() in ("1", "true", "on", "yes"):
             lo = _parse_num(request.args.get("lo"))
@@ -1394,33 +1382,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     def valuation():
         return _page("valuation.html", "valuation")
 
-    @app.route("/top")
-    def top():
-        with conn() as c:
-            date, run_id = _pick(c)
-            meta, rows = db.scope(c, "top", date=date, run_id=run_id)
-            mv = _mv_range()
-            rows, hidden = _mv_split(rows, mv, _caps_for(rows))
-            rows, _ = _drop_excluded(rows)
-            for r in rows:
-                r["extras"] = (r.get("data") or {}).get("extras") or {}
-                r["gaps"] = (r.get("data") or {}).get("gaps") or []
-                r["views"] = (r.get("data") or {}).get("views") or []
-            date = (meta or {}).get("target_date") or date or db.batch_date(c)
-            return render_template("top.html", rows=rows, meta=meta,
-                                   batches=db.batches(c), cur_date=date,
-                                   summary=db.summary(c, date),
-                                   counts=db.counts(c, date),
-                                   recent=db.recent_singles(c, "top"),
-                                   mv=mv, mv_hidden=hidden)
-
-    #: 从哪个工具页点进来，就把那一块排最上面。四因子原来永远第一，于是
-    #: 从周期/质量页点进来的人看到的也先是顶部判断——2026-11-15 提的那个"都
-    #: 跳到同一个页面"其实就是这个错觉。
     # 个股页一次只摆一份报告，用标签切换。标签顺序固定（跟导航一致），
     # `?focus=` 只决定"打开时停在哪一页"——从估值页点进来就停在估值。
-    TAB_TOOLS = ["top", "quality", "valuation", "cycle"]
-    TAB_LABEL = {"top": "顶部 · 四因子", "quality": "企业质量初筛",
+    TAB_TOOLS = ["quality", "valuation", "cycle"]
+    TAB_LABEL = {"quality": "企业质量初筛",
                  "valuation": "估值与机构预期", "cycle": "周期弹性初筛"}
 
     @app.route("/stock/<symbol>")
@@ -1434,17 +1399,9 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             if not any(rows.values()):
                 abort(404)
             name = next((r.get("name") for r in rows.values() if r and r.get("name")), symbol)
-            top_row = rows.get("top") or {}
-            top_data = top_row.get("data") or {}
             active_row = rows.get(active)
             return render_template(
                 "stock.html", symbol=symbol, name=name, rows=rows,
-                # views_full 比 views 多出 headline / metrics：单只页那张卡要能
-                # 说清楚"为什么是这个结论"，只有状态词是不够的。
-                views=top_data.get("views_full") or top_data.get("views") or [],
-                extras=top_data.get("extras") or {},
-                extra_reads=plain_reads(top_data.get("extras") or {}),
-                gaps=top_data.get("gaps") or [],
                 active=active, tabs=TAB_TOOLS, tab_label=TAB_LABEL,
                 active_row=active_row,
                 # 有渲染入参 = 报告由 iframe 请求时现画（页面上标「实时渲染」）；

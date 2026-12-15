@@ -989,7 +989,7 @@ def _net_cash_ratio(data: dict[str, Any]) -> float | None:
 #
 # 为什么搬：那张 yaml 原本躺在 stock-quality-screen-tool 的目录里，
 # ① 换工作区/换机器就跟着丢，而代码能重写、人工核实过的事实重写不了；
-# ② 只有 quality 读得到，cycle-elastic / judge-top 将来也要用；
+# ② 只有 quality 读得到，cycle-elastic / valuation 将来也要用；
 # ③ 改一条要动 850 行的文本文件，错一个缩进整份表就废了。
 #
 # 本函数**只保留读库这一条路**，没有 yaml 回退——yaml 已删除。

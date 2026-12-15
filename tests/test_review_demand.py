@@ -91,7 +91,6 @@ def row(**kw):
     base = {"symbol": "sh600000", "name": "测试",
             "select": {"market_cap_yi": 40.0},
             "cycle": {"is_cycle": True, "position_label": "low"},
-            "top": {},
             "quality": {"q": 70.0, "conclusion": "质量中等"},
             "valuation": {"v": 70.0, "conclusion": "观察"}}
     base.update(kw)

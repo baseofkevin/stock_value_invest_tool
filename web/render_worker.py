@@ -2,7 +2,6 @@
 
 由 `web/report.py` 调用，**不给人直接用**。存在的唯一理由是隔离同名 `config`：
 
-    top      stock_judge_top.render.html.html_report(r)
     quality / valuation  screen.render.render_html(data)
     cycle    cycle.render.render(stock, decision, metrics, charts, rise=...)
 
@@ -20,7 +19,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 TOOL_DIR = {
-    "top": "stock_judge_top",
     "quality": "stock_quality_screen",
     "valuation": "stock_valuation_screen",
     "cycle": "stock_cycle_elastic",
@@ -44,15 +42,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     # 工具目录放在 sys.path 最前：里面那个顶层 `config.py` 才是该工具的 config。
-    # ROOT 也留着 —— top 的渲染模块是包内相对导入（`from ..extras import`），
-    # 必须按 `stock_judge_top.render.html` 导入才走得通。
     sys.path.insert(0, str(ROOT / TOOL_DIR[tool]))
     sys.path.insert(0, str(ROOT))
 
-    if tool == "top":
-        from stock_judge_top.render.html import html_report
-        html = html_report(src)
-    elif tool in ("quality", "valuation"):
+    if tool in ("quality", "valuation"):
         if tool == "valuation":
             from screen.render import refresh_derived, render_html
             src = refresh_derived(src)

@@ -140,14 +140,6 @@ def _save_demo(db_path: str, date: str = "2026-11-13", kind: str = "batch") -> N
                           "reason": "估值便宜，但现金流质量待观察"},
          }}},
     ], date, argv="test", db=db_path, kind=kind)
-    results_db.save("top", [
-        {"code": "sh600019", "name": "宝钢股份", "ok": True, "error": "",
-         "date": "2026-11-13", "close": 6.18, "pos250": -0.21,
-         "days_since_high": 242, "phase": "反弹接近局部高点",
-         "views": [["动量", "低位·走平"], ["换手", "偏低"], ["业绩", "减速"],
-                   ["量价", "未触发"]],
-         "views_full": []},
-    ], date, argv="test", db=db_path, kind=kind)
 
 
 class WebCase(unittest.TestCase):
@@ -210,7 +202,7 @@ class TestRegimeBanner(WebCase):
 
     def test_three_cards(self):
         self._seed()
-        html = self.client().get("/batches").get_data(as_text=True)
+        html = self.client().get("/").get_data(as_text=True)
         for text in ("大势 · A股整体", "空头确认", "6.06%", "10.95%", "未地量"):
             with self.subTest(text=text):
                 self.assertIn(text, html)
@@ -218,14 +210,14 @@ class TestRegimeBanner(WebCase):
     def test_cells_and_headers_carry_details(self):
         """历史表的格子挂明细、表头挂阈值——两处都得在，缺一个就白做了。"""
         self._seed()
-        html = self.client().get("/batches").get_data(as_text=True)
+        html = self.client().get("/").get_data(as_text=True)
         self.assertIn("已 19 周收在 MA20 下方", html)      # 格子的明细
         self.assertIn("≥80 便宜", html)                    # 表头的阈值
         self.assertIn("≥90 恐慌", html)
 
     def test_no_table_degrades(self):
         """从没跑过这个功能：不 500，给一句怎么跑。"""
-        html = self.client().get("/batches").get_data(as_text=True)
+        html = self.client().get("/").get_data(as_text=True)
         self.assertIn("还没有大势记录", html)
 
     def test_header_leads_with_base_date(self):
@@ -236,7 +228,7 @@ class TestRegimeBanner(WebCase):
         这里的 RESULT 正好是基准日 11-20 / 数据截至 11-19。
         """
         self._seed()
-        html = self.client().get("/batches").get_data(as_text=True)
+        html = self.client().get("/").get_data(as_text=True)
         m = re.search(r'<div class="regime-when">(.*?)</div>', html, re.S)
         self.assertIsNotNone(m, "横幅头部那块日期必须还在")
         head = re.sub(r"\s+", " ", m.group(1))
@@ -277,7 +269,7 @@ class TestRegimeBanner(WebCase):
                               ("2026-12-11", 33, 5460.0),
                               ("2026-12-18", None, 5500.0)])
         try:
-            html = self._with_shared(path, "/batches")
+            html = self._with_shared(path, "/")
         finally:
             os.remove(path)
         self.assertIn("温度 · 全市场", html)
@@ -337,7 +329,7 @@ class TestRegimeHistory(WebCase):
 
     def test_home_links_to_full_history(self):
         self._seed("2026-11-20")
-        html = self.client().get("/batches").get_data(as_text=True)
+        html = self.client().get("/").get_data(as_text=True)
         self.assertIn("查看全部历史", html)
         self.assertIn("/trend", html)
 
@@ -406,8 +398,8 @@ class TestRegimeHistory(WebCase):
 class TestPages(WebCase):
     def test_all_pages_render(self):
         client = self.client()
-        for url in ("/select", "/cycle", "/quality", "/top", "/review",
-                    "/batches", "/trend", "/stock/sh600019"):
+        for url in ("/select", "/cycle", "/quality", "/valuation", "/review",
+                    "/", "/trend", "/stock/sh600019"):
             with self.subTest(url=url):
                 self.assertEqual(client.get(url).status_code, 200)
 
@@ -504,22 +496,24 @@ class TestPages(WebCase):
         self.assertIn('data-name="宝钢股份"', html)       # 提示条写名称，不只写代码
         # 两张图都能点：散点 + 横条各一个 onClick
         self.assertEqual(html.count("onClick:"), 2)
-        # 筛表那层走共用脚本，和 /quality /top /review 是同一份，别再本地重写一套
+        # 筛表那层走共用脚本，和 /quality /valuation /review 是同一份，别再本地重写一套
         self.assertIn("createChartFilter({", html)
         self.assertIn("filter.apply(", html)
         for fn in ("function toggleFilter", "function paintBar",
                    "function paintScatter"):
             self.assertIn(fn, html)
 
-    def test_root_goes_to_batches(self):
-        """/ 是旧书签和 ./run.py runweb 打印的地址：转到批次页，不是 404。
+    def test_root_is_home_and_batches_redirects(self):
+        """根路径直接就是首页；旧 /batches 地址 302 到 /。
 
-        2026-11-20 起默认门面是批次（原来是综合评估）：批次页是"先挑批次"
-        那条链的第一格。
+        2026-12-15 用户指定首页 URL 为 /；批次页仍是默认门面，只是不再占
+        `/batches` 这个地址。
         """
-        resp = self.client().get("/")
+        html = self.client().get("/").get_data(as_text=True)
+        self.assertIn('<div class="eyebrow">HOME</div>', html)
+        resp = self.client().get("/batches")
         self.assertEqual(resp.status_code, 302)
-        self.assertTrue(resp.headers["Location"].endswith("/batches"))
+        self.assertTrue(resp.headers["Location"].endswith("/"))
 
     def test_unknown_page_is_404_with_nav(self):
         resp = self.client().get("/nope")
@@ -538,7 +532,7 @@ class TestPages(WebCase):
         results_db.save("select", [{"symbol": "sz000001", "name": "平安银行"}],
                         "2026-11-13", argv="test", db=self.db_path)
         html = client.get("/review").get_data(as_text=True)
-        # 选股最新一次是"平安银行"，质量/顶部最新一次仍是"宝钢股份"：
+        # 选股最新一次是"平安银行"，质量/估值最新一次仍是"宝钢股份"：
         # 合并按 symbol 并排，两边都得在，缺的格子留 —。
         self.assertIn("平安银行", html)
         self.assertIn("宝钢股份", html)
@@ -763,9 +757,9 @@ class TestExtremePage(WebCase):
         self.assertIn("打开 ↗", html)
 
     def test_all_summary_tables_have_eastmoney_links(self):
-        """周期 / 质量 / 顶部 / 综合评估 四张汇总表都要有「打开 ↗」。"""
+        """周期 / 质量 / 估值 / 综合评估 四张汇总表都要有「打开 ↗」。"""
         client = self.client()
-        for url in ("/cycle", "/quality", "/top", "/review"):
+        for url in ("/cycle", "/quality", "/valuation", "/review"):
             with self.subTest(url=url):
                 html = client.get(url).get_data(as_text=True)
                 self.assertIn(
@@ -777,7 +771,7 @@ class TestExtremePage(WebCase):
         """四张长表都要有固定高度的滚动框和按名称定位的下拉。"""
         client = self.client()
         cases = (("/cycle", "cycle-table"), ("/quality", "quality-table"),
-                 ("/top", "top-table"), ("/review", "review-all-table"))
+                 ("/valuation", "valuation-table"), ("/review", "review-all-table"))
         for url, target in cases:
             with self.subTest(url=url):
                 html = client.get(url).get_data(as_text=True)
@@ -809,7 +803,7 @@ class TestBatches(WebCase):
     def test_batch_page_lists_dates(self):
         client = self.client()
         _save_demo(self.db_path, date="2026-11-06")
-        html = client.get("/batches").get_data(as_text=True)
+        html = client.get("/").get_data(as_text=True)
         self.assertIn("2026-11-13", html)
         self.assertIn("2026-11-06", html)
         # 每个批次多一列"全市场扫描"：取自选股那次的候选池只数，不是入选只数。
@@ -821,22 +815,22 @@ class TestBatches(WebCase):
         client = self.client(with_data=False)
         results_db.save("select", [{"symbol": "sh600019", "name": "宝钢股份"}],
                         "2026-11-13", argv="test", db=self.db_path)
-        html = client.get("/batches").get_data(as_text=True)
+        html = client.get("/").get_data(as_text=True)
         self.assertIn('class="miss-code">未跑</code>', html)
         self.assertIn("还没有批量周期弹性记录，可直接补跑", html)
         self.assertIn("点击查看补跑命令", html)
         self.assertIn("./run.py cycle --date 2026-11-13", html)
 
-    def test_missing_top_says_select_is_the_blocker(self):
-        """没选股名单时，顶部不能直接 --from-select；要先把选股命令一起给出。"""
+    def test_missing_select_says_select_is_the_blocker(self):
+        """没选股名单时，下游工具不能直接批量补跑；要先把选股命令一起给出。"""
         client = self.client(with_data=False)
         results_db.save("quality", [{"symbol": "sz000001", "name": "平安银行"}],
                         "2026-11-20", argv="test", db=self.db_path)
-        html = client.get("/batches").get_data(as_text=True)
+        html = client.get("/").get_data(as_text=True)
         self.assertIn("缺少 2026-11-20 的选股名单", html)
-        self.assertIn("顶部判断不能直接批量补跑", html)
+        self.assertIn("估值不能直接批量补跑", html)
         self.assertIn("./run.py select --date 2026-11-20", html)
-        self.assertIn("./run.py top --from-select --date 2026-11-20", html)
+        self.assertIn("./run.py valuation --date 2026-11-20", html)
 
     def test_holiday_friday_explains_why_it_cannot_run(self):
         """2026-10-02 是国庆里的周五：批次会列出来，但四步都不能补跑，不能给假命令。
@@ -847,11 +841,11 @@ class TestBatches(WebCase):
         client = self.client(with_data=False)
         results_db.save("quality", [{"symbol": "sz000001", "name": "平安银行"}],
                         "2026-10-02", argv="test", db=self.db_path)
-        html = client.get("/batches").get_data(as_text=True)
+        html = client.get("/").get_data(as_text=True)
         self.assertIn("2026-10-02 是周五", html)
         self.assertIn("不在交易日历", html)
         self.assertIn("不能补跑选股", html)
-        self.assertIn("不能补跑顶部判断", html)
+        self.assertIn("不能补跑估值", html)
         self.assertNotIn("./run.py select --date 2026-10-02", html)
 
     def test_skip_is_not_shown_as_failure(self):
@@ -860,7 +854,7 @@ class TestBatches(WebCase):
         results_db.save("quality", [{"symbol": "sz000001", "name": "平安银行"}],
                         "2026-11-13", argv="test", db=self.db_path,
                         n_fail=0, n_skip=2)
-        html = client.get("/batches").get_data(as_text=True)
+        html = client.get("/").get_data(as_text=True)
         self.assertIn("跳过 2", html)
         self.assertNotIn("失败 2", html)
 
@@ -913,8 +907,8 @@ class TestBatches(WebCase):
     def test_review_picker_has_single_run(self):
         """`/review` 的下拉条也要有单只 / CSV；选中后只评估那只票（2026-12-12）。
 
-        评估页合并五个工具，单只结论出自哪个工具都行：那次运行只跑了 quality，
-        其余四格按这只票的最近一次结果补上（`db.merged_symbols()`）。
+        评估页合并四个工具，单只结论出自哪个工具都行：那次运行只跑了 quality，
+        其余三格按这只票的最近一次结果补上（`db.merged_symbols()`）。
         """
         client = self.client()
         run_id = results_db.save(
@@ -1087,12 +1081,6 @@ class TestLabels(WebCase):
         self.assertNotIn(">high<", html)
         self.assertIn("高位", html)
 
-    def test_cycle_state_prefix_stripped(self):
-        """顶部卡里的「周期·高位」在专门那一列只写「高位」。"""
-        html = self.client().get("/top").get_data(as_text=True)
-        self.assertNotIn("周期·高位", html)
-        self.assertIn("高位", html)
-
     def test_filter_unknown_value_passthrough(self):
         from web.app import _poslabel
         self.assertEqual(_poslabel("na"), "不适用")
@@ -1116,8 +1104,7 @@ class TestReviewRules(unittest.TestCase):
     def _row(self, q=70.0, v=70.0, conclusion="观察", reason="", fatal=None,
              is_cycle=False, position="", elastic="strong", elasticity=5.0,
              mcap=120.0, pct_pe=30.0, pct_pb=20.0, pct_ps=25.0, trend_hit=None,
-             upside=0.25, pos250=-0.20, momentum="低位·走平", earnings="加速",
-             pe_pct=30.0, in_select=True, detail=True, q_conclusion=None):
+             in_select=True, detail=True, q_conclusion=None):
         """一条合并行。
 
         默认参数刻意配成「6 分」（市值 2 + 估值 2 + 弹性 2），
@@ -1168,19 +1155,13 @@ class TestReviewRules(unittest.TestCase):
                          "conclusion": conclusion, "reason": reason,
                          "target_price": 10.0, "coverage": 5,
                          "data": {"payload": vpayload}}
-        top = {}
-        if pos250 is not None or momentum or earnings:
-            top = {"symbol": "sh600000", "pos250": pos250, "momentum_state": momentum,
-                   "turnover_state": "中性", "earnings_state": earnings,
-                   "volume_state": "未触发", "cycle_state": "", "pe_pct": pe_pct,
-                   "target_upside": upside, "data": {}}
         return {"symbol": "sh600000", "name": "测试",
                 "select": ({"symbol": "sh600000", "market_cap_yi": mcap}
                            if in_select else {}),
                 "cycle": {"symbol": "sh600000", "is_cycle": is_cycle,
                           "position_label": position, "position_pct": 10.0,
                           "elastic_label": elastic, "elasticity": elasticity},
-                "quality": quality, "valuation": valuation, "top": top}
+                "quality": quality, "valuation": valuation}
 
     # ---------------------------------------------------------- 硬门槛
 
@@ -1208,20 +1189,18 @@ class TestReviewRules(unittest.TestCase):
     # ---------------------------------------------------------- 提示列的密度
     #
     # 2026-12-10：排除 / 待补数据的行也给全套提示。以前只给一条
-    # 「Q 不足」，等于把趋势走弱、订单、离高点太近这些照样成立的证据吞掉。
+    # 「Q 不足」，等于把趋势走弱、订单这些照样成立的证据吞掉。
 
     def test_out_row_still_shows_other_notes(self):
         """Q < 45：档位理由排最前，其余提示一条不省。"""
         from web import review
         item = review.evaluate(self._row(q=42.0, v=96.5, conclusion="回避",
-                                        trend_hit=["① 毛利率环比改善"],
-                                        pos250=-0.02))
+                                        trend_hit=["① 毛利率环比改善"]))
         labels = [g["label"] for g in item["notes"]]
         self.assertEqual(item["tier"], "out")
         self.assertEqual(labels[0], "Q 不足")
         self.assertIn("趋势走弱", labels)
-        self.assertIn("离高点太近", labels)
-        self.assertGreaterEqual(len(labels), 3)
+        self.assertGreaterEqual(len(labels), 2)
 
     def test_out_row_drops_redundant_verdict(self):
         """「Q 不足」与「工具判回避」是同一件事，不该并排占两格。"""
@@ -1433,13 +1412,6 @@ class TestReviewRules(unittest.TestCase):
         self.assertEqual(low["score"], high["score"])
         self.assertEqual(low["tier"], high["tier"])
 
-    def test_target_upside_does_not_change_odds_score(self):
-        from web import review
-        no = review.evaluate(self._row(upside=None))
-        high = review.evaluate(self._row(upside=0.80))
-        self.assertEqual(no["score"], high["score"])
-        self.assertEqual(no["tier"], high["tier"])
-
     def test_v_low_is_note_not_score(self):
         from web import review
         low = review.evaluate(self._row(v=40.0))
@@ -1471,11 +1443,11 @@ class TestReviewRules(unittest.TestCase):
             {"symbol": "sh600001", "name": "低分",
              "quality": {"q": 70.0, "conclusion": "观察"},
              "valuation": {"v": 70.0, "conclusion": "观察"},
-             "select": {"market_cap_yi": 900.0}, "cycle": {}, "top": {}},
+             "select": {"market_cap_yi": 900.0}, "cycle": {}},
             {"symbol": "sh600002", "name": "高分",
              "quality": {"q": 70.0, "conclusion": "观察"},
              "valuation": {"v": 70.0, "conclusion": "观察"},
-             "select": {"market_cap_yi": 30.0}, "cycle": {}, "top": {}},
+             "select": {"market_cap_yi": 30.0}, "cycle": {}},
         ])
         self.assertEqual([it["symbol"] for it in out["rows"]], ["sh600002", "sh600001"])
 
@@ -1485,12 +1457,11 @@ class TestReviewRules(unittest.TestCase):
             {"symbol": "sz000001", "name": "差", "select": {},
              "quality": {"q": 30.0, "conclusion": "质量差", "reason": "x"},
              "valuation": {"v": 80.0, "conclusion": "回避", "reason": "x"},
-             "cycle": {}, "top": {"pos250": -0.3}},
+             "cycle": {}},
             {"symbol": "sh600002", "name": "好", "select": {"symbol": "sh600002"},
              "quality": {"q": 70.0, "conclusion": "质量中等"},
              "valuation": {"v": 80.0, "conclusion": "观察"},
-             "cycle": {"is_cycle": False, "elastic_label": "strong", "elasticity": 5.0},
-             "top": {"pos250": -0.3}},
+             "cycle": {"is_cycle": False, "elastic_label": "strong", "elasticity": 5.0}},
         ])
         self.assertEqual([it["symbol"] for it in out["rows"]], ["sh600002", "sz000001"])
         self.assertEqual(out["counts"]["out"], 1)
@@ -1583,8 +1554,9 @@ class TestNavAndLinks(WebCase):
     def test_nav_order_and_removed_pages(self):
         html = self.client().get("/review").get_data(as_text=True)
         self.assertEqual(self.nav_labels(html),
-                         ["首页", "选股", "周期", "质量", "估值", "顶部", "评估",
+                         ["首页", "选股", "弹性", "质量", "估值", "评估",
                           "A股大势", "超级成长", "冷热极点"])
+        self.assertIn('<a href="/"', html)
         self.assertNotIn("运行记录", html)
 
     def test_book_page_removed(self):
@@ -1593,7 +1565,7 @@ class TestNavAndLinks(WebCase):
 
     def test_home_hero_has_dataflow_entry(self):
         """首页 hero 右上角那个「本项目代码执行流程」入口（2026-11-20 加）。"""
-        html = self.client().get("/batches").get_data(as_text=True)
+        html = self.client().get("/").get_data(as_text=True)
         self.assertIn('<a class="hero-flow" href="/dataflow"', html)
         self.assertIn("本项目代码执行流程", html)
         # 单独成入口，不混进导航（项数见上一个用例）
@@ -1606,7 +1578,7 @@ class TestNavAndLinks(WebCase):
         self.assertIn("text/html", resp.headers.get("Content-Type", ""))
         html = resp.get_data(as_text=True)
         self.assertIn("数据流转与筛选条件", html)
-        self.assertIn('<a class="flow-back" href="/batches"', html)
+        self.assertIn('<a class="flow-back" href="/"', html)
         self.assertTrue(html.rstrip().endswith("</html>"))
 
     def test_dataflow_has_no_svg_sidecar(self):
@@ -1639,18 +1611,18 @@ class TestNavAndLinks(WebCase):
         self.assertIn('data-y="0.4"', html)
         self.assertIn("data-mcap=", html)
         self.assertIn("pointerdown", html)
-        # 与周期/质量/顶部页一致：代码旁给东财行情页。
+        # 与周期/质量/估值页一致：代码旁给东财行情页。
         self.assertIn('href="https://quote.eastmoney.com/sh600019.html#fullScreenChart"', html)
 
     def test_tool_pages_filter_detail_tables_from_charts(self):
-        """点图筛明细：质量 / 顶部 / 综合评估（2026-11-23 加，与周期页同一套）。
+        """点图筛明细：质量 / 估值 / 综合评估（与周期页同一套）。
 
         图上点一处（圆点 / 横条 / 柱 / 环）→ 下面的表只留那只票或那一档；
         「显示全部」和空态行都在模板里接好，筛选层是共用的 chart-filter.js。
         """
         cases = {
             "/quality": ("quality-table", "quality", "data-concl="),
-            "/top": ("top-table", "top", "data-mom="),
+            "/valuation": ("valuation-table", "valuation", "data-concl="),
             "/review": ("review-all-table", "review", "data-tier="),
         }
         for url, (table, prefix, group_attr) in cases.items():
@@ -1667,18 +1639,17 @@ class TestNavAndLinks(WebCase):
                 self.assertIn("createChartFilter", html)
 
     def test_tool_pages_link_into_their_own_section(self):
-        """周期/质量/顶部点名称都要带 focus，否则落地页永远先显示四因子。"""
-        for tool in ("cycle", "quality", "top"):
+        """周期/质量/估值点名称都要带 focus，否则落地页总是先显示质量。"""
+        for tool in ("cycle", "quality", "valuation"):
             with self.subTest(tool=tool):
                 html = self.client().get(f"/{tool}").get_data(as_text=True)
                 self.assertIn(f"/stock/sh600019?focus={tool}", html)
 
     def test_stock_page_puts_the_clicked_block_first(self):
         import re
-        want = {"": "四因子独立观察", "?focus=cycle": "周期弹性三判断",
+        want = {"": "企业质量初筛", "?focus=cycle": "周期弹性三判断",
                 "?focus=quality": "企业质量初筛",
-                "?focus=valuation": "估值与机构预期",
-                "?focus=top": "四因子独立观察"}
+                "?focus=valuation": "估值与机构预期"}
         for query, first in want.items():
             with self.subTest(query=query or "(默认)"):
                 html = self.client().get("/stock/sh600019" + query).get_data(as_text=True)
@@ -1824,9 +1795,9 @@ class TestStockReports(WebCase):
 
     #: 各工具那一行至少要有这些字段，页面上的卡片/明细才不会拿到一堆空值
     BASE = {
-        "top": {"code": None, "date": "2026-11-15", "ok": True, "close": 6.18,
-                "pos250": -0.21, "days_since_high": 242, "phase": "反弹"},
         "quality": {"q": 50.0, "v": 60.0, "conclusion": "观察", "reason": "演示"},
+        "valuation": {"q": 50.0, "q_grade": "合格", "v": 60.0, "v_grade": "低估",
+                      "conclusion": "可以关注", "reason": "演示"},
         "cycle": {"is_cycle": True, "gm_std_pp": 2.3, "gm_cv": 37.0, "elasticity": -1.17,
                   "elastic_label": "weak", "position_pct": 63.7, "position_label": "high"},
     }
@@ -1834,8 +1805,6 @@ class TestStockReports(WebCase):
     def _save_with_report(self, tool: str, symbol: str, title: str, body: str):
         row = {"symbol": symbol, "name": "演示", **self.BASE[tool],
                "payload": {"report_html": _demo_report(title, body)}}
-        if tool == "top":
-            row["code"] = symbol
         results_db.save(tool, [row], "2026-11-15", argv="test", db=self.db_path)
 
     def _save_with_src(self, tool: str, symbol: str, src: dict,
@@ -1844,24 +1813,25 @@ class TestStockReports(WebCase):
         row = {"symbol": symbol, "name": "演示", **self.BASE[tool],
                "payload": {"report_src": results_db.pack_json(src),
                            "report_html": _demo_report(title, body)}}
-        if tool == "top":
-            row["code"] = symbol
         return results_db.save(tool, [row], "2026-11-15", argv="test",
                                db=self.db_path)
 
-    #: 顶部报告的渲染入参（`report_input()` 的形状）。质量/周期的入参太大，
-    #: 机制一样，这里只钉一条最省的：入参 → 子进程 → HTML 这条链通不通。
-    TOP_SRC = {
-        "code": "sh600019", "name": "宝钢股份", "date": "2026-11-15",
-        "close": 6.18, "phase": "反弹", "high250": 8.10,
-        "high250_date": "2026-03-02", "days_since_high": 180, "pos250": -0.21,
-        "views": [{"title": "动量", "subtitle": "涨幅 × 位置", "state": "低位·偏弱",
-                   "tone": "muted", "headline": "20日 -5.3%，距250日高点 -21.0%",
-                   "metrics": [["20日涨幅", "-5.3%"], ["距250日高点", "-21.0%"]]}],
-        "extras": {}, "gaps": [], "warnings": [],
-        "kline": {"date": "2026-11-15"},
-        "local": {"pos60": -0.10, "high60_date": "2026-09-01"},
-        "finance": {"latest_end": "2026-09-30"},
+    #: 质量报告的渲染入参（`report_input()` 的形状）。机制一样，这里只钉
+    #: 一条最省的：入参 → 子进程 → HTML 这条链通不通。
+    QUALITY_SRC = {
+        "meta": {"code": "sh600019", "name": "宝钢股份", "industry": "钢铁",
+                 "price": 6.18, "price_basis": "收盘价",
+                 "market_cap_yi": 1300.0, "quote_date": "2026-11-15",
+                 "latest_date": "2026-09-30"},
+        "financials": {"annual": [], "structure": {},
+                       "margin_trend": {"points": []}},
+        "quality": {"score": 72.3, "grade": "良好", "coverage": 100.0,
+                    "groups": []},
+        "decision": {"key": "watch_price", "label": "好公司，等价格",
+                     "reason": "旧版估值结论"},
+        "data_quality": {"q_coverage": 100.0},
+        "risks": {"checks": []},
+        "tracking": [],
     }
 
     def test_report_route_serves_the_stored_html(self):
@@ -1879,13 +1849,13 @@ class TestStockReports(WebCase):
     def test_report_route_renders_live_from_report_src(self):
         """有渲染入参：每次请求用工具的渲染器现画，不是吐入库那段 HTML。"""
         client = self.client()
-        self._save_with_src("top", "sh600019", self.TOP_SRC,
+        self._save_with_src("quality", "sh600019", self.QUALITY_SRC,
                             title="入库快照标题", body="<p>旧稿正文</p>")
-        resp = client.get("/stock/sh600019/report/top")
+        resp = client.get("/stock/sh600019/report/quality")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.headers.get("X-Report-Rendered"), "live")
         html = resp.get_data(as_text=True)
-        self.assertIn("四因子独立观察", html)          # 工具渲染器的版式
+        self.assertIn("三、综合评分", html)          # 工具渲染器的版式
         self.assertIn("宝钢股份", html)
         self.assertNotIn("入库快照标题", html)          # 快照没有混进来
 
@@ -1921,23 +1891,27 @@ class TestStockReports(WebCase):
     def test_report_route_tolerates_missing_code_date(self):
         """入参缺 code/date 也要能现画，不能 500，也不必退回快照。"""
         client = self.client()
-        self._save_with_src("top", "sh600019", {"动量的状态": "低位"},
+        src = {"meta": {"name": "演示"},
+               "financials": {"annual": [], "structure": {}},
+               "quality": {}, "risks": {"checks": []}, "data_quality": {},
+               "tracking": [], "decision": {"label": "质量中等"}}
+        self._save_with_src("quality", "sh600019", src,
                             title="兜底快照", body="<p>还能看</p>")
-        resp = client.get("/stock/sh600019/report/top")
+        resp = client.get("/stock/sh600019/report/quality")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.headers.get("X-Report-Rendered"), "live")
-        self.assertIn("—", resp.get_data(as_text=True))
+        self.assertIn("企业质量初筛", resp.get_data(as_text=True))
 
     def test_stock_page_marks_live_vs_snapshot(self):
         """标签栏要能看出这份报告是现画的还是入库旧稿。"""
         client = self.client()
-        self._save_with_src("top", "sh600019", self.TOP_SRC)
-        html = client.get("/stock/sh600019?focus=top").get_data(as_text=True)
+        self._save_with_src("quality", "sh600019", self.QUALITY_SRC)
+        html = client.get("/stock/sh600019?focus=quality").get_data(as_text=True)
         self.assertIn("实时渲染", html)
         self.assertIn("live-tag", html)
 
-        self._save_with_report("top", "sh600019", "旧稿", "<p>旧稿</p>")
-        html = client.get("/stock/sh600019?focus=top").get_data(as_text=True)
+        self._save_with_report("quality", "sh600019", "旧稿", "<p>旧稿</p>")
+        html = client.get("/stock/sh600019?focus=quality").get_data(as_text=True)
         self.assertIn("入库快照", html)
         self.assertIn("snap-tag", html)
 
@@ -1949,19 +1923,20 @@ class TestStockReports(WebCase):
         self.assertNotIn("Q 分项", html)                          # 明细视图让位
         # 一次只摆一份：另外两个工具只有标签，没有报告 iframe
         self.assertEqual(html.count("iframe class=\"report-frame\""), 1)
-        self.assertNotIn("/report/top?", html)
+        self.assertNotIn("/report/valuation?", html)
         self.assertNotIn("/report/cycle?", html)
 
     def test_tabs_switch_which_report_is_shown(self):
         client = self.client()
-        for tool in ("top", "quality", "cycle"):
+        for tool in ("quality", "valuation", "cycle"):
             self._save_with_report(tool, "sh600019", f"{tool} 报告", f"<p>{tool} 正文</p>")
         html = client.get("/stock/sh600019?focus=cycle").get_data(as_text=True)
         self.assertIn('src="/stock/sh600019/report/cycle?run=', html)     # 只有这一份报告
         self.assertNotIn('src="/stock/sh600019/report/quality', html)
         self.assertEqual(html.count('iframe class="report-frame"'), 1)
         # 三个标签都在，且当前那个带 on
-        for tool, label in (("top", "顶部 · 四因子"), ("quality", "企业质量初筛"),
+        for tool, label in (("quality", "企业质量初筛"),
+                            ("valuation", "估值与机构预期"),
                             ("cycle", "周期弹性初筛")):
             self.assertIn(f'href="/stock/sh600019?focus={tool}"', html)
             self.assertIn(label, html)
@@ -1985,7 +1960,7 @@ class TestStockReports(WebCase):
         self.assertIn('class="hero"', html)
 
     def test_report_route_404_when_row_has_no_report(self):
-        resp = self.client().get("/stock/sh600019/report/top")
+        resp = self.client().get("/stock/sh600019/report/quality")
         self.assertEqual(resp.status_code, 404)
 
     def test_report_route_unknown_tool_is_404(self):
@@ -2023,7 +1998,7 @@ class TestReadOnly(WebCase):
             conn.close()
         before = Path(self.db_path).stat()
         before_shared = Path(self.shared_path).stat()
-        for url in ("/review", "/top", "/extreme", "/extreme?q=600519",
+        for url in ("/review", "/valuation", "/extreme", "/extreme?q=600519",
                     "/stock/sh600019", "/stock/sh600019?focus=cycle"):
             client.get(url)
         after = Path(self.db_path).stat()
@@ -2035,11 +2010,11 @@ class TestReadOnly(WebCase):
         self.assertEqual(before_shared.st_mtime_ns, after_shared.st_mtime_ns)
 
     def test_missing_tool_does_not_break_page(self):
-        """只有选股结果时，周期/质量/顶部三页要各自给"还没有"的提示。"""
+        """只有选股结果时，周期/质量/估值三页要各自给"还没有"的提示。"""
         results_db.save("select", [{"symbol": "sh600019", "name": "宝钢股份"}],
                         "2026-11-13", argv="test", db=self.db_path)
         client = self.client(with_data=False)
-        for url in ("/cycle", "/quality", "/top"):
+        for url in ("/cycle", "/quality", "/valuation"):
             with self.subTest(url=url):
                 resp = client.get(url)
                 self.assertEqual(resp.status_code, 200)
@@ -2604,7 +2579,7 @@ class TestExclude(WebCase):
     这一条的语义值得钉死——它是**唯一会写 `results.db` 的入口**：
       * 写的只有 `excluded` 一张表，工具结果表一行都不能动；
       * 选股页必须留着那行（否则勾了就再也找不到取消的入口）；
-      * 周期 / 质量 / 顶部 / 综合评估是"不显示"，不是"变灰"。
+      * 周期 / 质量 / 估值 / 综合评估是"不显示"，不是"变灰"。
     """
 
     SYMBOL = "sh600019"
@@ -2631,10 +2606,10 @@ class TestExclude(WebCase):
         self.assertIn("已排除 <span id=\"select-excl\">1</span>", html)
 
     def test_other_pages_drop_the_stock(self):
-        """四个工具页 + 综合评估：这只票直接不出现（不是灰显）。"""
+        """其余工具页 + 综合评估：这只票直接不出现（不是灰显）。"""
         client = self.client()
         self._exclude(client)
-        for page in ("/cycle", "/quality", "/top", "/review"):
+        for page in ("/cycle", "/quality", "/valuation", "/review"):
             with self.subTest(page=page):
                 html = client.get(page).get_data(as_text=True)
                 self.assertNotIn(self.SYMBOL, html)
@@ -2645,7 +2620,7 @@ class TestExclude(WebCase):
         client = self.client()
         self._exclude(client)
         self.assertEqual(self._exclude(client, on=False).get_json()["n"], 0)
-        for page in ("/select", "/cycle", "/quality", "/top", "/review"):
+        for page in ("/select", "/cycle", "/quality", "/valuation", "/review"):
             with self.subTest(page=page):
                 self.assertIn(self.SYMBOL, client.get(page).get_data(as_text=True))
         from web import db as webdb
@@ -2703,7 +2678,7 @@ class TestFridayBatches(WebCase):
 
     def test_only_friday_is_listed(self):
         self._two_batches()
-        html = self.client(with_data=False).get("/batches").get_data(as_text=True)
+        html = self.client(with_data=False).get("/").get_data(as_text=True)
         self.assertIn("2026-11-13", html)
         self.assertNotIn("2026-11-11", html)
 
@@ -2728,7 +2703,7 @@ class TestFridayBatches(WebCase):
                 results_db.prune_test_batches(conn, apply=True)["runs"], 0)
         finally:
             conn.close()
-        html = self.client(with_data=False).get("/batches").get_data(as_text=True)
+        html = self.client(with_data=False).get("/").get_data(as_text=True)
         self.assertIn("2026-11-06", html)
 
     def test_prune_deletes_only_non_friday_batch(self):
@@ -2744,13 +2719,13 @@ class TestFridayBatches(WebCase):
 
             out = results_db.prune_test_batches(conn, apply=True)
             self.assertTrue(out["applied"])
-            self.assertEqual(out["runs"], 5)          # 五个工具各一次
+            self.assertEqual(out["runs"], 4)          # 四个工具各一次
             left = {r[0] for r in conn.execute(
                 "select target_date from run where kind='batch'").fetchall()}
             self.assertEqual(left, {"2026-11-13"})
             singles = conn.execute(
                 "select count(*) from run where kind='single'").fetchone()[0]
-            self.assertEqual(singles, 5)
+            self.assertEqual(singles, 4)
             # 再跑一次：没有可删的，不该报错也不该动周五那批
             self.assertEqual(results_db.prune_test_batches(conn, apply=True)["runs"], 0)
         finally:
@@ -2767,7 +2742,7 @@ class TestFridayBatches(WebCase):
             results_db.prune_test_batches(conn, apply=True)
             left = conn.execute(
                 "select count(*) from run where kind='csv'").fetchone()[0]
-            self.assertEqual(left, 5, "CSV 批次的五行结果应完整保留")
+            self.assertEqual(left, 4, "CSV 批次的四行结果应完整保留")
         finally:
             conn.close()
 
@@ -2791,7 +2766,7 @@ class TestBatchFollow(WebCase):
     def test_default_is_latest(self):
         client = self.client(with_data=False)
         self._two_batches()
-        for path in ("/select", "/quality", "/cycle", "/top", "/review"):
+        for path in ("/select", "/quality", "/cycle", "/valuation", "/review"):
             self.assertEqual(self._selected(client.get(path).get_data(as_text=True)),
                              "2026-11-27", path)
 
@@ -2801,7 +2776,7 @@ class TestBatchFollow(WebCase):
         resp = client.get("/select?date=2026-11-20")
         self.assertIn("batch_date=2026-11-20", resp.headers.get("Set-Cookie", ""))
         # 导航链接本身不带 ?date=：能停在 11-20 全靠 cookie
-        for path in ("/quality", "/cycle", "/top", "/review", "/select"):
+        for path in ("/quality", "/cycle", "/valuation", "/review", "/select"):
             html = client.get(path).get_data(as_text=True)
             self.assertEqual(self._selected(html), "2026-11-20", path)
 
@@ -2828,7 +2803,7 @@ class TestBatchFollow(WebCase):
         self.assertIn("batch_date=;", resp.headers.get("Set-Cookie", "").replace(
             "batch_date=; ", "batch_date=;"))
         # 清掉之后默认回到最新，不用再点一次
-        self.assertEqual(self._selected(client.get("/top").get_data(as_text=True)),
+        self.assertEqual(self._selected(client.get("/valuation").get_data(as_text=True)),
                          "2026-11-27")
 
     def test_stale_cookie_falls_back_to_latest(self):
@@ -3177,7 +3152,7 @@ class TestBatchNotes(WebCase):
     DATE = "2026-11-13"
 
     def test_column_replaces_completeness_and_runs(self):
-        html = self.client().get("/batches").get_data(as_text=True)
+        html = self.client().get("/").get_data(as_text=True)
         self.assertIn("<th>这批显示的行业重点</th>", html)
         self.assertNotIn(">完整度<", html)
         self.assertNotIn(">本批运行<", html)
@@ -3195,7 +3170,7 @@ class TestBatchNotes(WebCase):
         self.assertEqual(data["body"], body)
         self.assertEqual(resp.headers["Cache-Control"], "no-store")
 
-        html = client.get("/batches").get_data(as_text=True)
+        html = client.get("/").get_data(as_text=True)
         self.assertIn(body, html)
         self.assertIn("已保存", html)
 
@@ -3212,7 +3187,7 @@ class TestBatchNotes(WebCase):
         finally:
             conn.close()
         self.assertEqual(n, 0)
-        html = client.get("/batches").get_data(as_text=True)
+        html = client.get("/").get_data(as_text=True)
         self.assertNotIn("先写一句", html)
 
     def test_bad_batch_and_too_long_are_refused(self):
@@ -3230,7 +3205,7 @@ class TestBatchNotes(WebCase):
         import sqlite3
         client = self.client()
         before = Path(self.db_path).stat()
-        html = client.get("/batches").get_data(as_text=True)
+        html = client.get("/").get_data(as_text=True)
         self.assertIn("<th>这批显示的行业重点</th>", html)
         after = Path(self.db_path).stat()
         self.assertEqual(before.st_size, after.st_size)
@@ -3475,12 +3450,12 @@ class TestHistoryColumns(WebCase):
         webdb.config.shared_db = lambda explicit=None: Path(path)
         try:
             client = self.client()
-            batches = client.get("/batches").get_data(as_text=True)
+            batches = client.get("/").get_data(as_text=True)
             trend = client.get("/trend").get_data(as_text=True)
         finally:
             webdb.config.shared_db = old
             os.remove(path)
-        for html, name in ((batches, "/batches"), (trend, "/trend")):
+        for html, name in ((batches, "/"), (trend, "/trend")):
             with self.subTest(page=name):
                 self.assertIn(">沪深300</th>", html)
                 self.assertIn(">万得全A</th>", html)
@@ -3496,7 +3471,7 @@ class TestHistoryColumns(WebCase):
             store.save(conn, "2026-11-20", self.RESULT)
         finally:
             conn.close()
-        html = self.client().get("/batches").get_data(as_text=True)
+        html = self.client().get("/").get_data(as_text=True)
         self.assertIn(">温度</th>", html)
         self.assertIn(">万得全A</th>", html)
 

@@ -2,9 +2,9 @@
 
 为什么单独一个模块
 ------------------
-四个页面（周期 / 质量 / 顶部 / 评估）的胶囊都要"悬停看原因"，而原因来自**同一个
+三个页面（周期 / 质量 / 评估）的胶囊都要"悬停看原因"，而原因来自**同一个
 payload 的不同片段**（`cycle.detail.judge`、`quality.detail.q.groups`、
-`top.views_full`、评估页的加减分项）。拼文本要处理十几个可空字段和一串缩进，
+评估页的加减分项）。拼文本要处理十几个可空字段和一串缩进，
 写在 Jinja 里会变成一片 `{{ x or '—' }}`；写成函数还能单独测。
 
 三条规矩
@@ -348,96 +348,6 @@ def valuation(row: dict) -> dict:
             "reason_tone": _reason_tone(row.get("conclusion"))}
 
 
-# ---------------------------------------------------------------- 顶部四因子
-
-#: 四因子的 key → 列名。顺序就是页面上那四列的顺序。
-_TOP_FACTORS = (("momentum", "动量"), ("turnover", "换手"),
-                ("earnings", "业绩"), ("volume", "量价"))
-
-
-def _state_tail(text: str) -> str:
-    """`周期·高位` → `高位`。列头已经写着「周期位置」，不必再重复前缀。"""
-    for sep in ("·", "・", "|"):
-        if sep in text:
-            return text.split(sep, 1)[1]
-    return text
-
-
-def _view_text(view: dict | None, label: str, state_value) -> str:
-    """`views_full` 的一片 → 悬停文本：状态 + 一句话结论 + 指标 + 判定说明。"""
-    state = _txt(state_value)
-    if not view:
-        return _join([f"{label} · {state}", "",
-                      _MISSING.format("payload 里没有 views_full", "top")])
-    lines = [f"{_txt(view.get('title'), label)} · {_txt(view.get('state'), state)}"]
-    if view.get("subtitle"):
-        lines.append(_txt(view["subtitle"]))
-    if view.get("headline"):
-        lines.append(_txt(view["headline"]))
-    for key, value in _pairs(view.get("metrics")):
-        lines.append(f"· {key} {value}")
-    for block in view.get("blocks") or []:
-        if not isinstance(block, dict):
-            continue
-        head = _txt(block.get("title"))
-        sub = _txt(block.get("subtitle"), "")
-        results = "｜".join(f"{k} {val}" for k, val in _pairs(block.get("results")))
-        if results:
-            # 副标题自己常带括号（「单季营业收入（不是累计）」），用「·」分隔，
-            # 免得套成两层括号（营收（单季营业收入（不是累计）））。
-            lines.append(f"{head} · {sub}：{results}" if sub else f"{head}：{results}")
-    if view.get("note"):
-        lines.append("说明：" + _txt(view["note"]))
-    return _join(lines)
-
-
-def _top_cycle(row: dict, payload: dict) -> str:
-    """顶部页的「周期位置」格：位置 + 产能分位 + 毛利率波动 + 弹性。"""
-    state = _txt(row.get("cycle_state"), "")
-    info = (payload.get("extras") or {}).get("cycle") or {}
-    label = _state_tail(state)
-    if not info:
-        if not state:
-            return ""
-        return _join([f"周期位置：{label}", "",
-                      "这一行的 payload 里没有周期明细（extras.cycle 为空）"])
-    lines = [f"周期位置：{label or '—'}"]
-    if info.get("position_pct") is not None:
-        lines.append(f"产能周转率分位 {_num(info['position_pct'])}%"
-                     "（< 40% 低位 · > 60% 高位）")
-    wave = []
-    if info.get("gm_std") is not None:
-        wave.append(f"σ {_num(info['gm_std'], 2)}pp")
-    if info.get("gm_cv") is not None:
-        wave.append(f"CV {_num(info['gm_cv'])}%")
-    if info.get("gm_median") is not None:
-        wave.append(f"中位 {_num(info['gm_median'])}%")
-    if wave:
-        lines.append("毛利率波动：" + " · ".join(wave)
-                     + (f"（{info['quarters']} 个季度）" if info.get("quarters") else ""))
-    if info.get("elastic_label"):
-        lines.append(f"盈利弹性：{_txt(info.get('elastic_label'))}"
-                     + (f"（比值 {_num(info['elastic'], 2)}×）"
-                        if info.get("elastic") is not None else ""))
-    lines.append("这一格只是位置背景，不参与四因子结论，也不合并成一个总分")
-    return _join(lines)
-
-
-def top(row: dict) -> dict:
-    """顶部行 → `{momentum, turnover, earnings, volume, cycle}`。"""
-    payload = inner(row) or {}
-    views = [v for v in (payload.get("views_full") or []) if isinstance(v, dict)]
-    by_key = {str(v.get("key") or ""): v for v in views}
-    states = {"momentum": row.get("momentum_state"),
-              "turnover": row.get("turnover_state"),
-              "earnings": row.get("earnings_state"),
-              "volume": row.get("volume_state")}
-    out = {key: _view_text(by_key.get(key), label, states.get(key))
-           for key, label in _TOP_FACTORS}
-    out["cycle"] = _top_cycle(row, payload)
-    return out
-
-
 # ---------------------------------------------------------------- 综合评估
 
 
@@ -689,9 +599,6 @@ _HIGHLIGHT_HEAD = {
     "value": "估值分位低",
     "cycle": "周期低位",
     "elastic": "盈利弹性",
-    "upside": "目标价空间",
-    "earnings": "业绩因子",
-    "volume": "量价因子",
     "sec2": "第二节有信号",
     "stars": "选股星级",
 }
@@ -706,7 +613,6 @@ def highlight(key: str, item: dict) -> str:
     key = str(key or "")
     head = _HIGHLIGHT_HEAD.get(key, "加分项")
     cyc = item.get("cycle") or {}
-    top = item.get("top") or {}
     sel = item.get("select") or {}
 
     if key == "moat":
@@ -740,20 +646,6 @@ def highlight(key: str, item: dict) -> str:
             bits.append("非周期股的强弹性只说明固定成本占比高（经营杠杆），"
                         "不是「周期反转时利润弹得快」——所以标「·存疑」")
         return _join(bits)
-    if key == "upside":
-        upside = None if top.get("upside") is None else float(top["upside"]) * 100
-        bits = [f"{head}：{_signed(upside, 0, '%')}"
-                "（机构目标价 ÷ 现价 − 1）"]
-        bits.append("只做提示，不参与赔率分；因为机构覆盖不全，放进总分会让没覆盖的票吃亏")
-        return _join(bits)
-    if key == "earnings":
-        return _join([f"{head}：{_txt(top.get('earnings'))}",
-                      "顶部判断的业绩因子是按单季归母净利润的同比 / 环比加速度判的，"
-                      "和成长股门槛里的「扣非」不是同一个数"])
-    if key == "volume":
-        return _join([f"{head}：{_txt(top.get('volume'))}",
-                      "看 5 日 / 20 日均量比与 5 日振幅，"
-                      "同样放量在「高位」与「非高位」含义相反"])
     if key == "sec2":
         return _join([f"{head}",
                       "质量工具第二节（风险检查）里有命中项，结论因此降了一档",

@@ -85,9 +85,9 @@ class SaveAndReadTest(unittest.TestCase):
         """一行写不进去只能少一行，不能让整批结果丢失。"""
         rows = [{"symbol": "sh600519", "name": "茅台"},
                 {"symbol": None, "name": "无代码"}]      # primary key 不能为空
-        run_id = results.save("top", rows, "2026-11-13", db=self.db)
+        run_id = results.save("quality", rows, "2026-11-13", db=self.db)
         self.assertGreater(run_id, 0)
-        got = results.latest("top", db=self.db)
+        got = results.latest("quality", db=self.db)
         self.assertEqual([r["symbol"] for r in got], ["sh600519"])
 
     def test_save_into_unwritable_dir_only_warns(self):
@@ -120,13 +120,13 @@ class KindTest(unittest.TestCase):
         self.assertEqual(self._kinds(), ["batch"])
 
     def test_single_is_recorded(self):
-        results.save("top", [{"code": "600519"}], "2026-11-13", db=self.db,
+        results.save("quality", [{"symbol": "600519"}], "2026-11-13", db=self.db,
                      kind="single")
         self.assertEqual(self._kinds(), ["single"])
 
     def test_unknown_kind_is_rejected(self):
         with self.assertRaises(ValueError):
-            results.save("top", [{"code": "600519"}], "2026-11-13", db=self.db,
+            results.save("quality", [{"symbol": "600519"}], "2026-11-13", db=self.db,
                          kind="weekly")
 
     def test_fail_count_is_recorded(self):
@@ -230,9 +230,9 @@ class IncrementalTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_two_runs_are_both_kept(self):
-        r1 = results.save("top", [{"code": "600019", "pos250": -0.21}],
+        r1 = results.save("quality", [{"symbol": "600019", "q": 50.0}],
                           "2026-11-13", db=self.db)
-        r2 = results.save("top", [{"code": "600019", "pos250": -0.19}],
+        r2 = results.save("quality", [{"symbol": "600019", "q": 60.0}],
                           "2026-11-13", db=self.db)
         self.assertNotEqual(r1, r2)
         conn = results.connect(self.db)
@@ -240,16 +240,16 @@ class IncrementalTest(unittest.TestCase):
             self.assertEqual(
                 conn.execute("select count(*) from run").fetchone()[0], 2)
             self.assertEqual(
-                conn.execute("select count(*) from top_result").fetchone()[0], 2,
+                conn.execute("select count(*) from quality_result").fetchone()[0], 2,
                 "同一只票跑两次要留两条，别 upsert 掉")
             rows = conn.execute(
-                "select run_id, pos250 from top_result order by run_id").fetchall()
+                "select run_id, q from quality_result order by run_id").fetchall()
         finally:
             conn.close()
         self.assertEqual([x[0] for x in rows], [r1, r2])
         # 读的时候取最新那一次（看板默认行为），旧的那条仍在库里
-        latest = results.latest("top", db=self.db)
-        self.assertAlmostEqual(latest[0]["pos250"], -0.19)
+        latest = results.latest("quality", db=self.db)
+        self.assertAlmostEqual(latest[0]["q"], 60.0)
 
     def test_new_batch_does_not_touch_old_batch(self):
         results.save("select", [{"symbol": "600019"}], "2026-11-06", db=self.db)
@@ -263,57 +263,22 @@ class IncrementalTest(unittest.TestCase):
                                                      db=self.db)], ["sz000001"])
 
     def test_rows_are_counted_across_tables(self):
-        """五张结果表各自累加，run 表是它们的总账。"""
+        """四张结果表各自累加，run 表是它们的总账。"""
         for tool, row in (("select", {"symbol": "600019"}),
                           ("cycle", {"symbol": "600019", "is_cycle": True}),
                           ("quality", {"symbol": "600019", "q": 54.4}),
-                          ("top", {"code": "600019", "pos250": -0.21})):
+                          ("valuation", {"symbol": "600019", "v": 60.0})):
             results.save(tool, [row], "2026-11-13", db=self.db)
         conn = results.connect(self.db)
         try:
             n_run = conn.execute("select count(*) from run").fetchone()[0]
             counts = {t: conn.execute(f"select count(*) from {t}_result")
-                      .fetchone()[0] for t in ("select", "cycle", "quality", "top")}
+                      .fetchone()[0] for t in ("select", "cycle", "quality",
+                                               "valuation")}
         finally:
             conn.close()
         self.assertEqual(n_run, 4)
         self.assertEqual(counts, {t: 1 for t in counts})
-
-
-class TopRowMappingTest(unittest.TestCase):
-    """顶部判断的 views 有两种形态（单只的 dict / 批量的元组），都要能落库。"""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.db = Path(self.tmp.name) / "results.db"
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def _row(self, views):
-        return {"code": "sh600019", "name": "宝钢股份", "close": 6.18,
-                "pos250": -0.21, "days_since_high": 12, "views": views,
-                "extras": {"valuation": {"metrics": {"pe": {"percentile": 79.2}}},
-                           "consensus": {"upside": 0.21}}}
-
-    def test_tuple_views_from_batch(self):
-        results.save("top", [self._row([("动量", "低位·走平"), ("换手", "偏低"),
-                                        ("业绩", "减速"), ("量价", "未触发"),
-                                        ("周期位置", "周期·高位")])],
-                     "2026-11-13", db=self.db)
-        got = results.latest("top", db=self.db)[0]
-        self.assertEqual(got["momentum_state"], "低位·走平")
-        self.assertEqual(got["cycle_state"], "周期·高位")
-        self.assertAlmostEqual(got["pe_pct"], 79.2)
-        self.assertAlmostEqual(got["target_upside"], 0.21)
-
-    def test_dict_views_from_single(self):
-        results.save("top", [self._row([{"key": "momentum", "title": "动量",
-                                         "state": "高位·过热"}])],
-                     "2026-11-13", db=self.db)
-        got = results.latest("top", db=self.db)[0]
-        self.assertEqual(got["momentum_state"], "高位·过热")
-        self.assertIsNone(got["cycle_state"])
 
 
 class DedupeTest(unittest.TestCase):
@@ -395,7 +360,7 @@ class DedupeTest(unittest.TestCase):
 
     def test_different_dates_are_untouched(self):
         for day in ("2026-11-06", "2026-11-13", "2026-11-20"):
-            results.save("top", [{"symbol": "sh600519"}], day, db=self.db)
+            results.save("cycle", [{"symbol": "sh600519"}], day, db=self.db)
         conn = self._conn()
         try:
             self.assertEqual(results.dedupe(conn, apply=True)["drop_runs"], 0)

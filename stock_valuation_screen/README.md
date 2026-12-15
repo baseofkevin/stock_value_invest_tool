@@ -36,8 +36,8 @@ python3 valuation_report.py --from-select 2026-11-13
 python3 valuation_report.py --csv 我的持仓.csv
 ```
 
-从仓库根跑统一入口（单只 / CSV 推荐 `./run.py tools`：周期 → 质量 → 估值 → 顶部
-一次跑完，四个工具共用基准日）：
+从仓库根跑统一入口（单只 / CSV 推荐 `./run.py tools`：周期 → 质量 → 估值
+一次跑完，三个工具共用基准日）：
 
 ```bash
 ./run.py valuation --stock 600519
@@ -132,7 +132,7 @@ V 缺失 → 「数据不足，不下结论」；金融股 → 「金融股不�
 
 第一节第 5 小节「股价在过去几年区间位置」会写当前价在历史最高—最低区间中的位置。口径（2026-12-08 与需求方确认）：
 
-- 价格用**不复权 raw**，与 `stock_kline_screen` / `stock_judge_top` 一致；
+- 价格用**不复权 raw**，与 `stock_kline_screen` 一致；
 - 最高/最低取日 K 的 `high` / `low`，窗口最多 10 年；
 - 判定「当前价是否落在区间下三分之一」：
 

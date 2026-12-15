@@ -116,7 +116,7 @@ class SelectCountTest(unittest.TestCase):
 
 
 class AllFlowTest(unittest.TestCase):
-    """`cmd_all` 的接线：五步都跑到、顺序对、默认不起看板。
+    """`cmd_all` 的接线：各步都跑到、顺序对、默认不起看板。
 
     真跑一遍要三十多分钟还会打上游，所以这里把各个 step 换成假的，
     只验"谁被调用、以什么参数、先后顺序"——这几种错（漏一步、顺序乱、
@@ -124,7 +124,7 @@ class AllFlowTest(unittest.TestCase):
     """
 
     def setUp(self):
-        """给每个用例一个临时结果库：judge_step 要读 run 台账。"""
+        """给每个用例一个临时结果库，避免写进真实运行台账。"""
         import os
         import tempfile
         self.tmp_db = tempfile.mkdtemp(prefix="run-all-")
@@ -158,13 +158,13 @@ class AllFlowTest(unittest.TestCase):
 
         patch = {name: fake(name) for name in
                  ("step_select", "step_warm_finance", "step_cycle", "step_quality",
-                  "step_valuation", "step_top", "step_trend", "step_web")}
+                  "step_valuation", "step_trend", "step_web")}
         originals = {k: getattr(run, k) for k in patch}
         namespace = dict(
             date="2026-11-13", no_calendar=True, select_args=[], cycle_args=[],
-            quality_args=[], valuation_args=[], top_args=[], top_workers=2,
+            quality_args=[], valuation_args=[],
             skip_cycle=False, skip_quality=False, skip_valuation=False,
-            skip_top=False, skip_trend=False,
+            skip_trend=False,
             trend_args=[], keep_going=False, strict=False,
             web=False, host="127.0.0.1", port=5000)
         namespace.update(over)
@@ -183,12 +183,11 @@ class AllFlowTest(unittest.TestCase):
                 tee.close()
         return rc, [c[0] for c in calls], calls
 
-    def test_five_steps_in_order(self):
+    def test_all_steps_in_order(self):
         rc, names, _ = self._run()
         self.assertEqual(rc, 0)
         self.assertEqual(names, ["step_select", "step_warm_finance", "step_cycle",
-                                 "step_quality", "step_valuation", "step_top",
-                                 "step_trend"])
+                                 "step_quality", "step_valuation", "step_trend"])
         self.assertNotIn("step_web", names, "all 默认不再起看板")
 
     def test_finance_is_warmed_before_cycle(self):
@@ -203,12 +202,6 @@ class AllFlowTest(unittest.TestCase):
         rc, names, _ = self._run()
         self.assertEqual(rc, 0)
         self.assertIn("step_cycle", names)
-
-    def test_top_is_batch_mode(self):
-        """全流程里的顶部判断走批量（读库里的名单），不是单只。"""
-        _rc, _names, calls = self._run()
-        top = dict((c[0], c) for c in calls)["step_top"]
-        self.assertEqual(top[2].get("csv_path"), "results")
 
     def test_trend_failure_is_not_fatal(self):
         """大势算不成（上游挂/三条都空）只影响横幅，不改整条流程的退出码。"""
@@ -239,12 +232,12 @@ class AllFlowTest(unittest.TestCase):
         """个别票上游缺数据导致退出码 1，但只要写进了行，就该继续往下跑。
 
         2026-11-15 的真实场景：周期弹性 35 只成功、3 只「利润表为空」，
-        退出码 1，整条流程停在第二步，质量和顶部再也没跑。
+        退出码 1，整条流程停在第二步，质量和估值再也没跑。
         """
         self._fake_run(kind="batch", n_ok=35, n_fail=3)
         rc, names, _ = self._run(cycle_rc=1)
         self.assertEqual(rc, 0)
-        self.assertIn("step_top", names, "该继续走到顶部判断")
+        self.assertIn("step_valuation", names, "该继续走到估值")
 
     def test_zero_output_stops(self):
         """一只都没成功（名单对不上/库被锁）必须停，别产出缺腿的结果。"""
@@ -462,26 +455,26 @@ class SummaryTest(unittest.TestCase):
 class ParserTest(unittest.TestCase):
     def test_subcommands_exist(self) -> None:
         p = run.build_parser()
-        for name in ("all", "weekly", "tools", "select", "cycle", "quality", "top",
+        for name in ("all", "weekly", "tools", "select", "cycle", "quality",
                      "getextreme", "gettrend", "backup", "runweb"):
             self.assertIn(name, p._subparsers._group_actions[0].choices)
 
-    def test_help_shows_tools_not_the_four_single_commands(self) -> None:
-        """单只/CSV 的正规入口是 `tools`；四条单工具命令不再露在帮助里。
+    def test_help_shows_tools_not_the_three_single_commands(self) -> None:
+        """单只/CSV 的正规入口是 `tools`；三条单工具命令不再露在帮助里。
 
-        2026-12-13 合并：同一个代码以前要抄四遍，还容易把估值排到质量前面
+        2026-12-13 合并：同一个代码以前要抄三遍，还容易把估值排到质量前面
         （估值读质量的 Q 分）。命令本体仍然可用——脚本、补批量、旧习惯还指着它们。
         """
         text = run.build_parser().format_help()
         self.assertIn("./run.py tools --stock", text)
-        self.assertIn("四件套", text)
+        self.assertIn("三件套", text)
         for gone in ("只跑周期弹性", "只跑质量初筛", "只跑估值与机构预期",
                      "./run.py cycle   --stock", "./run.py quality --stock"):
             self.assertNotIn(gone, text)
         self.assertIn("超级成长（stock_super_growth）：按财报季扫全市场", text)
         self.assertNotIn("getfinancial (growth)", text)
         choices = run.build_parser()._subparsers._group_actions[0].choices
-        for name in ("cycle", "quality", "valuation", "top"):
+        for name in ("cycle", "quality", "valuation"):
             self.assertIn(name, choices)           # 隐藏 ≠ 删除
 
     def test_tools_accepts_stock_csv_and_common_flags(self) -> None:
@@ -491,8 +484,6 @@ class ParserTest(unittest.TestCase):
         self.assertEqual((a.stock, a.csv, a.workers, a.retries, a.force),
                          ("605080", None, 2, 0, True))
         self.assertEqual(a.extra, [])
-        b = p.parse_args(["four", "--csv", "x.csv"])   # `four` 是别名
-        self.assertEqual((b.cmd, b.csv), ("four", "x.csv"))
 
     def test_growth_is_an_alias_of_getfinancial(self) -> None:
         """`./run.py growth` 是 `getfinancial` 的别名；分发要按真名走。
@@ -583,13 +574,11 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(run._CMD_RENAMES.get("extreme"), "getextreme")
 
     def test_all_is_full_pipeline(self) -> None:
-        """全流程 = 日历 → 选股 → 周期 → 质量 → 顶部 → 大势，默认不含看板。"""
+        """全流程 = 日历 → 选股 → 周期 → 质量 → 估值 → 大势，默认不含看板。"""
         a = run.build_parser().parse_args(["all"])
         self.assertEqual(a.cycle_args, "--workers 2")
         self.assertEqual(a.quality_args, "--workers 2")
-        self.assertEqual(a.top_workers, 4)
         self.assertFalse(a.web, "默认不起看板")
-        self.assertFalse(a.skip_top)
         self.assertEqual(a.port, 5000)
 
     def test_all_web_is_opt_in(self) -> None:
@@ -602,7 +591,7 @@ class ParserTest(unittest.TestCase):
         """照着源码里的调用顺序核对，别让某一步被后来的人悄悄删掉。"""
         import inspect
         src = inspect.getsource(run.cmd_all)
-        order = ["step_select", "step_cycle", "step_quality", "step_top",
+        order = ["step_select", "step_cycle", "step_quality", "step_valuation",
                  "step_trend"]
         positions = [src.index(name) for name in order]
         self.assertEqual(positions, sorted(positions), "步骤顺序变了：应从小到大")
@@ -641,7 +630,7 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(run._tail_after(["menu"], "menu"), [])
 
     def test_help_lists_csv_example_via_tools(self) -> None:
-        """`-h` 里要能直接抄到四件套的 --csv 用法（四条单工具命令已从帮助隐去）。"""
+        """`-h` 里要能直接抄到三件套的 --csv 用法（三条单工具命令已从帮助隐去）。"""
         text = run.build_parser().format_help()
         self.assertIn("./run.py tools --csv", text)
         self.assertIn("--workers 2 --retries 0", text)
@@ -652,19 +641,6 @@ class ParserTest(unittest.TestCase):
                       choices["quality"].format_help())
         self.assertIn("--csv ~/MyData/选股_2026-11-06.csv --workers 4",
                       choices["cycle"].format_help())
-        self.assertIn("./run.py top --csv ~/MyData/持仓.csv",
-                      choices["top"].format_help())
-
-    def test_top_accepts_code_or_csv(self) -> None:
-        """top 三种用法：单只/多只代码、--csv、--from-select。"""
-        p = run.build_parser()
-        self.assertEqual(p.parse_args(["top", "600519"]).codes, ["600519"])
-        self.assertEqual(p.parse_args(["top", "600519", "000001"]).codes,
-                         ["600519", "000001"])
-        self.assertEqual(p.parse_args(["top", "--csv", "x.csv"]).csv, "x.csv")
-        self.assertTrue(p.parse_args(["top", "--from-select"]).from_select)
-        self.assertTrue(p.parse_args(["top", "--refresh"]).refresh)
-        self.assertEqual(p.parse_args(["top"]).codes, [])   # 运行时再报错
 
     def test_cycle_and_quality_accept_csv(self) -> None:
         """`--csv` 必须由 argparse 吃下：否则它会被透传到 extra 末尾，
@@ -706,42 +682,6 @@ class ParserTest(unittest.TestCase):
         self.assertEqual(calls[1][1:], ["cycle_report.py", "--csv", "x.csv"])
         for argv in calls:
             self.assertNotIn("--from-select", argv)
-
-    def test_top_csv_is_forwarded_not_turned_into_from_select(self) -> None:
-        """`top --csv` 必须把 CSV 交给 stock_judge_top，不能静默改跑库里名单。"""
-        calls = []
-        orig = run.run_step
-
-        def fake(tee, title, argv, cwd, **kw):
-            calls.append(list(argv))
-            return 0, 0
-
-        run.run_step = fake
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                csv = Path(tmp) / "持仓.csv"
-                csv.write_text("代码\n600019\n", encoding="utf-8")
-                run.step_top(type("T", (), {"verbose": False})(),
-                             "2026-11-13", [], [], csv_path=csv)
-        finally:
-            run.run_step = orig
-        self.assertIn("--csv", calls[0])
-        self.assertEqual(calls[0][calls[0].index("--csv") + 1], str(csv))
-        self.assertNotIn("--from-select", calls[0])
-
-    def test_top_without_anything_is_rejected_at_runtime(self) -> None:
-        """`top` 什么也不给时由 step_top 拦下（返回 2），不是靠 argparse。"""
-        import io
-        import tempfile
-        from contextlib import redirect_stdout
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tee = run.Tee(Path(tmp) / "t.log")
-            try:
-                with redirect_stdout(io.StringIO()):
-                    self.assertEqual(run.step_top(tee, "2026-11-13", [], []), 2)
-            finally:
-                tee.close()
 
     def test_weekly_defaults(self) -> None:
         a = run.build_parser().parse_args(["weekly"])
@@ -895,15 +835,15 @@ class BackupEndToEndTest(unittest.TestCase):
 
 
 class ToolsCommandTest(unittest.TestCase):
-    """`./run.py tools`：四件套一次跑完（2026-12-13 合并 cycle/quality/valuation/top）。
+    """`./run.py tools`：三件套一次跑完（2026-12-13 合并 cycle/quality/valuation）。
 
     要盯住三件事，都是"合并"最容易合并坏的地方：
 
-    1. **顺序**：周期 → 质量 → 估值 → 顶部。估值读质量算好的 Q 分，顺序反了
+    1. **顺序**：周期 → 质量 → 估值。估值读质量算好的 Q 分，顺序反了
        结论就是「数据不足」，而退出码还是 0（静默错）。
     2. **参数只翻一份**：`--workers/--retries/--force` 由 `_tool_args()` 统一翻，
-       四个步骤拿到同一份，不会出现"三个改了、一个漏了"。
-    3. **失败不拦后面**：一只票质量算不出来，估值/顶部照样跑，最后按非零码返回。
+       三个步骤拿到同一份，不会出现"两个改了、一个漏了"。
+    3. **失败不拦后面**：一只票质量算不出来，估值照样跑，最后按非零码返回。
     """
 
     class _FakeTee:
@@ -912,7 +852,7 @@ class ToolsCommandTest(unittest.TestCase):
         def alert(self, *_a, **_k): pass
         def close(self): pass
 
-    def _run(self, argv, rcs=(0, 0, 0, 0)):
+    def _run(self, argv, rcs=(0, 0, 0)):
         from unittest import mock
 
         calls = []
@@ -926,7 +866,6 @@ class ToolsCommandTest(unittest.TestCase):
         with mock.patch.object(run, "step_cycle", maker("cycle")), \
                 mock.patch.object(run, "step_quality", maker("quality")), \
                 mock.patch.object(run, "step_valuation", maker("valuation")), \
-                mock.patch.object(run, "step_top", maker("top")), \
                 mock.patch.object(run, "ensure_calendar",
                                   lambda *a, **k: ("2026-12-12", 0)), \
                 mock.patch.object(run, "Tee", lambda *a, **k: self._FakeTee()), \
@@ -934,22 +873,19 @@ class ToolsCommandTest(unittest.TestCase):
             rc = run.main(argv)
         return rc, calls
 
-    def test_stock_mode_runs_four_steps_in_order(self) -> None:
+    def test_stock_mode_runs_three_steps_in_order(self) -> None:
         rc, calls = self._run(["tools", "--stock", "605080",
                                "--workers", "2", "--retries", "0"])
         self.assertEqual(rc, 0)
         self.assertEqual([c[0] for c in calls],
-                         ["cycle", "quality", "valuation", "top"])
-        for name, a, k in calls[:3]:
+                         ["cycle", "quality", "valuation"])
+        for name, a, k in calls:
             with self.subTest(step=name):
                 self.assertEqual(a[3], "605080")            # stock
                 self.assertIsNone(k["csv_path"])
                 self.assertEqual(k["tool_args"], ["--workers", "2", "--retries", "0"])
-        _name, a, k = calls[3]
-        self.assertEqual(a[2], ["605080"])                  # top 的 codes
-        self.assertEqual(k["workers"], 2)
 
-    def test_csv_mode_forwards_the_same_list_to_all_four(self) -> None:
+    def test_csv_mode_forwards_the_same_list_to_all_three(self) -> None:
         import os
         import tempfile
 
@@ -961,23 +897,19 @@ class ToolsCommandTest(unittest.TestCase):
             os.unlink(path)
         self.assertEqual(rc, 0)
         self.assertEqual([c[0] for c in calls],
-                         ["cycle", "quality", "valuation", "top"])
-        for name, a, k in calls[:3]:
+                         ["cycle", "quality", "valuation"])
+        for name, a, k in calls:
             with self.subTest(step=name):
                 self.assertEqual(str(k["csv_path"]), path)
                 self.assertIsNone(a[3])                     # 不是单只模式
                 self.assertEqual(k["tool_args"], ["--workers", "3"])
-        _name, a, k = calls[3]
-        self.assertEqual(a[2], [])                          # top 走 csv，不是 codes
-        self.assertEqual(str(k["csv_path"]), path)
-        self.assertEqual(k["workers"], 3)
 
     def test_failure_does_not_stop_later_steps(self) -> None:
-        """质量失败不该拦估值/顶部：一只票缺财报不该让整条命令只剩一半结果。"""
-        rc, calls = self._run(["tools", "--stock", "605080"], rcs=(0, 1, 0, 0))
+        """质量失败不该拦估值：一只票缺财报不该让整条命令只剩一半结果。"""
+        rc, calls = self._run(["tools", "--stock", "605080"], rcs=(0, 1, 0))
         self.assertEqual(rc, 1)
         self.assertEqual([c[0] for c in calls],
-                         ["cycle", "quality", "valuation", "top"])
+                         ["cycle", "quality", "valuation"])
 
     def test_needs_stock_or_csv_before_touching_calendar(self) -> None:
         """少给 --stock/--csv 要在碰日历（会打上游）之前就报错。"""
@@ -992,8 +924,8 @@ class ToolsCommandTest(unittest.TestCase):
         cal.assert_not_called()
 
     def test_stock_mode_forwards_each_tool_its_own_flag(self) -> None:
-        """四个工具认的单只开关不一样（--stock / --stock-code / 位置参数），
-        合并命令要各转各的，不能拿一个 `--stock` 套四家。"""
+        """三个工具认的单只开关不一样（--stock / --stock-code），
+        合并命令要各转各的，不能拿一个 `--stock` 套三家。"""
         from unittest import mock
 
         argvs = []
@@ -1015,12 +947,10 @@ class ToolsCommandTest(unittest.TestCase):
                 type("T", (), {"line": lambda *a, **k: None,
                                "alert": lambda *a, **k: None})())
         self.assertEqual(rc, 0)
-        self.assertEqual(len(argvs), 4)
+        self.assertEqual(len(argvs), 3)
         self.assertIn("cycle_report.py", argvs[0][1])
         self.assertEqual(argvs[0][2:4], ["--stock", "605080"])
         self.assertIn("stock_report.py", argvs[1][1])
         self.assertEqual(argvs[1][2:4], ["--stock-code", "605080"])
         self.assertIn("valuation_report.py", argvs[2][1])
         self.assertEqual(argvs[2][2:4], ["--stock-code", "605080"])
-        self.assertIn("stock_judge_top", " ".join(argvs[3]))
-        self.assertIn("605080", argvs[3])

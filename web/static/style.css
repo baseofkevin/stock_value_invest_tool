@@ -367,7 +367,7 @@ table.grid tr.dim td{opacity:.55}
 /* 单股区间曲线：与上面的卡片留一点距离，别让图表贴着数字。 */
 .hist-chart{margin:0 0 18px}
 .hist-chart .canvas-wrap{height:330px}
-/* 横向长条图（顶部/周期）每只一行，高度得跟着行数走：
+/* 横向长条图每只一行，高度得跟着行数走：
    rows = 20 只，rows-lg = 30 只上下，别让标签被挤掉。 */
 .chart-box.rows .canvas-wrap{height:430px}
 .chart-box.rows-lg .canvas-wrap{height:640px}
@@ -751,7 +751,7 @@ table.grid td .quote-link{white-space:nowrap;font-size:12px}
 }
 
 /* ---------------------------------------------------------------- 大势横幅 */
-/* /batches 顶部那块：三张卡并排，每张底下一条分位条。
+/* 首页顶部那块：三张卡并排，每张底下一条分位条。
    刻意不做成图表——它只是"今天大概在什么位置"的背景板，看数就够了；
    要连成线看变化，展开下面那张近 8 周的小表。 */
 .regime{margin-bottom:22px}

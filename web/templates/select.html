@@ -49,7 +49,7 @@
   <p class="sub">星级 = 池内换手分位的档位。
     图表上框选散点，或点击行业横条、市值柱子，可只看对应的股票。</p>
   <p class="sub">名称后面勾<b>「排除」</b>＝ 这只票在本页变灰、三张图和计数都不再算它，
-    同时周期 / 质量 / 顶部 / 评估四个页面也不再显示它；取消勾选即刻恢复。</p>
+    同时周期 / 质量 / 估值 / 评估四个页面也不再显示它；取消勾选即刻恢复。</p>
   <div class="select-filter" id="select-filter" hidden>
     <span id="select-filter-text"></span>
     <button type="button" id="select-filter-clear">显示全部</button>
@@ -68,7 +68,7 @@
       <tbody>
         {% for r in rows %}
         {# 被排除的票**留在这一页**（灰显、勾选框还能点），只是不画进图、
-           不进计数；其余四个页面由 app.py 的 `_drop_excluded()` 直接滤掉。 #}
+           不进计数；其余页面由 app.py 的 `_drop_excluded()` 直接滤掉。 #}
         {% set is_ex = r.symbol in excluded %}
         <tr class="stock-row{{ ' excluded' if is_ex }}"
             data-symbol="{{ r.symbol }}"
@@ -80,7 +80,7 @@
             data-mcap="{{ r.market_cap_yi if r.market_cap_yi is not none else '' }}">
           <td class="code">{{ r.symbol }}</td>
           <td class="name"><a href="/stock/{{ r.symbol }}">{{ r.name or '—' }}</a>
-            <label class="excl" title="勾上后这只票在本页灰显，周期 / 质量 / 顶部 / 评估都不再显示它">
+            <label class="excl" title="勾上后这只票在本页灰显，周期 / 质量 / 估值 / 评估都不再显示它">
               <input type="checkbox" class="excl-box"
                      data-symbol="{{ r.symbol }}"
                      data-name="{{ r.name or r.symbol }}"{{ ' checked' if is_ex }}>
