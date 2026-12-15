@@ -927,6 +927,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             abort(404, description=f"没有 {period} 这一季的扫描结果（先跑 "
                                    f"./run.py getfinancial --period {period}）")
         rows = db.growth_rows(period, app.config["DB_PATH"])
+        industry_counts = db.growth_industry_counts(period,
+                                                   app.config["DB_PATH"])
+        note_industry_counts = db.growth_note_industry_counts(
+            period, app.config["DB_PATH"])
         marks = db.researched_map(app.config["DB_PATH"])
         # 名字能不能点：同一只票在评估全表（含历史批次）里出现过才给链接。
         # 排除名单是全局的，评估页会滤掉；这里跟着滤，免得点过去找不到行。
@@ -941,7 +945,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             r["review_date"] = (None if r["symbol"] in excl
                                 else review_dates.get(r["symbol"]))
         return render_template("growth.html", seasons=seasons, period=period,
-                               stat=stat, rows=rows, note_max=NOTE_MAX,
+                               stat=stat, rows=rows,
+                               industry_counts=industry_counts,
+                               note_industry_counts=note_industry_counts,
+                               note_max=NOTE_MAX,
                                mv_max=growth_config.MV_YI_MAX)
 
     @app.route("/growth")
@@ -957,7 +964,9 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         seasons = db.growth_seasons(app.config["DB_PATH"])
         if not seasons:
             return render_template("growth.html", seasons=[], period=None,
-                                   stat=None, rows=[], note_max=NOTE_MAX,
+                                   stat=None, rows=[], industry_counts=[],
+                                   note_industry_counts=[],
+                                   note_max=NOTE_MAX,
                                    mv_max=growth_config.MV_YI_MAX)
         return _growth_page(seasons[0]["period"], seasons)
 

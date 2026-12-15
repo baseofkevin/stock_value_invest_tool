@@ -1029,6 +1029,75 @@ td[data-tip]:hover .num-tip{border-bottom-color:#0f766e}
 .season-pill.on{border-color:var(--teal);background:var(--ok-bg);box-shadow:0 6px 18px rgba(15,118,110,.10)}
 .season-pill.on b{color:var(--teal)}
 
+/* 行业分布柱图：与下方名单联动。图框固定高度、行业多时在框内滚，
+   柱子按只数从高到低，点一根只看该行业——所以它挨着名单、不另起一页。 */
+.growth-chart-grid{
+  display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);
+  gap:14px;align-items:stretch;margin:16px 0 18px;
+}
+.growth-chart-grid .growth-industry{margin:0;min-width:0}
+.growth-industry{
+  margin:16px 0 18px;padding:14px 16px 10px;
+  border:1px solid #d9e9e8;border-radius:14px;
+  background:
+    radial-gradient(900px 220px at 100% 0%,rgba(20,184,166,.08),transparent 65%),
+    linear-gradient(180deg,#fbfefe,#f7fbfa);
+}
+.growth-industry-notes{
+  display:flex;flex-direction:column;border-color:#f0e2ce;
+  background:
+    radial-gradient(900px 220px at 100% 0%,rgba(245,158,11,.09),transparent 65%),
+    linear-gradient(180deg,#fffdf8,#fdf9f1);
+}
+.growth-industry-notes .growth-industry-wrap{
+  border-top-color:#f1e3cf;border-bottom-color:#f1e3cf;
+}
+.growth-industry-notes .growth-industry-top{border-color:#fde7c6;color:#b45309}
+.growth-industry-notes .growth-industry-top em{color:#b45309}
+.growth-industry-empty{
+  flex:1;min-height:260px;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:6px;padding:18px;
+  border:1px dashed #ead9bf;border-radius:12px;text-align:center;
+  color:#92400e;background:rgba(255,255,255,.45);
+}
+.growth-industry-empty b{font-size:13px}
+.growth-industry-empty span{font-size:11.5px;color:#8a6a42;line-height:1.65}
+.growth-industry-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:10px}
+.growth-industry-head>div:first-child{min-width:0}
+.growth-industry h3{font-size:13px;margin:0 0 2px}
+.growth-industry .sub{margin:0;font-size:11.5px;line-height:1.65;max-width:760px}
+.growth-industry-top{
+  display:flex;align-items:baseline;gap:5px;flex:none;white-space:nowrap;
+  padding:6px 10px;border:1px solid #ccebe7;border-radius:999px;
+  background:rgba(255,255,255,.76);color:#0f766e;font-size:11.5px;
+}
+.growth-industry-top span{color:#64748b}
+.growth-industry-top b{font-weight:700}
+.growth-industry-top em{font-style:normal;font-variant-numeric:tabular-nums}
+.growth-industry-canvas{margin-top:4px}
+.growth-industry-wrap{
+  position:relative;height:360px;overflow-y:auto;overflow-x:hidden;
+  border-top:1px dashed #d7ebe8;border-bottom:1px dashed #d7ebe8;
+}
+.growth-industry-wrap::-webkit-scrollbar{width:7px}
+.growth-industry-wrap::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:4px}
+.growth-industry-inner{position:relative;height:100%}
+.growth-industry-foot{
+  display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  margin:7px 0 0;color:#64748b;font-size:11px;
+}
+.growth-list-head{display:flex;align-items:center;gap:8px;margin:0 0 8px}
+.growth-list-head h3{font-size:13px;margin:0}
+@media (max-width:1100px){
+  .growth-chart-grid{grid-template-columns:1fr}
+}
+@media (max-width:720px){
+  .growth-industry{padding:12px 12px 9px;margin:0}
+  .growth-chart-grid .growth-industry{margin:0}
+  .growth-industry-head{flex-direction:column;gap:8px}
+  .growth-industry-top{align-self:flex-start}
+}
+
 /* 命中行：两条同比是这一页的主语，给一点暖色强调；其余列按常规读 */
 table.grid.growth td.hot{
   font-weight:700;color:#b91c1c;font-variant-numeric:tabular-nums;

@@ -84,6 +84,50 @@ class TestSeason(StoreCase):
         store.replace_season(self.conn, "2026-09-30", [_row("b")])
         self.assertEqual(store.note(self.conn, "2026-09-30", "a")["body"], "写了一半")
 
+    def test_industry_counts_group_and_period(self):
+        """行业柱图的数据：按只数降序，未披露行业留空串，绝不跨季。"""
+        def row(sym, industry):
+            d = _row(sym)
+            d["industry"] = industry
+            return d
+
+        store.replace_season(self.conn, "2026-09-30", [
+            row("a", "电子"), row("b", "电子"), row("c", "医药"), row("d", "")])
+        store.replace_season(self.conn, "2026-06-30", [row("e", "医药")])
+        self.assertEqual(store.industry_counts(self.conn, "2026-09-30"), [
+            {"industry": "电子", "n": 2},
+            {"industry": "", "n": 1},
+            {"industry": "医药", "n": 1},
+        ])
+        self.assertEqual(store.industry_counts(self.conn, "2026-06-30"), [
+            {"industry": "医药", "n": 1},
+        ])
+        self.assertEqual(store.industry_counts(self.conn, "2025-12-31"), [])
+
+    def test_industry_note_counts_match_season_note_count(self):
+        """笔记柱图和页头「笔记 N 只」同口径：正文行、只传图、清空后留的行都算。"""
+        def row(sym, industry):
+            d = _row(sym)
+            d["industry"] = industry
+            return d
+
+        store.replace_season(self.conn, "2026-09-30", [
+            row("a", "电子"), row("b", "电子"), row("c", "医药"),
+            row("d", "基础化工")])
+        store.save_note(self.conn, "2026-09-30", "a", "写满了")
+        store.add_image(self.conn, "2026-09-30", "b", "图.png",
+                        b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+        store.save_note(self.conn, "2026-09-30", "c", "")
+        self.assertEqual(store.industry_note_counts(self.conn, "2026-09-30"), [
+            {"industry": "电子", "n": 2},
+            {"industry": "医药", "n": 1},
+        ])
+        # 只列有笔记的行业，且各柱之和必须对得上季统计
+        stat = store.season_stat(self.conn, "2026-09-30")
+        self.assertEqual(sum(x["n"] for x in store.industry_note_counts(
+            self.conn, "2026-09-30")), stat["n_note"])
+        self.assertEqual(store.industry_note_counts(self.conn, "2026-06-30"), [])
+
 
 class TestNote(StoreCase):
     def test_upsert_and_chars(self):

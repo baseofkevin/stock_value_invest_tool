@@ -36,6 +36,7 @@ from . import config
 
 __all__ = [
     "connect", "DDL", "replace_season", "record_scan", "seasons", "rows",
+    "industry_counts", "industry_note_counts",
     "note", "note_meta", "save_note", "note_count", "has_row",
     "latest_period", "season_stat",
     "sniff_image", "image_ext", "add_image", "images", "image_data",
@@ -347,6 +348,54 @@ def rows(conn: sqlite3.Connection, period: str) -> list[dict]:
     for d in out:
         d["note"]["images"] = counts.get((str(d["period"]), str(d["symbol"])), 0)
     return out
+
+
+def industry_counts(conn: sqlite3.Connection, period: str) -> list[dict]:
+    """一季命中名单按行业分组计数，按只数从高到低。
+
+    `industry` 保留库里的原值（未披露是空串），页面据此把图上的柱子和明细行
+    对上号；显示用的「未披露行业」只在模板/脚本里兜底，不改写数据。
+    """
+    return [dict(r) for r in conn.execute(
+        "select coalesce(industry, '') as industry, count(*) as n"
+        "  from growth_result where period=?"
+        " group by 1 order by n desc, industry", (str(period),)).fetchall()]
+
+
+_NOTE_INDUSTRY_SQL = """
+select coalesce(r.industry, '') as industry, count(*) as n
+  from growth_result r
+  join growth_note n
+    on n.period = r.period and n.symbol = r.symbol
+ where r.period = ? and n.body is not null
+ group by 1
+ order by n desc, industry
+"""
+
+#: 与 `seasons()` 同一个理由：老库没有 `growth_note_image` 时退回只数正文笔记，
+#: 不让整张「笔记分布」图因为缺一张表变空。口径与页头「笔记 N 只」一致。
+_NOTE_INDUSTRY_SQL_IMAGES = """
+select coalesce(r.industry, '') as industry, count(*) as n
+  from growth_result r
+  left join growth_note n
+    on n.period = r.period and n.symbol = r.symbol
+ where r.period = ?
+   and (n.body is not null
+        or exists(select 1 from growth_note_image g
+                   where g.period = r.period and g.symbol = r.symbol))
+ group by 1
+ order by n desc, industry
+"""
+
+
+def industry_note_counts(conn: sqlite3.Connection, period: str) -> list[dict]:
+    """一季命中名单按行业统计「已写笔记」的只数，只回有笔记的行业。
+
+    口径与页头 `season_stat()["n_note"]` 同一条：有正文行，或只传了附图。
+    所以这张图各柱之和应等于「这一季有 N 只写好了笔记」，不再另立一个口径。
+    """
+    sql = _NOTE_INDUSTRY_SQL_IMAGES if _has_image_table(conn) else _NOTE_INDUSTRY_SQL
+    return [dict(r) for r in conn.execute(sql, (str(period),)).fetchall()]
 
 
 def _shape_row(d: dict) -> dict:

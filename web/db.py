@@ -1668,6 +1668,20 @@ def growth_rows(period: str, db: str | Path | None = None) -> list[dict]:
     return _growth_read(growth_store.rows, [], period, db=db)
 
 
+def growth_industry_counts(period: str,
+                           db: str | Path | None = None) -> list[dict]:
+    """一季命中行按行业分组计数，按只数从高到低（页面柱状图用）。"""
+    from stock_super_growth import store as growth_store
+    return _growth_read(growth_store.industry_counts, [], period, db=db)
+
+
+def growth_note_industry_counts(period: str,
+                                db: str | Path | None = None) -> list[dict]:
+    """一季已写笔记按行业分组计数（只回有笔记的行业；柱图用）。"""
+    from stock_super_growth import store as growth_store
+    return _growth_read(growth_store.industry_note_counts, [], period, db=db)
+
+
 def growth_note(period: str, symbol: str, db: str | Path | None = None) -> dict:
     """读一条笔记**连同附图列表**。表不在 / 从没写过时给同一个空形状。
 

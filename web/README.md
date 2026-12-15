@@ -115,7 +115,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/top` | 顶部 | `top_result` | 距 250 日高点的横条 + 四因子状态矩阵 |
 | `/review` | 评估 | `db.merged()`（单只/CSV 时 `db.merged_symbols()`）+ `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算；「提示」列的订单那条复用 `finance` 里的合同负债 |
 | `/extreme` | 冷热极点 | `shared.db` 的 `price` / `index_price` + `results.db.price_stat` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
-| `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302）；股票名在评估历史里出现过时链到 `/review?date=&symbol=#review-all-table` 并定位 |
+| `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302）；命中名单上方并排两张行业柱图：左为命中只数（`growth_industry_counts()`），右为已写笔记只数（`growth_note_industry_counts()`，只列有笔记的行业）；点柱子筛选下方名单、再点或「显示全部」恢复（点笔记柱只留该行业已写笔记的股票）；股票名在评估历史里出现过时链到 `/review?date=&symbol=#review-all-table` 并定位 |
 | `/growth/<period>` | 同上 | `growth_result` + `growth_note` + `growth_note_image`（只数张数）+ `growth_scan` | 报告期（`2026-09-30`）；不是表里的季就 404，不静默退回最新 |
 | `/growth/note` | — | 写/读 `results.db.growth_note` | `?period=&symbol=` GET 取正文**和附图列表**；POST 存正文；`/growth` 名单内或**该票最新报告期**（`/review` 那列）才可写，其余 404、超 20 万字符 413、`no-store` |
 | `/growth/note/image` | — | 写 `results.db.growth_note_image` | multipart `period` / `symbol` / `image`；只收 PNG/JPEG/GIF/WebP、单张 ≤ 6 MB（413）、每条 ≤ 12 张（400），键的闸与正文共用 |
@@ -702,7 +702,7 @@ cd /home/kevin/MyData/stock_value_invest_tool
 STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 ```
 
-**204 项，2026-12-13 实跑全绿**（`tests/test_web.py`，不是一个包内的 tests 目录）。
+**206 项，2026-12-15 实跑全绿**（`tests/test_web.py`，不是一个包内的 tests 目录）。
 按类拆开：
 
 | 类 | 项数 | 盯什么 |
@@ -711,7 +711,7 @@ STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 | `TestExtremePage` | 16 | 五种 `shape`、排序白名单、区间筛选、坏值排最后 |
 | `TestStockReports` | 12 | gzip payload 解压、`?run=` 定位、缺失时 404 |
 | `TestPages` | 11 | 五个工具页能开、空库不炸 |
-| `TestGrowthPage` | 10 | **超级成长**：空状态、选季、名单与门槛、无「当期财报」列、名字按评估历史定位、笔记写读、读页面不建表 |
+| `TestGrowthPage` | 15 | **超级成长**：空状态、选季、名单与门槛、行业/笔记柱图与筛节点、无「当期财报」列、名字按评估历史定位、笔记写读、读页面不建表 |
 | `TestBatchNotes` | 5 | 首页批次表：列替换、按基准日保存/清空、非周五 404、超长 413、读页面不建表 |
 | `TestResearched` | 4 | 两页「研究」标记：渲染、写读、反选删行、非法/未知代码拒绝、读页面不建表 |
 | `TestReviewNotes` | 4 | `/review` 笔记列：挂最新报告期、写读、旧期仍 404、与 `/growth` 共用同一篇 |

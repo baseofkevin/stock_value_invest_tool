@@ -2930,6 +2930,40 @@ class TestGrowthPage(WebCase):
         self.assertIn("128.4", html)                          # 扣非同比
         self.assertNotIn("当期财报", html)
 
+    def test_industry_chart_and_filter_hooks(self):
+        """行业柱图与下方名单同屏：数据源分组、行带行业键、筛选节点齐全。"""
+        self._seed()
+        html = self.client().get("/growth").get_data(as_text=True)
+        self.assertIn("行业分布", html)
+        self.assertIn("2 个行业", html)
+        self.assertIn('id="growth-industry-chart"', html)
+        self.assertIn('id="growth-industry-wrap"', html)
+        self.assertIn('data-industry="有色"', html)
+        self.assertIn('data-industry="白酒"', html)
+        self.assertIn('id="growth-table"', html)
+        self.assertIn('id="growth-count"', html)
+        self.assertIn('id="growth-industry-filter"', html)
+        self.assertIn('id="growth-empty"', html)
+        # 这一季还没笔记：右侧卡仍要出现，但给的是引导空态，不是空白画布
+        self.assertIn("这一季还没有笔记", html)
+
+    def test_note_industry_chart_hooks(self):
+        """右侧笔记分布：按行业数已写只数，行带笔记标记，点击筛选的挂点齐全。"""
+        self._seed()
+        from stock_super_growth import store as grow
+        conn = grow.connect(self.db_path)
+        try:
+            grow.save_note(conn, self.PERIOD, self.SYMBOL, "锂价见底？")
+        finally:
+            conn.close()
+        html = self.client().get("/growth").get_data(as_text=True)
+        self.assertIn("笔记分布", html)
+        self.assertIn("1 个有笔记的行业", html)
+        self.assertIn('id="growth-note-chart"', html)
+        self.assertIn('id="growth-note-wrap"', html)
+        self.assertIn('data-note="1"', html)
+        self.assertIn('data-note="0"', html)
+
     def test_name_links_to_latest_review_batch_only_if_present(self):
         """名字只在评估全表里出现过才可点；历史多批时取最新那批。"""
         self._seed()

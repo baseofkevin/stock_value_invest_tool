@@ -81,7 +81,70 @@
   {% if not rows %}
   <p class="sub">这一季没有「两条同比都 ≥ 40%、且市值 ≤ {{ mv_max|num(0) }} 亿」的票。</p>
   {% else %}
-  <div class="table-scroll">
+  <div class="growth-chart-grid">
+  <div class="growth-industry">
+    <div class="growth-industry-head">
+      <div>
+        <h3>行业分布 <span class="tag">{{ industry_counts|length }} 个行业</span></h3>
+        <p class="sub">按命中只数从高到低；点任意柱子，下方名单只显示该行业的全部股票，再点一次或按「显示全部」恢复全表。</p>
+      </div>
+      <div class="growth-industry-top">
+        <span>最多</span>
+        <b>{{ industry_counts[0].industry or '未披露行业' }}</b>
+        <em>{{ industry_counts[0].n }} 只</em>
+      </div>
+    </div>
+    <div class="growth-industry-canvas">
+      <div class="growth-industry-wrap" id="growth-industry-wrap">
+        <div class="growth-industry-inner"><canvas id="growth-industry-chart" role="img" aria-label="{{ period|season }} 命中股票按行业分布柱状图"></canvas></div>
+      </div>
+    </div>
+    <p class="growth-industry-foot">
+      <span>共 {{ industry_counts|length }} 个行业 · {{ rows|length }} 只命中</span>
+      {% if industry_counts|length > 10 %}<span>图内上下滚动查看全部行业</span>{% endif %}
+    </p>
+  </div>
+  <div class="growth-industry growth-industry-notes">
+    <div class="growth-industry-head">
+      <div>
+        <h3>笔记分布 <span class="tag">{{ note_industry_counts|length }} 个行业</span></h3>
+        <p class="sub">只列已经写过笔记的行业，按笔记只数从高到低；点柱子只看该行业里已写笔记的股票。</p>
+      </div>
+      {% if note_industry_counts %}
+      <div class="growth-industry-top growth-industry-top--note">
+        <span>最多</span>
+        <b>{{ note_industry_counts[0].industry or '未披露行业' }}</b>
+        <em>{{ note_industry_counts[0].n }} 只</em>
+      </div>
+      {% endif %}
+    </div>
+    {% if note_industry_counts %}
+    <div class="growth-industry-canvas">
+      <div class="growth-industry-wrap" id="growth-note-wrap">
+        <div class="growth-industry-inner"><canvas id="growth-note-chart" role="img" aria-label="{{ period|season }} 已写笔记按行业分布柱状图"></canvas></div>
+      </div>
+    </div>
+    <p class="growth-industry-foot">
+      <span>共 {{ note_industry_counts|length }} 个有笔记的行业 · {{ stat.n_note }} 只已写</span>
+      {% if note_industry_counts|length > 10 %}<span>图内上下滚动查看全部行业</span>{% endif %}
+    </p>
+    {% else %}
+    <div class="growth-industry-empty">
+      <b>这一季还没有笔记</b>
+      <span>在下方名单右侧点「写笔记」，这里就会按行业统计已写的只数。</span>
+    </div>
+    {% endif %}
+  </div>
+  </div>
+
+  <div class="growth-list-head">
+    <h3>本季命中名单 <span class="tag" id="growth-count">{{ rows|length }} 只</span></h3>
+  </div>
+  <div class="select-filter" id="growth-industry-filter" hidden>
+    <span id="growth-industry-filter-text"></span>
+    <button type="button" id="growth-industry-filter-clear">显示全部</button>
+  </div>
+  <div class="table-scroll" id="growth-table">
     <table class="grid growth">
       <thead>
         <tr>
@@ -94,7 +157,7 @@
       </thead>
       <tbody>
         {% for r in rows %}
-        <tr data-period="{{ period }}" data-symbol="{{ r.symbol }}" data-name="{{ r.name }}">
+        <tr data-period="{{ period }}" data-symbol="{{ r.symbol }}" data-name="{{ r.name }}" data-industry="{{ r.industry or '' }}" data-note="{{ '1' if (r.note.updated_at or r.note.images) else '0' }}">
           <td class="research-cell">
             <button class="research-btn{{ ' on' if r.researched }}" type="button"
                     data-symbol="{{ r.symbol }}" data-name="{{ r.name or '' }}"
@@ -135,6 +198,9 @@
           </td>
         </tr>
         {% endfor %}
+        <tr id="growth-empty" hidden><td colspan="11" class="select-empty">
+          这个行业没有可显示的股票，点提示条上的「显示全部」恢复。
+        </td></tr>
       </tbody>
     </table>
   </div>
@@ -151,4 +217,214 @@
 {% block scripts %}
 {% if seasons %}<script src="{{ url_for('static', filename='growth-note.js') }}" defer></script>
 <script src="{{ url_for('static', filename='researched.js') }}" defer></script>{% endif %}
+{% if seasons and rows %}
+<script>
+(function () {
+  const payload = {{ industry_counts|tojson }};
+  const notePayload = {{ note_industry_counts|tojson }};
+  const canvas = document.getElementById('growth-industry-chart');
+  const wrap = document.getElementById('growth-industry-wrap');
+  if (!canvas || !wrap || !payload.length) return;
+
+  const labels = payload.map(d => d.industry || '未披露行业');
+  const values = payload.map(d => d.n);
+  const noteLabels = notePayload.map(d => d.industry || '未披露行业');
+  const noteValues = notePayload.map(d => d.n);
+  const total = values.reduce((a, b) => a + b, 0);
+  const noteTotal = noteValues.reduce((a, b) => a + b, 0);
+  const noteCanvas = document.getElementById('growth-note-chart');
+  const noteWrap = document.getElementById('growth-note-wrap');
+
+  let pick = null;                     // {industry, noteOnly}；null = 全表
+  const filter = createChartFilter({
+    table: 'growth-table', count: 'growth-count',
+    bar: 'growth-industry-filter', text: 'growth-industry-filter-text',
+    clear: 'growth-industry-filter-clear', empty: 'growth-empty',
+    onReset: () => { pick = null; paint(); },
+  });
+
+  const industryColors = values.map((_, i) => {
+    const t = values.length > 1 ? i / (values.length - 1) : 0;
+    return `hsla(${176 - t * 36}, 54%, ${39 + t * 17}%, .88)`;
+  });
+  const noteColors = noteValues.map((_, i) => {
+    const t = noteValues.length > 1 ? i / (noteValues.length - 1) : 0;
+    return `hsla(${34 - t * 18}, 78%, ${48 + t * 13}%, .88)`;
+  });
+  const INDUSTRY_SELECT = 'rgba(15,118,110,.98)';
+  const NOTE_SELECT = 'rgba(180,83,9,.98)';
+  const DIM = 'rgba(203,213,225,.48)';
+
+  /* 两张图同高：柱多的左侧负责滚，柱少的右侧把行距拉开。
+     行业多时标签行高固定 26px，不会为了塞进 420px 挤成一条黑带。 */
+  const natural = labels.length * 26 + 42;
+  const noteNatural = noteLabels.length * 26 + 42;
+  const boxH = Math.max(170, Math.min(420, Math.max(natural, noteNatural)));
+  wrap.style.height = boxH + 'px';
+  wrap.querySelector('.growth-industry-inner').style.height =
+    Math.max(boxH, natural) + 'px';
+  if (noteWrap) {
+    noteWrap.style.height = boxH + 'px';
+    noteWrap.querySelector('.growth-industry-inner').style.height =
+      Math.max(boxH, noteNatural) + 'px';
+  }
+
+  /* 柱尾直接写只数：两张图要回答的都是「每个行业多少家」，
+     不能只靠悬停猜读数。右侧多留 16% 给数字，免得被画布裁掉。 */
+  function valueLabels(id, vals, color) {
+    return {
+      id,
+      afterDatasetsDraw(c) {
+        const meta = c.getDatasetMeta(0);
+        const ctx = c.ctx;
+        ctx.save();
+        ctx.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif';
+        ctx.fillStyle = color;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        meta.data.forEach((bar, i) => {
+          ctx.fillText(vals[i] + ' 只', bar.x + 6, bar.y);
+        });
+        ctx.restore();
+      },
+    };
+  }
+
+  function horizontalBar(chartCanvas, chartLabels, chartValues, baseColors,
+                         opts) {
+    return new Chart(chartCanvas, {
+      type: 'bar',
+      plugins: [valueLabels(opts.pluginId, chartValues, opts.labelColor)],
+      data: {labels: chartLabels, datasets: [{
+        data: chartValues,
+        backgroundColor: baseColors.slice(),
+        hoverBackgroundColor: baseColors.slice(),
+        borderRadius: 4,
+        borderSkipped: false,
+        maxBarThickness: opts.maxBarThickness,
+        categoryPercentage: opts.categoryPercentage,
+        barPercentage: .86,
+      }]},
+      options: {
+        indexAxis: 'y',
+        maintainAspectRatio: false,
+        animation: {duration: 420, easing: 'easeOutQuart'},
+        layout: {padding: {top: 2, right: 8, bottom: 0, left: 0}},
+        onClick: (evt, elements) => {
+          if (!elements.length) return;
+          opts.onClick(elements[0].index);
+        },
+        onHover: (evt, elements) => {
+          const t = evt.native && evt.native.target;
+          if (t) t.style.cursor = elements.length ? 'pointer' : 'default';
+        },
+        plugins: {
+          legend: {display: false},
+          tooltip: {
+            callbacks: {
+              title: items => chartLabels[items[0].dataIndex],
+              label: c => `${c.raw} 只（占 ${opts.pct(c.dataIndex)}%）`,
+              afterLabel: () => opts.tip,
+            },
+          },
+        },
+        scales: {
+          x: {
+            beginAtZero: true,
+            suggestedMax: Math.ceil(Math.max(...chartValues) * 1.16),
+            title: {display: true, text: opts.xTitle,
+                    color: '#64748b', font: {size: 11}},
+            ticks: {precision: 0, color: '#64748b', font: {size: 11}},
+            grid: {color: '#e8f0f2'},
+          },
+          y: {
+            grid: {display: false},
+            ticks: {
+              autoSkip: false,
+              color: '#334155',
+              font: {size: 11.5},
+              callback: (value, index) => {
+                const s = chartLabels[index];
+                return s.length > 10 ? s.slice(0, 9) + '…' : s;
+              },
+            },
+          },
+        },
+      },
+    });
+  }
+
+  const industryChart = horizontalBar(canvas, labels, values, industryColors, {
+    pluginId: 'growthIndustryValueLabels',
+    labelColor: '#475569',
+    maxBarThickness: 18,
+    categoryPercentage: .82,
+    xTitle: '企业数量（只）',
+    tip: '点击筛选下方名单',
+    pct: i => total ? Math.round(values[i] / total * 1000) / 10 : 0,
+    onClick: toggleIndustry,
+  });
+
+  const noteChart = noteCanvas && notePayload.length
+    ? horizontalBar(noteCanvas, noteLabels, noteValues, noteColors, {
+        pluginId: 'growthNoteValueLabels',
+        labelColor: '#92400e',
+        maxBarThickness: 26,
+        categoryPercentage: .68,
+        xTitle: '已写笔记（只）',
+        tip: '点击只看该行业里已写笔记的股票',
+        pct: i => noteTotal
+          ? Math.round(noteValues[i] / noteTotal * 1000) / 10 : 0,
+        onClick: toggleNote,
+      })
+    : null;
+
+  function paintChart(chart, rows, baseColors, selectedColor) {
+    const ds = chart.data.datasets[0];
+    const colors = rows.map((row, i) => {
+      if (!pick) return baseColors[i];
+      return (row.industry || '') === pick.industry
+        ? selectedColor : DIM;
+    });
+    ds.backgroundColor = colors;
+    ds.hoverBackgroundColor = colors;
+    chart.update('none');
+  }
+
+  function paint() {
+    paintChart(industryChart, payload, industryColors, INDUSTRY_SELECT);
+    if (noteChart) {
+      paintChart(noteChart, notePayload, noteColors, NOTE_SELECT);
+    }
+  }
+
+  function toggleIndustry(i) {
+    const raw = payload[i].industry || '';
+    if (pick && pick.industry === raw && !pick.noteOnly) {
+      pick = null;
+      filter.reset();
+    } else {
+      pick = {industry: raw, noteOnly: false};
+      filter.apply(tr => (tr.dataset.industry || '') === raw,
+                   '行业：' + labels[i]);
+    }
+    paint();
+  }
+
+  function toggleNote(i) {
+    const raw = notePayload[i].industry || '';
+    if (pick && pick.industry === raw && pick.noteOnly) {
+      pick = null;
+      filter.reset();
+    } else {
+      pick = {industry: raw, noteOnly: true};
+      filter.apply(tr => (tr.dataset.industry || '') === raw
+                         && tr.dataset.note === '1',
+                   '笔记行业：' + noteLabels[i]);
+    }
+    paint();
+  }
+})();
+</script>
+{% endif %}
 {% endblock %}
