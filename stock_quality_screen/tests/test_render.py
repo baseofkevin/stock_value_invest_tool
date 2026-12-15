@@ -298,5 +298,47 @@ class TestDiagnosisBlock(unittest.TestCase):
         self.assertIn("按 181 天折算", html)
 
 
+class TestLeadingBlock(unittest.TestCase):
+    """第一节末尾的「领先信号（按企业类型）」：放在第一节，缺的不补 0。"""
+
+    ANNUAL = [
+        helpers.annual_row(year=2024, date="2024-12-31", revenue=100e8,
+                           gross_margin=30.0, inventory=18e8,
+                           contract_liability=5e8, advance_payment=0.0,
+                           fixed_asset=40e8, construction=2e8, sell_expense=8e8),
+        helpers.annual_row(year=2025, date="2025-12-31", revenue=120e8,
+                           gross_margin=32.0, inventory=15e8,
+                           contract_liability=6e8, advance_payment=0.0,
+                           fixed_asset=45e8, construction=3e8, sell_expense=9e8),
+    ]
+
+    def _data(self, industry: str, business: str) -> dict:
+        meta = dict(helpers.render_data()["meta"])
+        meta.update({"industry": industry, "business": business})
+        return helpers.render_data(
+            meta=meta,
+            financials={"annual": self.ANNUAL, "periods": self.ANNUAL,
+                        "structure": {}, "margin_trend": {}},
+        )
+
+    def test_rendered_inside_section_one(self):
+        html = render_html(self._data("农林牧渔", "生猪养殖"))
+        first = html.split("<h2>二、经营质量与风险")[0]
+        self.assertIn("<h3>领先信号（按企业类型）</h3>", first)
+        self.assertIn("企业类型初判：<b>周期行业</b>", first)
+        self.assertIn('<table class="leading">', first)
+        self.assertIn("库存下降", first)
+        self.assertIn("直接", first)
+        self.assertIn("本块不进 Q 分", first)
+        self.assertIn("后续利润来源（图片口径）", first)
+        self.assertIn("<h4>小结</h4>", first)
+        self.assertIn("总存货同比", first)
+
+    def test_other_type_is_not_forced(self):
+        html = render_html(self._data("医药生物", "中成药的研发、生产与销售"))
+        self.assertIn("本图六类未覆盖该股，未强行归类", html)
+        self.assertNotIn('<table class="leading">', html)
+
+
 if __name__ == "__main__":
     unittest.main()

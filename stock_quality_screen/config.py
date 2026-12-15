@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-VERSION = "0.9.15"   # 0.9.15：股本股东改用库里全部季度、删 QFII 图（holder REVISION=2）
+VERSION = "0.9.16"   # 0.9.16：第一节新增「领先信号（按企业类型）」，只用财报代理、不进 Q
+                      # 0.9.15：股本股东改用库里全部季度、删 QFII 图（holder REVISION=2）
                       # 0.9.14：2.13.0 建议（改造文档）：盈利结构改名 + 垄断性标注 + 存续安全
                       # 0.9.13：第二节新增「4象限企业发展趋势解读」（screen/diagnose.py）
 

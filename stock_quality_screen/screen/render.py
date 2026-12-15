@@ -11,6 +11,7 @@ from typing import Any
 import config
 from screen.diagnose import build_diagnosis
 from screen.fmt import num_sep as n, pct, signed_pct, yi
+from screen.leading import build_leading
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "templates" / "report.html"
 
@@ -531,8 +532,75 @@ def _section_business(data: dict[str, Any]) -> str:
   </table>
   {structure_line}
   {margin_chart}
-  <p class="small">只写主营、行业、垄断性标注、存续安全、盈利结构与五年量化轨迹；不含上下游、政策、管理层评价。</p>
+  {_leading_block(data)}
+  <p class="small">只写主营、行业、垄断性标注、存续安全、盈利结构、五年量化轨迹与按企业类型的领先信号财报代理；不含上下游、政策、管理层评价。</p>
 </section>"""
+
+
+def _leading_block(data: dict[str, Any]) -> str:
+    """第一节末尾的「领先信号（按企业类型）」。
+
+    计算/分类全在 `screen.leading.build_leading()`；这里只排 HTML。缺的指标
+    保留为「缺失」，不补 0，也不因为缺数据把整块删掉——读者至少要知道
+    这个类型应该看什么、库里缺什么。
+    """
+    lead = build_leading(data)
+    title = '<h3>领先信号（按企业类型）</h3>'
+    head = (f'<p class="muted">企业类型初判：<b>{esc(lead.get("type_label"))}</b>'
+            f' <span class="small">依据：{esc(lead.get("evidence"))}</span></p>')
+    summary_html = ""
+    if lead.get("summary"):
+        summary_html = f'<h4>小结</h4><p class="small">{esc(lead.get("summary"))}</p>'
+    if not lead.get("available"):
+        return f"""
+  {title}
+  {head}
+  {summary_html}
+  <p class="small">{esc(lead.get("note"))}</p>
+"""
+    basis = lead.get("basis_label") or ""
+    basis_html = (f'代理读数口径：{esc(basis)}（当年年报已出用年报对年报，未出用当年半年报对上年半年报）。'
+                  if basis else "")
+    data_note = ""
+    if not lead.get("data_available"):
+        reason = lead.get("data_reason") or "财报数据不足"
+        data_note = f' <span class="status unknown">数据不足</span> {esc(reason)}。'
+    rows = []
+    for s in lead.get("signals") or []:
+        proxy = s.get("proxy") or "无对应经营字段"
+        status = (f'<span class="status {esc(s.get("status_css") or "unknown")}">'
+                  f'{esc(s.get("status_label") or "缺失")}</span>')
+        note = f'<div class="small">{esc(s.get("note"))}</div>' if s.get("note") else ""
+        rows.append(
+            "<tr>"
+            f"<td>{esc(s.get('name'))}</td>"
+            f"<td>{esc(proxy)}</td>"
+            f"<td>{esc(s.get('value'))}</td>"
+            f"<td>{status}{note}</td>"
+            "</tr>"
+        )
+    supplements = lead.get("supplements") or []
+    supplement_html = ""
+    if supplements:
+        text = "；".join(f"{esc(x.get('label'))} {esc(x.get('value'))}"
+                         for x in supplements)
+        supplement_html = f'<p class="small"><b>补充财报代理</b>：{text}</p>'
+    profit_source = lead.get("profit_source") or ""
+    profit_html = (f'<p class="small"><b>后续利润来源（图片口径）</b>：{esc(profit_source)}</p>'
+                   if profit_source else "")
+    return f"""
+  {title}
+  {head}
+  <p class="small">图片里的信号 → 现有库中的代理。{basis_html}{data_note}</p>
+  <table class="leading">
+    <thead><tr><th>图片里的信号</th><th>现有数据代理</th><th>读数</th><th>判定</th></tr></thead>
+    <tbody>{''.join(rows)}</tbody>
+  </table>
+  {supplement_html}
+  {profit_html}
+  {summary_html}
+  <p class="small">{esc(lead.get("note"))}</p>
+"""
 
 
 def _fatal_rule_text() -> str:
