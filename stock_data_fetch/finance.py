@@ -79,6 +79,7 @@ import logging
 import sqlite3
 import sys
 import time
+from dataclasses import replace
 
 from . import api, db
 from . import need as N
@@ -126,15 +127,21 @@ LIGHT_PERIODS = 6
 """
 
 
-def market_need(target: str, periods: int = LIGHT_PERIODS) -> N.Need:
+def market_need(target: str, periods: int = LIGHT_PERIODS, *,
+                end: str | None = None) -> N.Need:
     """市场级扫描的 `Need`：**不套 `max(periods, PERIODS)`**。
 
     `min_points` 取 `periods` 本身（不是 1）：这份浅库存只该服务"要 6 期"的消费者。
     抬高门槛的后果只是让别的工具重取（正确），压低门槛的后果是把 6 期当 43 期用
     （模块头那个坑）。
+
+    `end`（2026-12-15 加）：本次要覆盖到的报告期。默认仍由
+    `latest_report_period(target)` 按法定披露截止日推；超级成长显式传 `--period`
+    时要收到这里，否则披露期内会拿上一季当覆盖目标，已覆盖的票永远跳过新财报。
     """
     p = max(1, int(periods))
-    return N.want.finance(target, periods=p, min_points=p)
+    nd = N.want.finance(target, periods=p, min_points=p)
+    return replace(nd, end=str(end)) if end else nd
 
 
 def shallow_coverage(conn, symbol: str, fp: str) -> bool:
@@ -334,7 +341,8 @@ def warm(hub, symbols, *, periods: int | None = None,
 
 
 def warm_market(hub, symbols, *, periods: int = LIGHT_PERIODS,
-                target: str | None = None, force: bool = False,
+                target: str | None = None, end: str | None = None,
+                force: bool = False,
                 fail_fast: int = 0, rate_fast: int = 0, pace: float = 0.0,
                 on_batch=None, tries: int = 2) -> api.Batch:
     """全市场浅拉：只要最近 `periods` 期，给"季度扫一遍找高增长"用。
@@ -347,6 +355,10 @@ def warm_market(hub, symbols, *, periods: int = LIGHT_PERIODS,
 
     仍然走 `api.ensure_bulk()`，所以锁、覆盖、节流、盘中闸、组级批量、逐只
     独立事务一条都没绕开；`force=True` 清掉覆盖重取（换口径或补漏时用）。
+
+    **`end`（2026-12-15 加）**：传给 `market_need()` 的覆盖目标报告期。默认
+    `None`（由 `target` 按法定披露截止日推）；调用方显式指定财报季时必须传，
+    否则披露期内覆盖目标仍停在上一季，新披露的股票下一轮不会补。
 
     **不返回异常**：`Batch` 的 `failed` 里是这次上游没给的票（停牌/次新/限频），
     调用方按"缺数据 → 名单里标未核实"处理，不该让一只票拦停整轮扫描。
@@ -375,7 +387,7 @@ def warm_market(hub, symbols, *, periods: int = LIGHT_PERIODS,
     对"扫一遍找高增长"来说，**个别票这次没取到就标未核实**，比让整轮卡着等冷却
     合理得多；缺的票重跑一次 `--skip-fetch` 之外的自然会补（覆盖命中即跳过）。
     """
-    nd = market_need(target or hub.target, periods)
+    nd = market_need(target or hub.target, periods, end=end)
     return api.ensure_bulk(hub, "finance", list(symbols), nd, force=force, rounds=1,
                            tries=tries, fail_fast=fail_fast, rate_fast=rate_fast,
                            pace=pace, on_batch=on_batch)

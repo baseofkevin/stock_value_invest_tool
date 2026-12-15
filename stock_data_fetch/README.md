@@ -1310,8 +1310,13 @@ hub = preflight()
 
 | 函数 | 干什么 | 怎么不毒害别人 |
 |---|---|---|
-| `finance.market_need(target, periods=6)` | 造一个 `min_points=periods` 的浅 need | 浅覆盖（`n<=LIGHT_PERIODS`）在 `pull()` / `warm()` 里**不算命中**：删掉覆盖、按 43 期重取（2026-12-12 起不看上市日） |
-| `finance.warm_market(hub, symbols, periods=6)` | `ensure_bulk(..., rounds=1, tries=2)` | 不补轮→不做 30 秒级别的冷却重试；一批只打两次（一次瞬断重发） |
+| `finance.market_need(target, periods=6, end=None)` | 造一个 `min_points=periods` 的浅 need | 浅覆盖（`n<=LIGHT_PERIODS`）在 `pull()` / `warm()` 里**不算命中**：删掉覆盖、按 43 期重取（2026-12-12 起不看上市日） |
+| `finance.warm_market(hub, symbols, periods=6, end=None)` | `ensure_bulk(..., rounds=1, tries=2)` | 不补轮→不做 30 秒级别的冷却重试；一批只打两次（一次瞬断重发） |
+
+`end`（2026-12-15 加）把覆盖目标从“按法定披露截止日推”改成调用方指定的报告期。
+超级成长在披露期内（如 10 月跑三季报）必须传它；否则 `latest_report_period()`
+仍给出上一季，已覆盖到上一季的票会被 `coverage.hit()` 直接跳过，新披露的财报
+下一轮不会补。普通 `finance.need()` / `warm()` 的默认语义不变。
 
 **为什么光靠 `coverage.hit()` 挡不住（2026-12-11 的事故）。** 各工具为了"期数不够也
 照常出报告"，`pull()` 一律传 `min_points=1`：`cov.n=6 >= 1` → 命中，深取永远不发生。

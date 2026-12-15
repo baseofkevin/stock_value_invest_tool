@@ -2920,6 +2920,43 @@ class TestGrowthPage(WebCase):
         self.assertNotIn("/growth/pdf/", html)
         self.assertNotIn("未下载", html)
 
+    def test_growth_page_shows_season_start_dates(self):
+        """每季开始日（最早可执行 getfinancial 的日期）要与截止日一起写明。"""
+        self._seed()
+        html = self.client().get("/growth").get_data(as_text=True)
+        for text in ("4 月 1 日", "7 月 1 日", "10 月 1 日", "次年 1 月 1 日",
+                     "2026-10-01"):
+            self.assertIn(text, html)
+        self.assertIn("最早", html)
+        self.assertIn("可执行", html)
+        self.assertIn("4 月年报与一季报披露期重叠", html)
+
+    def test_growth_page_explains_default_and_explicit_commands(self):
+        """页头要写清默认命令与 --period 2026Q4 两种执行方式。"""
+        self._seed()
+        html = self.client().get("/growth").get_data(as_text=True)
+        self.assertIn("./run.py getfinancial", html)
+        self.assertIn("./run.py getfinancial --period 2026Q4", html)
+        self.assertIn("只更新 2026 年报（报告期 2026-12-31）", html)
+        self.assertIn("不会自动带上其他季", html)
+
+    def test_growth_page_shows_researched_count_in_this_season(self):
+        """页头统计要数本季名单里已标记「已研究」的股票，不数全库其他股票。"""
+        self._seed()
+        client = self.client()
+        html = client.get("/growth").get_data(as_text=True)
+        m = re.search(r"已标记「已研究」\s*<b>(\d+)</b>\s*只", html)
+        self.assertIsNotNone(m, "页头缺少已研究数量")
+        self.assertEqual(m.group(1), "0")
+
+        resp = client.post("/researched", json={
+            "symbol": self.SYMBOL, "name": "西藏矿业", "on": 1})
+        self.assertEqual(resp.status_code, 200)
+        html = client.get("/growth").get_data(as_text=True)
+        m = re.search(r"已标记「已研究」\s*<b>(\d+)</b>\s*只", html)
+        self.assertIsNotNone(m, "页头缺少已研究数量")
+        self.assertEqual(m.group(1), "1")
+
     def test_season_page_renders_rows_and_gate(self):
         self._seed()
         html = self.client().get(f"/growth/{self.PERIOD}").get_data(as_text=True)

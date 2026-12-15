@@ -25,7 +25,6 @@ from pathlib import Path
 from stock_data_fetch import cninfo
 from stock_data_fetch import db as hub_db
 from stock_data_fetch import finance as fin
-from stock_data_fetch import need as N
 from stock_data_fetch.clock import market_today_iso
 from stock_review_assess import load as review_load
 
@@ -37,6 +36,7 @@ RETRY_PAUSE = 20.0
 """第二轮补取前等多久（秒）。上游降级是成批出现的，隔二十秒往往就恢复。"""
 
 _QUARTER_END = {"1": "03-31", "2": "06-30", "3": "09-30", "4": "12-31"}
+_QUARTER_ENDS = ("03-31", "06-30", "09-30", "12-31")
 _KIND_LABEL = {"03-31": "一季报", "06-30": "半年报",
                "09-30": "三季报", "12-31": "年报"}
 
@@ -55,15 +55,83 @@ def _label_of(period: str) -> str:
     return f"{str(period)[:4]}年{_KIND_LABEL[str(period)[5:10]]}"
 
 
+#: 每个报告期的法定披露窗口：((开始月, 日开始日), (截止月, 截止日))。
+#: 年报跨年（报告期 2026-12-31 的窗口是 2027-01-01..2027-04-30），其余同一年。
+#: 年报和一季报的截止日同为 4-30，所以这两个窗口在 4 月**重叠**——这正是
+#: `_periods_for_run()` 要在 4 月同时跑两季的原因。
+_PERIOD_WINDOW = {
+    "03-31": ((4, 1), (4, 30)),
+    "06-30": ((7, 1), (8, 31)),
+    "09-30": ((10, 1), (10, 31)),
+    "12-31": ((1, 1), (4, 30)),
+}
+
+
+def _window_of(period: str) -> tuple[dt.date, dt.date]:
+    """`2026-12-31` → `(2027-01-01, 2027-04-30)`；`2026-09-30` → 同年的 10-01..10-31。"""
+    year = int(period[:4])
+    (sm, sd), (em, ed) = _PERIOD_WINDOW[period[5:]]
+    shift = 1 if period[5:] == "12-31" else 0
+    return (dt.date(year + shift, sm, sd), dt.date(year + shift, em, ed))
+
+
+def _active_periods(today: str) -> list[str]:
+    """今天落在披露窗口里的报告期，新→旧。
+
+    4 月会同时返回一季报和上年年报（两个窗口都到 4-30）；其余月份最多一个。
+    窗口外（5-6 月、9 月、11-12 月）返回空，由调用方退回“最近已结束的报告期”。
+    """
+    d = dt.date.fromisoformat(str(today))
+    out = []
+    for year in (d.year - 1, d.year):
+        for tail in _QUARTER_ENDS:
+            p = f"{year}-{tail}"
+            start, deadline = _window_of(p)
+            if start <= d <= deadline:
+                out.append(p)
+    return sorted(out, reverse=True)
+
+
+def _periods_for_run(text: str | None, *, today: str) -> list[str]:
+    """本次 `getfinancial` 要更新的报告期（新→旧）。
+
+    显式 `--period` 只更新那一季；不传时：
+    - 落在披露窗口里 → 窗口里所有季（4 月就是“一季报 + 上年年报”）；
+    - 窗口外 → 最近一个已经结束的报告期（保持原来的默认行为）。
+    """
+    if text:
+        return [parse_period(text, today=today)]
+    return _active_periods(today) or [parse_period(None, today=today)]
+
+
+def _current_period(today: str) -> str:
+    """最近一个**已经走完**的报告期（报告期末严格早于今天）。
+
+    与数据层的 `latest_report_period()` 刻意不同：后者等法定披露截止日
+    （例如三季报要等 10-31 之后才认），这里从 10-01 起就认 `2026-09-30`。
+    超级成长要在披露期内一轮轮增量补新披露的票，不能等所有公司都交完。
+    """
+    d = dt.date.fromisoformat(str(today))
+    ends = [f"{year}-{tail}" for year in (d.year - 1, d.year)
+            for tail in _QUARTER_ENDS]
+    return max(p for p in ends if dt.date.fromisoformat(p) < d)
+
+
 def parse_period(text: str | None, *, today: str | None = None) -> str:
     """`--period` 的三种写法 → `YYYY-MM-DD`。
 
     `2026-09-30` / `2026Q3` / `2026q3`。给简写是因为"第三季度"这个词在脑子里
     是 Q3，不是 `09-30`；不给简写就会有人手敲一个 `2026-9-30`（不是合法 ISO 日期，
     而 `fromisoformat` 在 3.11+ 才勉强认），然后在库里搜不到那一期。
+
+    不传 `--period` 时取**当前财报季**（最近已结束的报告期），不等法定披露
+    截止日——披露期内每轮增量取新财报，正是本命令的用法。
+
+    注意：主流程不直接只用这一个报告期。4 月年报与一季报窗口重叠，
+    `_periods_for_run()` 会返回两季并一次更新；这里只负责单期解析/兜底。
     """
     if not text:
-        return N.latest_report_period(str(today or market_today_iso()))
+        return _current_period(str(today or market_today_iso()))
     s = str(text).strip()
     if len(s) == 6 and s[:4].isdigit() and s[4] in "Qq" and s[5] in _QUARTER_END:
         return f"{s[:4]}-{_QUARTER_END[s[5]]}"
@@ -123,8 +191,13 @@ def _pool_rows(conn, official_names: dict[str, str] | None = None) -> tuple[list
 
 
 def _fetch_finance(symbols: list[str], *, target: str, force: bool,
+                   end: str | None = None,
                    retry: bool = True, pace: float | None = None) -> dict | None:
     """走数据层批量浅拉。返回 `{ok, failed, cached, passed, retried, ...}`；不可用 → None。
+
+    `end` 是本次要覆盖到的报告期（`--period`；2026-12-15 加）。必须传：否则
+    `market_need()` 按法定披露截止日把覆盖目标留在上一季，披露期内跑第二轮时
+    已覆盖的票全被跳过，新出来的财报永远补不进来。
 
     **第二轮只补第一轮失败的票**（2026-12-11 加）：上游降级是成批出现的
     （实测一次 40 只里 35 只回"缺表"），隔二十秒再问同一批往往就齐了。
@@ -151,7 +224,7 @@ def _fetch_finance(symbols: list[str], *, target: str, force: bool,
 
     def _once(hub, syms):
         return fin.warm_market(hub, syms, periods=config.PERIODS,
-                               target=target, force=force,
+                               target=target, end=end, force=force,
                                fail_fast=config.FETCH_FAIL_FAST,
                                rate_fast=config.FETCH_RATE_FAIL_FAST,
                                pace=(config.FETCH_PACE_S if pace is None else pace),
@@ -194,14 +267,15 @@ def build_parser() -> argparse.ArgumentParser:
                     "且总市值 ≤ 300 亿的票。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
-  python -m stock_super_growth                    # 最新已披露财报季，全市场
+  python -m stock_super_growth                    # 当前财报季（4 月同时更新年报与一季报），全市场
   python -m stock_super_growth --period 2026Q2    # 指定财报季
   python -m stock_super_growth --skip-fetch       # 不联网取财报，只用库里现成的
   python -m stock_super_growth --limit 20         # 只跑前 20 只（调参用）
   python -m stock_super_growth --force            # 重取财报（默认有缓存就跳过）
 """)
     ap.add_argument("--period", default=None,
-                    help="报告期：2026-09-30 或 2026Q3；默认按法定披露期限推最新一期")
+                    help="报告期：2026-09-30 或 2026Q3；默认当前财报季"
+                         "（4 月同时更新上年年报与一季报；其余披露期内逐轮增量补齐）")
     ap.add_argument("--limit", type=int, default=0, help="只跑池子里前 N 只（默认全市场）")
     ap.add_argument("--skip-fetch", action="store_true",
                     help="不联网取数（库里没有的票按未核实），等价于 --source none")
@@ -239,12 +313,13 @@ def _official_names() -> tuple[dict[str, str], str | None]:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    today = market_today_iso()
     try:
-        period = parse_period(args.period)
+        periods = _periods_for_run(args.period, today=today)
     except ValueError as exc:
         _say(f"❌ {exc}")
         return 2
-    today = market_today_iso()
+    period = periods[0]                     # 最新的那一季：取数覆盖到它即可
 
     # `--skip-fetch` 是 `--source none` 的旧写法（run.py 的 `--skip-fetch` 就这么传），
     # 两个都留着：老脚本不该因为多了个"源"的概念就失效。
@@ -273,7 +348,12 @@ def main(argv: list[str] | None = None) -> int:
     syms = [r["symbol"] for r in kept]
     pool_map = {r["symbol"]: r for r in kept}
 
-    _say(f"▸ 财报季 {period}（{_label_of(period)}）")
+    if len(periods) > 1:
+        _say("▸ 财报季 "
+             + " / ".join(f"{p}（{_label_of(p)}）" for p in reversed(periods))
+             + "：披露期在 4 月重叠，本轮同时更新")
+    else:
+        _say(f"▸ 财报季 {period}（{_label_of(period)}）")
     _say(f"▸ 池子：stock {len(raw_pool)} 只"
          + "".join(f" − {store_label(k)} {v} 只" for k, v in sorted(dropped.items()))
          + f" → {len(syms)} 只")
@@ -291,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     if source in ("auto", "westock"):
         _say(f"▸ 取财报：{len(syms)} 只 × {config.PERIODS} 期"
              f"（数据层批量通道，批间 {args.pace if args.pace is not None else config.FETCH_PACE_S:g} 秒）…")
-        stats = _fetch_finance(syms, target=today, force=args.force,
+        stats = _fetch_finance(syms, target=today, end=period, force=args.force,
                                retry=not args.no_retry, pace=args.pace)
         if stats:
             _say(f"  · 新取 {stats['ok']}｜命中缓存 {stats['cached']}"
@@ -309,9 +389,6 @@ def main(argv: list[str] | None = None) -> int:
                     _say(f"  ⚠️ 上游连续 {config.FETCH_FAIL_FAST} 批一只都没给，已停止取数"
                          "（不干等几小时）；先用库里已有的财报判定，稍后重跑会把缺的补上。")
 
-    fins = review_load.financials_at(syms, period, db=shared_path)
-    _say(f"▸ 库里 {period} 这一期：{len(fins)} 只有财报")
-
     # `--dry-run` 不建库（2026-12-12 修）：老代码在 dry-run 判断之前就 `connect`，
     # 会把 results.db 凭空建出来、还跑一遍 DDL，与"不写库"的承诺相反。
     # 库已存在就只读打开（`create=False`），好让 dry-run 也能读到备用源缓存。
@@ -322,40 +399,53 @@ def main(argv: list[str] | None = None) -> int:
             conn = store.connect(results_path, create=False)
     else:
         conn = store.connect(results_path)
+    outcomes: list[tuple[str, list[dict]]] = []
     try:
-        fins, filled = _fill_backup(conn, syms, period, fins, source=source,
-                                    dry_run=args.dry_run, force=args.force)
-        misses = [s for s in syms if s not in fins]
-        _say(f"▸ 合计可判：{len(fins)} 只"
-             + (f"（备用源补 {len(filled)} 只）" if filled else "")
-             + f"，{len(misses)} 只没有")
+        for p in periods:
+            fins = review_load.financials_at(syms, p, db=shared_path)
+            _say(f"▸ 库里 {p} 这一期：{len(fins)} 只有财报")
 
-        hits, judged = screen.screen(syms, fins, pool_map, period)
-        _say(f"▸ 判定（两条同比都要 ≥ {config.REV_YOY_MIN:.0f}%，"
-             f"且总市值 ≤ {config.MV_YI_MAX:.0f} 亿）："
-             f"命中 {judged['hit']}｜超市值 {judged['mv_over']}｜不过 {judged['miss']}"
-             f"｜未核实 {judged['unknown']}")
-        if filled:
-            _say(f"  · 其中 {len(filled)} 只的同比来自东财 F10（口径是「营业总收入」"
-                 "单季同比，与腾讯「营业收入」略有差异，名单可能差几只）")
-        if judged.get("mv_unknown"):
-            _say(f"  ⚠️ 有 {judged['mv_unknown']} 只两条同比都过、但库里没有它的市值，"
-                 "按「未核实」处理、不进名单；跑 ./run.py getextreme 补上 price 后重跑即可")
+            fins, filled = _fill_backup(conn, syms, p, fins, source=source,
+                                        dry_run=args.dry_run, force=args.force)
+            misses = [s for s in syms if s not in fins]
+            _say(f"▸ 合计可判：{len(fins)} 只"
+                 + (f"（备用源补 {len(filled)} 只）" if filled else "")
+                 + f"，{len(misses)} 只没有")
 
-        if args.dry_run:
-            _say("▸ --dry-run：不写库")
-            _show_hits(hits, limit=15)
-            return 0
+            hits, judged = screen.screen(syms, fins, pool_map, p)
+            _say(f"▸ 判定（两条同比都要 ≥ {config.REV_YOY_MIN:.0f}%，"
+                 f"且总市值 ≤ {config.MV_YI_MAX:.0f} 亿）："
+                 f"命中 {judged['hit']}｜超市值 {judged['mv_over']}｜不过 {judged['miss']}"
+                 f"｜未核实 {judged['unknown']}")
+            if filled:
+                _say(f"  · 其中 {len(filled)} 只的同比来自东财 F10（口径是「营业总收入」"
+                     "单季同比，与腾讯「营业收入」略有差异，名单可能差几只）")
+            if judged.get("mv_unknown"):
+                _say(f"  ⚠️ 有 {judged['mv_unknown']} 只两条同比都过、但库里没有它的市值，"
+                     "按「未核实」处理、不进名单；跑 ./run.py getextreme 补上 price 后重跑即可")
 
-        n = store.replace_season(conn, period, hits,
-                                 n_market=len(raw_pool), n_scanned=len(syms))
-        _say(f"▸ 写入 growth_result：{n} 行"
-             f"（全市场 {len(raw_pool)} 只，扫描 {len(syms)} 只）")
+            if not args.dry_run:
+                n = store.replace_season(conn, p, hits,
+                                         n_market=len(raw_pool), n_scanned=len(syms))
+                _say(f"▸ 写入 growth_result：{n} 行"
+                     f"（全市场 {len(raw_pool)} 只，扫描 {len(syms)} 只）")
+            outcomes.append((p, hits))
     finally:
         if conn is not None:
             conn.close()
 
-    _show_hits(hits, limit=10)
+    if args.dry_run:
+        _say("▸ --dry-run：不写库")
+        for p, hits in outcomes:
+            if len(periods) > 1:
+                _say(f"▸ {p}（{_label_of(p)}）")
+            _show_hits(hits, limit=15)
+        return 0
+
+    for p, hits in outcomes:
+        if len(periods) > 1:
+            _say(f"▸ {p}（{_label_of(p)}）")
+        _show_hits(hits, limit=10)
     _say("▸ 看名单：./run.py runweb → 导航「超级成长」")
     return 0
 

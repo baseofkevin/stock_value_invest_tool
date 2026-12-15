@@ -554,7 +554,7 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 `./run.py getfinancial --skip-fetch`，名单才会按新口径重算。
 
 ```bash
-./run.py getfinancial                    # 最新已披露的财报季（按今天推：4/8/10 月底为限）
+./run.py getfinancial                    # 当前财报季（4 月同时更新上年年报与本季一季报；披露期内增量补齐）
 ./run.py getfinancial --period 2026Q3    # 指定财报季（也认 2026-09-30）
 ./run.py getfinancial --skip-fetch       # 不联网，只用库里现成的财报
 ./run.py getfinancial --source eastmoney # 腾讯限频时的逃生出口：只走东财备用源
@@ -565,7 +565,7 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `--period X` | 推出来的最新季 | `2026Q3` / `2026-09-30` 都认；不在两份之外就退 2 |
+| `--period X` | 当前财报季（最近已结束的报告期） | `2026Q3` / `2026-09-30` 都认；不在两份之外就退 2。披露期内不等法定截止日：10-01 起默认 `2026-09-30`。**4 月**年报与一季报窗口重叠，不传 `--period` 时两季一起更新（主源取数按一季报拉一次） |
 | `--limit N` | 全池 | 只跑池子里前 N 只，调参用。**注意：名单是整期替换，`--limit` 跑完会把这一季的名单缩成前 N 只**——只想看结果就配 `--dry-run` |
 | `--source 源` | `auto` | `auto`=先腾讯、缺的用东财补；`westock`=只走数据层；`eastmoney`=只走东财；`none`=不联网（= `--skip-fetch`） |
 | `--pace 秒` | `6` | 数据层两批之间的间隔。实测 1 秒/次第 8 次请求就 `服务限频`，6 秒/次零限频 |
@@ -573,6 +573,11 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 | `--force` | 关 | 财报重取（默认有缓存就跳过） |
 | `--no-retry` / `--dry-run` | — | 关掉补一轮 / 只打印不写库 |
 | `--results-db` / `--shared-db` | `data/*.db` | 换库路径（调试用） |
+
+**增量补票**：披露期内可以隔几天反复跑。`--period`（含默认值）会作为数据层的
+覆盖目标；已经有当期财报的票命中缓存而跳过，新披露的票下一轮补进来，未披露的票
+不进 `/growth` 名单。指定 `--period` 时覆盖目标就是这个报告期，不再按“法定披露
+截止日”算成上一季。
 
 **为什么只取 6 期**（`finance.LIGHT_PERIODS`）：判定只要最新一行的两个同比字段，
 6 期是顺带算四季单季扣非用的。代价对比：6 期 ≈ 150 MB / **约 40 分钟**

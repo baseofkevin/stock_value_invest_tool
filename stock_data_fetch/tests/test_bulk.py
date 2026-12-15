@@ -420,22 +420,27 @@ def main() -> int:
     # ---------------------------------------------------------------- 用例 12
     print("\n用例 12：warm_market 把 fail_fast / on_batch 透传，且保持 rounds=1")
     captured = {}
+    captured_need = {}
     real_bulk = api.ensure_bulk
 
     def fake_bulk(hub_, domain, syms_, need_, **kw):
         captured.update(kw)
+        captured_need["value"] = need_
         return api.Batch()
 
     api.ensure_bulk = fake_bulk
     try:
         finance.warm_market(hub, ["sh600000"], target=end, fail_fast=2,
-                            on_batch=lambda *a: None)
+                            end="2026-09-30", on_batch=lambda *a: None)
     finally:
         api.ensure_bulk = real_bulk
     check("fail_fast / on_batch / tries 透传，rounds 仍为 1",
           captured.get("fail_fast") == 2 and captured.get("rounds") == 1
           and captured.get("tries") == 2
           and callable(captured.get("on_batch")), str(captured))
+    check("warm_market(end=) 把覆盖目标设成指定报告期，不再按 target 推",
+          captured_need["value"].end == "2026-09-30",
+          str(getattr(captured_need.get("value"), "end", None)))
 
     conn.close()
     print("\n" + "=" * 50)

@@ -1,6 +1,6 @@
 """超级成长：按财报季扫全市场，挑"营收与扣非同比都 ≥ 40%、市值 ≤ 300 亿"的票。
 
-    python -m stock_super_growth              # 最新已披露财报季
+    python -m stock_super_growth              # 当前财报季（4 月同时更新上年年报与一季报）
     ./run.py getfinancial                     # 同上（run.py 的入口）
 
 五个文件各管一件事：

@@ -557,6 +557,30 @@ def _season_deadline(period):
     return f"{year:04d}-{month:02d}-{day:02d}"
 
 
+#: 每个财报季最早可执行 `./run.py getfinancial` 的日期：报告期末的次日。
+#: 与 `_season_deadline()` 配对：开始日 = 这个季度的报告期刚走完，可以开始
+#: 按当期扫市场；截止日 = 法定披露截止。年报跨年，开始日在次年 1 月 1 日。
+_SEASON_START = {"03-31": (4, 1), "06-30": (7, 1),
+                 "09-30": (10, 1), "12-31": (1, 1)}
+
+
+def _season_start(period):
+    """`2026-09-30` → `2026-10-01`（这一季最早可以跑 getfinancial 的日期）。
+
+    这是“当期财报季”的起点，不是披露截止日：超级成长在披露期内按轮增量补票，
+    不需要等其他公司都交完。年报要跨年：`2026-12-31` → `2027-01-01`。
+    """
+    s = str(period or "")
+    try:
+        year = int(s[:4])
+        month, day = _SEASON_START[s[5:]]
+    except (ValueError, KeyError):
+        return "—"
+    if s[5:] == "12-31":
+        year += 1
+    return f"{year:04d}-{month:02d}-{day:02d}"
+
+
 _SEASON_KIND = {"03-31": "一季报", "06-30": "半年报",
                 "09-30": "三季报", "12-31": "年报"}
 
@@ -624,7 +648,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                  poslabel=_poslabel, cycle_state=_cycle_state,
                                  detail=_detail, hasreport=_has_report,
                                  cyclereads=_cycle_reads, season=_season_label,
-                                 deadline=_season_deadline)
+                                 deadline=_season_deadline, start=_season_start)
     app.jinja_env.globals.update(TOOLS=db.TOOLS, ORDER=db.ORDER, TODAY=dt.date.today,
                                  KIND_LABEL=db.KIND_LABEL, tips=tips,
                                  note_badge=_note_badge,
@@ -944,10 +968,12 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             r["researched"] = r["symbol"] in marks
             r["review_date"] = (None if r["symbol"] in excl
                                 else review_dates.get(r["symbol"]))
+        researched_count = sum(1 for r in rows if r["researched"])
         return render_template("growth.html", seasons=seasons, period=period,
                                stat=stat, rows=rows,
                                industry_counts=industry_counts,
                                note_industry_counts=note_industry_counts,
+                               researched_count=researched_count,
                                note_max=NOTE_MAX,
                                mv_max=growth_config.MV_YI_MAX)
 

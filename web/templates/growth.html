@@ -9,15 +9,22 @@
   <div class="eyebrow">stock_super_growth</div>
   <h1>超级成长 · 两条腿都跑起来的那一季</h1>
   <p>
-    按<b style="color:#fff">财报季</b>（一季报 <b>4 月 30 日</b>、半年报 <b>8 月 31 日</b>、
-    三季报 <b>10 月 31 日</b>、年报 <b>次年 4 月 30 日</b>）扫全市场：
+    按<b style="color:#fff">财报季</b>（一季报 <b>4 月 1 日</b> 开始、<b>4 月 30 日</b> 截止；
+    半年报 <b>7 月 1 日</b> 开始、<b>8 月 31 日</b> 截止；三季报 <b>10 月 1 日</b> 开始、
+    <b>10 月 31 日</b> 截止；年报 <b>次年 1 月 1 日</b> 开始、<b>次年 4 月 30 日</b> 截止）
+    扫全市场：
     <b style="color:#fff">单季营收同比</b>与 <b style="color:#fff">单季扣非同比</b>，
     <b style="color:#fff">两条都要 ≥ 40%</b>，并且<b style="color:#fff">总市值 ≤ {{ mv_max|num(0) }} 亿</b>。
     数字取自数据库里现成的财报（与「评估」页同一份解析），
     缺一条就标「未核实」、不进名单——不猜，也不拿另一条顶上。
+    4 月年报与一季报披露期重叠：不传 <code>--period</code> 时两季一起更新。
     {% if period %}当前财报季 <strong style="color:#fff">{{ period|season }}</strong>
-    （报告期末 {{ period }}，法定披露截止 <b>{{ period|deadline }}</b>；
-    截止日之前名单会随公司陆续交表而变长）。{% endif %}
+    （报告期末 {{ period }}，最早 <b>{{ period|start }}</b> 可执行 <code>./run.py getfinancial</code>，
+    法定披露截止 <b>{{ period|deadline }}</b>；截止日之前名单会随公司陆续交表而变长）。{% endif %}
+    <br>
+    命令：默认执行 <code>./run.py getfinancial</code>（当前财报季，4 月同时更新年报与一季报）；
+    显式传 <code>--period 2026Q4</code> 时执行 <code>./run.py getfinancial --period 2026Q4</code>，
+    只更新 2026 年报（报告期 2026-12-31），不会自动带上其他季。
   </p>
   <p class="sub" style="color:#cbd5e1">
     与「<a href="{{ url_for('review_page') }}" style="color:#7dd3fc">评估</a>」页是
@@ -33,9 +40,9 @@
   <p class="sub">
     这一页的数据由 <code>./run.py getfinancial</code> 生成（它<b>不在</b>
     <code>./run.py all</code> 里：<code>all</code> 是周五盘后那一批的链，
-    这一步按财报季走、一季跑一次）。
+    这一步按财报季走；披露期内可反复跑，逐轮增量补齐）。
   </p>
-  <pre class="note-cmd">./run.py getfinancial                    # 最新已披露财报季
+  <pre class="note-cmd">./run.py getfinancial                    # 当前财报季（最近已结束的报告期）
 ./run.py getfinancial --period 2026Q3    # 指定某一季</pre>
   <p class="sub">
     跑完之后回到这一页刷新即可。名单会写进 <code>results.db</code>。
@@ -47,14 +54,14 @@
 <section class="panel">
   <h2>财报季 <span class="tag">按报告期末</span></h2>
   <p class="sub">
-    一个财报季 = 一个报告期末（{{ kinds | join(' / ') }}）。点哪一季就看哪一季的名单；
+    点哪一季就看哪一季的名单；
     新的一季由 <code>./run.py getfinancial</code> 跑出来。
   </p>
   <div class="season-pills">
     {% for s in seasons %}
     <a class="season-pill{{ ' on' if s.period == period }}"
        href="{{ url_for('growth_season', period=s.period) }}"
-       title="报告期末 {{ s.period }} · 披露截止 {{ s.period|deadline }} · 判定于 {{ s.judged_at|clock }}">
+       title="报告期末 {{ s.period }} · 可跑 {{ s.period|start }} · 披露截止 {{ s.period|deadline }} · 判定于 {{ s.judged_at|clock }}">
       <b>{{ s.period[:4] }}年{{ kinds[s.period[5:]] }}</b>
       {% if s.n_scanned is not none %}
       <span title="shared.db.stock 全市场 {{ s.n_market }} 只；剔除金融/ST/退市后实际扫描 {{ s.n_scanned }} 只">全市场 {{ s.n_market }} · 扫描 {{ s.n_scanned }}</span>
@@ -69,7 +76,8 @@
 <section class="panel">
   <h2{% if stat.n_scanned is not none %} title="shared.db.stock 全市场 {{ stat.n_market }} 只；剔除金融/ST/退市后可扫描 {{ stat.n_scanned }} 只"{% endif %}>{{ period|season }} · {% if stat.n_scanned is not none %}全市场 {{ stat.n_market }} 只，扫描 {{ stat.n_scanned }} 只，{% endif %}命中 {{ stat.n }} 只</h2>
   <p class="sub">
-    判定于 <b>{{ stat.judged_at|clock }}</b>；这一季有 <b>{{ stat.n_note }}</b> 只写好了笔记。
+    判定于 <b>{{ stat.judged_at|clock }}</b>；这一季有 <b>{{ stat.n_note }}</b> 只写好了笔记；
+    已标记「已研究」 <b>{{ researched_count }}</b> 只。
     {% if stat.n_scanned is not none %}扫描池 = 全市场 <b>{{ stat.n_market }}</b> 只剔除金融/ST/退市后的 <b>{{ stat.n_scanned }}</b> 只，这 {{ stat.n_scanned }} 只全部判过。{% endif %}
     门槛是<b>财报季口径</b>：单季营收同比 ≥ 40% <b>且</b> 单季扣非同比 ≥ 40%
     <b>且</b> 总市值 ≤ {{ mv_max|num(0) }} 亿

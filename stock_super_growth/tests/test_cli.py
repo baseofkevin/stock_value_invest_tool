@@ -13,7 +13,9 @@ from pathlib import Path
 from unittest import mock
 
 from stock_super_growth import store
-from stock_super_growth.cli import _fetch_finance, _fill_backup, parse_period
+from stock_super_growth.cli import (
+    _active_periods, _fetch_finance, _fill_backup, _periods_for_run, parse_period,
+)
 
 
 class TestParsePeriod(unittest.TestCase):
@@ -26,10 +28,22 @@ class TestParsePeriod(unittest.TestCase):
         self.assertEqual(parse_period("2026q2"), "2026-06-30")
         self.assertEqual(parse_period("2026Q4"), "2026-12-31")
 
-    def test_default_follows_disclosure_deadline(self):
-        """10 月底之后默认是最新三季报；4 月底之后是一季报（不是上年年报）。"""
-        self.assertEqual(parse_period(None, today="2026-12-11"), "2026-09-30")
-        self.assertEqual(parse_period(None, today="2026-05-10"), "2026-03-31")
+    def test_default_is_current_disclosure_season(self):
+        """默认取“最近已结束的报告期”，披露期内不等法定截止日。
+
+        2026-10-15 三季报正在陆续披露，旧行为会退回半年报、整季看不到；
+        这里必须默认选中 2026Q3，否则“每天跑一次增量补票”的用法不成立。
+        """
+        cases = [
+            ("2026-05-10", "2026-03-31", "一季报披露中"),
+            ("2026-09-30", "2026-06-30", "三季度还没走完"),
+            ("2026-10-01", "2026-09-30", "三季报披露期第一天"),
+            ("2026-10-15", "2026-09-30", "三季报陆续披露中"),
+            ("2026-12-11", "2026-09-30", "三季报已截止"),
+            ("2027-01-02", "2026-12-31", "年报披露期第一天"),
+        ]
+        for today, expect, note in cases:
+            self.assertEqual(parse_period(None, today=today), expect, f"{today}（{note}）")
 
     def test_not_quarter_end(self):
         for bad in ("2026-09-29", "2026-11-30", "2026-13-31"):
@@ -40,6 +54,102 @@ class TestParsePeriod(unittest.TestCase):
         for bad in ("2026Q5", "2026-9-30", "Q3", "2026"):
             with self.assertRaises(ValueError):
                 parse_period(bad)
+
+
+class TestRunPeriods(unittest.TestCase):
+    """不传 `--period` 时选哪些季：4 月必须同时更新年报和一季报。
+
+    两个披露窗口在 4 月重叠（年报 1-01..4-30、一季报 4-01..4-30）。只按“最近
+    已结束的报告期”选，4-01 一过默认就切到一季报，4 月才披露的年报会停在
+    三月末的快照里。
+    """
+
+    def test_active_periods_include_both_in_april(self):
+        cases = [
+            ("2026-03-15", ["2025-12-31"]),
+            ("2026-04-01", ["2026-03-31", "2025-12-31"]),
+            ("2026-04-15", ["2026-03-31", "2025-12-31"]),
+            ("2026-04-30", ["2026-03-31", "2025-12-31"]),
+            ("2026-05-01", []),
+            ("2026-07-15", ["2026-06-30"]),
+            ("2026-10-15", ["2026-09-30"]),
+            ("2027-01-01", ["2026-12-31"]),
+        ]
+        for today, expect in cases:
+            self.assertEqual(_active_periods(today), expect, today)
+
+    def test_default_run_covers_both_but_explicit_period_wins(self):
+        self.assertEqual(_periods_for_run(None, today="2026-04-15"),
+                         ["2026-03-31", "2025-12-31"])
+        self.assertEqual(_periods_for_run("2025Q4", today="2026-04-15"),
+                         ["2025-12-31"])
+
+    def test_outside_window_falls_back_to_latest_completed(self):
+        # 5 月、12 月都没有披露窗口在跑，默认仍是最近已结束的报告期。
+        self.assertEqual(_periods_for_run(None, today="2026-05-10"), ["2026-03-31"])
+        self.assertEqual(_periods_for_run(None, today="2026-12-15"), ["2026-09-30"])
+
+
+class TestAprilRunsBothSeasons(unittest.TestCase):
+    """4 月不传 `--period`：一次取数（按一季报），两份名单都写回。"""
+
+    def test_one_fetch_two_seasons(self):
+        import sqlite3
+
+        from stock_super_growth import cli
+
+        raw = [{
+            "symbol": "sh600000", "name": "测试股份", "industry": "制造业",
+            "is_financial": 0, "price_name": "测试股份",
+            "total_mv": 1.0e10, "close": 10.0,
+            "quote_name": "测试股份", "mv_yi": 100.0,
+        }]
+        seen_periods: list[str] = []
+        fetch_calls: list[dict] = []
+
+        def fake_fetch(symbols, **kw):
+            fetch_calls.append(kw)
+            return {"ok": 1, "cached": 0, "failed": 0, "passed": 0}
+
+        def fake_fins(syms, period, db=None):
+            seen_periods.append(period)
+            return {"sh600000": {"rev_yoy_q": 55.0, "cut_yoy_q": 66.0}}
+
+        class _Conn:
+            def close(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            results_path = str(Path(tmp) / "results.db")
+            shared_path = str(Path(tmp) / "shared.db")
+            with mock.patch("stock_super_growth.cli.market_today_iso",
+                            return_value="2027-04-15"), \
+                    mock.patch("stock_super_growth.cli._official_names",
+                               return_value=({}, None)), \
+                    mock.patch("stock_super_growth.cli._read_shared", return_value=_Conn()), \
+                    mock.patch("stock_super_growth.cli._pool_rows",
+                               return_value=(raw, "2027-04-15")), \
+                    mock.patch("stock_super_growth.cli._fetch_finance",
+                               side_effect=fake_fetch), \
+                    mock.patch("stock_super_growth.cli.review_load.financials_at",
+                               side_effect=fake_fins):
+                rc = cli.main(["--source", "westock",
+                               "--shared-db", shared_path,
+                               "--results-db", results_path])
+
+            self.assertEqual(rc, 0)
+            # 取数只发生一次，覆盖目标是最新的一季报。
+            self.assertEqual(len(fetch_calls), 1)
+            self.assertEqual(fetch_calls[0].get("end"), "2027-03-31")
+            # 两季都做了判定，并且都写了 growth_result。
+            self.assertEqual(seen_periods, ["2027-03-31", "2026-12-31"])
+            conn = sqlite3.connect(results_path)
+            try:
+                got = [r[0] for r in conn.execute(
+                    "select period from growth_result order by period desc")]
+            finally:
+                conn.close()
+            self.assertEqual(got, ["2027-03-31", "2026-12-31"])
 
 
 class TestFetchAbort(unittest.TestCase):
@@ -76,6 +186,30 @@ class TestFetchAbort(unittest.TestCase):
         self.assertTrue(stats["aborted"])
         self.assertEqual(stats["failed"], 3)
         self.assertEqual(len(calls), 1)
+
+    def test_requested_period_is_forwarded_as_coverage_end(self):
+        """`--period` 必须落到数据层的覆盖目标；否则披露期内重跑会一直跳过新财报。"""
+        from stock_data_fetch import api
+
+        seen = []
+
+        def fake_warm(hub, syms, **kw):
+            seen.append(kw)
+            return api.Batch()
+
+        class _Ctx:
+            def __enter__(self):
+                return object()
+
+            def __exit__(self, *exc):
+                return False
+
+        with mock.patch("stock_data_fetch.preflight", _Ctx), \
+                mock.patch("stock_super_growth.cli.fin.warm_market", fake_warm):
+            _fetch_finance(["sh600000"], target="2026-10-15",
+                           end="2026-09-30", force=False)
+
+        self.assertEqual(seen[0].get("end"), "2026-09-30")
 
 
 class TestFillBackup(unittest.TestCase):

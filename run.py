@@ -768,7 +768,8 @@ def step_growth(tee: Tee, extra: list[str]) -> int:
 
     **不跟基准日走**：它的坐标是"财报季"（`--period 2026Q3`），不是"这一周哪一批"。
     所以这一步不进 `all`、不读 any 批次名单、也不数"入库几只"——`run.py all` 是
-    周五盘后那条链，这里是一季一次的动作（`USAGE.md` 写了为什么）。
+    周五盘后那条链，这里是按财报季的动作（披露期内可反复跑、逐轮增量补齐；
+    `USAGE.md` 写了为什么）。
 
     真正的活在 `stock_super_growth/cli.py`：圈池子 → 拉财报（数据层 6 期浅拉）
     → 判定 → 写 `results.db`。2026-12-12 起不再下载财报 PDF。
@@ -1695,16 +1696,19 @@ price_stat（涨跌家数 / 涨跌停 / 估值中位数 / 总市值合计）—�
                              "挑「单季营收与扣非同比都 ≥40%%、市值 ≤300 亿」的票",
                         formatter_class=argparse.RawDescriptionHelpFormatter,
                         epilog="""示例：
-  ./run.py getfinancial                    # 最新已披露财报季（全市场）
+  ./run.py getfinancial                    # 当前财报季（4 月同时更新年报与一季报），全市场
   ./run.py getfinancial --period 2026Q3    # 指定财报季
   ./run.py getfinancial --skip-fetch       # 不联网取财报，只用库里现成的
   ./run.py getfinancial --limit 20         # 只跑前 20 只（调参）
   ./run.py getfinancial --force            # 财报重取（默认有缓存就跳过）
 
-它**不进 all**：`all` 是"周五盘后那一批"的链，而这一步按财报季走、一季一次。
+它**不进 all**：`all` 是"周五盘后那一批"的链，而这一步按财报季走；
+披露期内可反复跑，逐轮增量补齐。4 月年报与一季报的披露期重叠，
+不传 `--period` 时两季会一起更新（主源取数只按一季报拉一次）。
 跑完看名单：./run.py runweb → 导航「超级成长」。""")
     sp.add_argument("--period", default=None,
-                    help="报告期：2026-09-30 或 2026Q3；默认按法定披露期限推最新一期")
+                    help="报告期：2026-09-30 或 2026Q3；默认当前财报季"
+                         "（4 月同时更新上年年报与一季报；其余披露期内逐轮增量补齐）")
     sp.add_argument("extra", nargs="*", default=[],
                     help="透传给 stock_super_growth 的参数（--limit / --skip-fetch …）")
 

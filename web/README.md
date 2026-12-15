@@ -115,7 +115,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/top` | 顶部 | `top_result` | 距 250 日高点的横条 + 四因子状态矩阵 |
 | `/review` | 评估 | `db.merged()`（单只/CSV 时 `db.merged_symbols()`）+ `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算；「提示」列的订单那条复用 `finance` 里的合同负债 |
 | `/extreme` | 冷热极点 | `shared.db` 的 `price` / `index_price` + `results.db.price_stat` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
-| `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302）；命中名单上方并排两张行业柱图：左为命中只数（`growth_industry_counts()`），右为已写笔记只数（`growth_note_industry_counts()`，只列有笔记的行业）；点柱子筛选下方名单、再点或「显示全部」恢复（点笔记柱只留该行业已写笔记的股票）；股票名在评估历史里出现过时链到 `/review?date=&symbol=#review-all-table` 并定位 |
+| `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302）；页头写明四季的**开始日**（最早可执行 `getfinancial`，`start` 过滤器）与**披露截止日**（`deadline`），并显示本季**已标记「已研究」**的只数；同时注明 4 月年报与一季报窗口重叠、不传 `--period` 时两季一起更新；并给出默认 `./run.py getfinancial` 与显式 `./run.py getfinancial --period 2026Q4` 的执行说明（显式指定只更新那一季）；命中名单上方并排两张行业柱图：左为命中只数（`growth_industry_counts()`），右为已写笔记只数（`growth_note_industry_counts()`，只列有笔记的行业）；点柱子筛选下方名单、再点或「显示全部」恢复（点笔记柱只留该行业已写笔记的股票）；股票名在评估历史里出现过时链到 `/review?date=&symbol=#review-all-table` 并定位 |
 | `/growth/<period>` | 同上 | `growth_result` + `growth_note` + `growth_note_image`（只数张数）+ `growth_scan` | 报告期（`2026-09-30`）；不是表里的季就 404，不静默退回最新 |
 | `/growth/note` | — | 写/读 `results.db.growth_note` | `?period=&symbol=` GET 取正文**和附图列表**；POST 存正文；`/growth` 名单内或**该票最新报告期**（`/review` 那列）才可写，其余 404、超 20 万字符 413、`no-store` |
 | `/growth/note/image` | — | 写 `results.db.growth_note_image` | multipart `period` / `symbol` / `image`；只收 PNG/JPEG/GIF/WebP、单张 ≤ 6 MB（413）、每条 ≤ 12 张（400），键的闸与正文共用 |

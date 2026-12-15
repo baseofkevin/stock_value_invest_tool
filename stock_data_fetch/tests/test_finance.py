@@ -124,6 +124,14 @@ class TestNeedDepth:
               f"{need5.end} vs {latest_report_period(h5.target)}")
 
 
+        nd = fin.market_need("2026-10-15", 6, end="2026-09-30")
+        check("market_need(end=) 覆盖按法定截止日推出来的目标",
+              nd.end == "2026-09-30", str(nd.end))
+        check("浅口径仍按 periods 设门槛",
+              nd.min_points == 6 and nd.extra.get("periods") == 6,
+              f"min={nd.min_points}, periods={nd.extra}")
+
+
 class TestRows:
     def run(self) -> None:
         print("\n行形状：EndDate 补齐、原有值不被覆盖、按 periods 截断")
