@@ -61,6 +61,7 @@ from screen import codes                                                    # no
 try:
     from stock_data_fetch import Hub, preflight
     from stock_data_fetch import need as N
+    from stock_data_fetch.errors import MarketOpenError
 except ImportError as exc:                  # pragma: no cover
     raise SystemExit(
         f"找不到共享数据层 stock_data_fetch（找的是 {PROJECT}）。\n"
@@ -287,6 +288,28 @@ def _simple_call(h: Hub, domain: str, tool: str, c: str, need,
             "response": {"ok": True, "data": inner}}
 
 
+def _quote_call(h: Hub, c: str) -> dict[str, Any]:
+    """必需行情；盘中 quote 被闸住时，用同日 K 线收盘 + 已存股本合成。
+
+    `quote` 是实时行情，交易时段内共享层一律不让联网（见 `hub.check_online`）。
+    质量报告的评分只用它取股本 / 市值，价格本身优先用目标日收盘，所以盘中
+    `MarketOpenError` 不该让整只票没有报告。其它错误（上游限频、接口改名等）
+    照原样抛：那些是数据缺口，不是"这道闸规定不能取"。
+    """
+    need = N.want.quote(h.target)
+    try:
+        return _simple_call(h, "quote", "data_quote", c, need, "flat")
+    except DataError as exc:
+        if not isinstance(exc.__cause__, MarketOpenError):
+            raise
+        row = h.quote_asof(c, h.target)
+        if row is None:
+            raise
+        row = _back_translate("quote", row)
+        return {"tool": "data_quote", "params": {"code": c},
+                "response": {"ok": True, "data": {c: row}}}
+
+
 # 共享库归一列名 → 上游原名。
 #
 # **这张表是实测出来的，不是猜的**：`grep 'quote.get("' compute.py score.py`
@@ -406,9 +429,8 @@ def fetch_all(code: str, timeout: float = 90.0, retries: int = 0,
     # ---- 必需：财务三表。取不到就是没有报告，直接抛 ----
     calls.append(_finance_call(h, c, periods, gbal))
 
-    # ---- 必需：行情。评分要用总市值 / 流通市值 ----
-    calls.append(_simple_call(h, "quote", "data_quote", c,
-                              N.want.quote(h.target), "flat"))
+    # ---- 必需：行情。评分要用总市值 / 流通市值（盘中可用 K 线收盘兜底） ----
+    calls.append(_quote_call(h, c))
 
     # ---- 可选：公司资料，失败只记缺口 ----
     try:

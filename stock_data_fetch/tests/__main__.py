@@ -15,7 +15,8 @@ import sys
 
 MODULES = ("test_gates", "test_coverage", "test_fetch", "test_factor", "test_westock",
            "test_doctor", "test_probe", "test_repair", "test_scan", "test_tencent",
-           "test_annotation", "test_bulk", "test_results", "test_finance")
+           "test_annotation", "test_bulk", "test_results", "test_finance",
+           "test_quote_fallback")
 
 
 def run_one(name: str) -> int:

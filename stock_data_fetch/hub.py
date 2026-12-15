@@ -265,6 +265,17 @@ class Hub:
         return F.adjusted(self.conn, self.cal, symbol, rows,
                           anchor=anchor or self.target, **kw)
 
+    def quote_asof(self, symbol: str, day: str) -> dict | None:
+        """用库内 K 线收盘 + 最近一次 quote 的股本合成 `day` 的行情行。
+
+        只读 shared.db、不联网、不写库。留给盘中 quote 被闸住时的质量 / 估值工具：
+        它们要的是上一个交易日的收盘口径，而 quote 域只有实时快照。合成行的
+        `src` 以 `derived:` 开头，调用方必须在报告里披露这不是上游实时行情。
+        具体口径与取舍见 `quote_fallback.py`。
+        """
+        from . import quote_fallback
+        return quote_fallback.asof(self.conn, symbol, day)
+
     def single_quarter(self, symbol: str, field: str, period: str | None = None) -> dict:
         """单季值。`field` 传**累计口径的原名**（如 `OperatingRevenue`）。
 

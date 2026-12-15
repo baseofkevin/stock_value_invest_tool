@@ -1237,6 +1237,13 @@ hub = preflight()
 | `quote`（实时行情，无历史版本） | **不能**，即使 `need.end` 是昨天 |
 | `allow_intraday=True`（`STOCKHUB_ALLOW_INTRADAY=1`） | 能，但会在 `meta` 里留痕 |
 
+**质量 / 估值工具对 quote 有只读兜底**（2026-12-15）：盘中 `quote` 被闸住时，
+`screen/fetch.py` 会捕获 `MarketOpenError`，改调 `hub.quote_asof(symbol, target)`，
+用目标日 `kline.close` + 最近一次 `quote` 的股本（没有就用同日
+`valuation.total_mv / close`）合成行情行。合成行的 `src` 以 `derived:` 开头，
+质量报告的价格口径写"收盘价"而不是"实时价"；它**不写 shared.db**、不联网，
+也不是第二个原件来源。其它取数错误照常向上抛，不静默降级。
+
 拦截点挪到 `api._pull()` —— 那是**唯一**决定"要不要打上游"的地方。放在那里才和真实意图一致：
 不是"不许开始"，而是"不许取数"。副产品是盘中运行时 `target_date` 自然退到上一交易日，
 所以"盘中看昨天的数据"是自洽的，不会拿出半成品 bar 冒充收盘价。

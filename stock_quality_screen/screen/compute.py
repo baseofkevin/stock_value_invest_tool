@@ -588,8 +588,11 @@ def build_report_data(calls: list[dict[str, Any]], code: str,
     annual = financials["annual"]
     latest = financials["latest"]
     # 质量报告不画估值序列，价格只用于显示市值与现价：直接用行情。
+    # 盘中 quote 被闸住时，fetch 会用目标日 K 线收盘合成 quote（src 以 derived:
+    # 开头），此时不能再说"实时价"。
     price = num(quote.get("price")) or num(quote.get("prev_close"))
-    price_basis = "实时价"
+    price_basis = ("收盘价" if str(quote.get("src") or "").startswith("derived")
+                   else "实时价")
     cap_yi, cap_yuan = market_cap_yi(quote, price=price)
 
     latest_year = annual[0]["year"] if annual else (latest.get("year"))
