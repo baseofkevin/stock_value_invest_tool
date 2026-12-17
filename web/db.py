@@ -329,6 +329,41 @@ def symbol_known(symbol: str, db: str | Path | None = None) -> bool:
         conn.close()
 
 
+def stock_list_dates(symbols, db: str | Path | None = None) -> dict[str, str]:
+    """一批代码的上市日期：`{symbol: "YYYY-MM-DD"}`（`shared.db.stock.list_date`）。
+
+    超级成长页的「公司上市时间」列与上市年限分布图都从这里取数。只回有值的
+    代码；库/表打不开时给空 dict，让页面把该列显示成「—」，不因附件数据缺失
+    把整页拖成 500。`list_date` 由取数层的 `profile` 域写入，本函数只读。
+
+    SQLite 的绑定变量数有上限，按 500 只一批查；先在 Python 里去重，
+    免得同一只票查两遍。
+    """
+    syms = list({str(s).strip() for s in symbols if s and str(s).strip()})
+    if not syms:
+        return {}
+    conn = _price_conn(db)
+    if conn is None:
+        return {}
+    out: dict[str, str] = {}
+    try:
+        if not _has(conn, "stock"):
+            return out
+        for i in range(0, len(syms), 500):
+            part = syms[i:i + 500]
+            marks = ",".join("?" for _ in part)
+            for sym, day in conn.execute(
+                    "select symbol, list_date from stock"
+                    f" where symbol in ({marks})"
+                    "   and list_date is not null and list_date != ''", part):
+                out[str(sym)] = str(day)[:10]
+    except sqlite3.Error:
+        return out
+    finally:
+        conn.close()
+    return out
+
+
 def set_researched(symbol: str, on: bool = True, name: str | None = None,
                    db: str | Path | None = None) -> dict:
     """标记 / 取消"已研究"，返回操作后的状态。

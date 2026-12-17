@@ -318,6 +318,51 @@ def _clock(value):
     return text[5:10].replace("-", "-") + " " + text[11:16]
 
 
+#: 上市年限分布图的分档（左闭右开）：`(key, 图上标签, 下限, 上限)`。
+#: 上限为 None 表示最后一档。`key` 同时写进表格行的 `data-age`，点击柱子靠它筛行。
+_GROWTH_AGE_BUCKETS = (
+    ("0-3", "0–3 年", 0.0, 3.0),
+    ("3-5", "3–5 年", 3.0, 5.0),
+    ("5-10", "5–10 年", 5.0, 10.0),
+    ("10-15", "10–15 年", 10.0, 15.0),
+    ("15-20", "15–20 年", 15.0, 20.0),
+    ("20-25", "20–25 年", 20.0, 25.0),
+    ("25-30", "25–30 年", 25.0, 30.0),
+    ("30+", "30 年以上", 30.0, None),
+)
+
+
+def _listing_years(list_date, today=None):
+    """上市日期 → 到今天为止的上市年限（年，保留小数）；算不出来给 None。
+
+    用 365.2425 天/年（格里高利历平均年长），和"今天 − 上市日"的天数折算；
+    页面上只显示一位小数。日期缺失、格式不对或晚于今天都按"不知道"处理，
+    不编一个年龄出来。
+    """
+    text = str(list_date or "")[:10]
+    if not text:
+        return None
+    try:
+        day = dt.date.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    today = today or dt.date.today()
+    days = (today - day).days
+    if days < 0:
+        return None
+    return days / 365.2425
+
+
+def _listing_age_key(years):
+    """上市年限 → `_GROWTH_AGE_BUCKETS` 的 key；无法分档给 None。"""
+    if years is None:
+        return None
+    for key, _label, low, high in _GROWTH_AGE_BUCKETS:
+        if years >= low and (high is None or years < high):
+            return key
+    return None
+
+
 def _note_badge(note) -> str:
     """笔记按钮上的字，`/growth` 与 `/review` 两页共用一套说法。
 
@@ -945,6 +990,23 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             abort(404, description=f"没有 {period} 这一季的扫描结果（先跑 "
                                    f"./run.py getfinancial --period {period}）")
         rows = db.growth_rows(period, app.config["DB_PATH"])
+        list_dates = db.stock_list_dates([r["symbol"] for r in rows],
+                                         db=db.SHARED_DB)
+        today = dt.date.today()
+        age_counts = [{"key": key, "label": label, "n": 0}
+                      for key, label, _low, _high in _GROWTH_AGE_BUCKETS]
+        by_age = {b["key"]: b for b in age_counts}
+        age_known = 0
+        for r in rows:
+            years = _listing_years(list_dates.get(r["symbol"]), today)
+            r["listing_years"] = years
+            r["age_bucket"] = _listing_age_key(years) or ""
+            if r["age_bucket"]:
+                by_age[r["age_bucket"]]["n"] += 1
+                age_known += 1
+        age_missing = len(rows) - age_known
+        age_top = (max(age_counts, key=lambda b: b["n"])
+                   if age_known else None)
         industry_counts = db.growth_industry_counts(period,
                                                    app.config["DB_PATH"])
         note_industry_counts = db.growth_note_industry_counts(
@@ -967,6 +1029,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                stat=stat, rows=rows,
                                industry_counts=industry_counts,
                                note_industry_counts=note_industry_counts,
+                               age_counts=age_counts, age_known=age_known,
+                               age_missing=age_missing, age_top=age_top,
                                researched_count=researched_count,
                                note_max=NOTE_MAX,
                                mv_max=growth_config.MV_YI_MAX)

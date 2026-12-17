@@ -1032,7 +1032,7 @@ td[data-tip]:hover .num-tip{border-bottom-color:#0f766e}
 /* 行业分布柱图：与下方名单联动。图框固定高度、行业多时在框内滚，
    柱子按只数从高到低，点一根只看该行业——所以它挨着名单、不另起一页。 */
 .growth-chart-grid{
-  display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);
+  display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.9fr) minmax(0,.9fr);
   gap:14px;align-items:stretch;margin:16px 0 18px;
 }
 .growth-chart-grid .growth-industry{margin:0;min-width:0}
@@ -1054,6 +1054,16 @@ td[data-tip]:hover .num-tip{border-bottom-color:#0f766e}
 }
 .growth-industry-notes .growth-industry-top{border-color:#fde7c6;color:#b45309}
 .growth-industry-notes .growth-industry-top em{color:#b45309}
+/* 上市年限分布与行业图、笔记图并排一行；三张图同高由模板脚本统一设。 */
+.growth-industry-age{
+  border-color:#dbe7f5;
+  background:
+    radial-gradient(900px 220px at 100% 0%,rgba(59,130,246,.08),transparent 65%),
+    linear-gradient(180deg,#fbfdff,#f6f9fe);
+}
+.growth-industry-age .growth-industry-wrap{border-top-color:#dbe7f5;border-bottom-color:#dbe7f5}
+.growth-industry-age .growth-industry-top{border-color:#dbeafe;color:#1d4ed8}
+.growth-industry-age .growth-industry-top em{color:#1d4ed8}
 .growth-industry-empty{
   flex:1;min-height:260px;display:flex;flex-direction:column;
   align-items:center;justify-content:center;gap:6px;padding:18px;
@@ -1102,6 +1112,21 @@ td[data-tip]:hover .num-tip{border-bottom-color:#0f766e}
 table.grid.growth td.hot{
   font-weight:700;color:#b91c1c;font-variant-numeric:tabular-nums;
 }
+/* 固定列宽：自动布局会把多余宽度摊给「行业」和「公司上市时间」，前者左对齐、
+   后者右对齐，中间就空出一大块。这里把 12 列的宽度一次定死，剩余宽度归笔记列。 */
+table.grid.growth{table-layout:fixed;min-width:1080px}
+table.grid.growth th:nth-child(1),table.grid.growth td:nth-child(1){width:8%}
+table.grid.growth th:nth-child(2),table.grid.growth td:nth-child(2){width:8%}
+table.grid.growth th:nth-child(3),table.grid.growth td:nth-child(3){width:7%}
+table.grid.growth th:nth-child(4),table.grid.growth td:nth-child(4){width:5%}
+table.grid.growth th:nth-child(5),table.grid.growth td:nth-child(5){width:12%}
+table.grid.growth th:nth-child(6),table.grid.growth td:nth-child(6){width:9.5%}
+table.grid.growth th:nth-child(7),table.grid.growth td:nth-child(7),
+table.grid.growth th:nth-child(8),table.grid.growth td:nth-child(8),
+table.grid.growth th:nth-child(9),table.grid.growth td:nth-child(9),
+table.grid.growth th:nth-child(10),table.grid.growth td:nth-child(10),
+table.grid.growth th:nth-child(11),table.grid.growth td:nth-child(11){width:7.2%}
+table.grid.growth th:nth-child(12),table.grid.growth td:nth-child(12){width:14.5%}
 table.grid.growth td small{color:var(--muted);font-size:11px;font-weight:400}
 table.grid.growth td.muted,table.grid.growth span.muted{color:var(--muted);font-size:12px}
 

@@ -2959,6 +2959,43 @@ class TestGrowthPage(WebCase):
         # 这一季还没笔记：右侧卡仍要出现，但给的是引导空态，不是空白画布
         self.assertIn("这一季还没有笔记", html)
 
+    def test_listing_age_column_and_chart(self):
+        """「公司上市时间」列与上市年限分布图：读 shared.db.stock.list_date。"""
+        self._seed()
+        import datetime as dt
+        import sqlite3
+        today = dt.date.today()
+        conn = sqlite3.connect(self.shared_path)
+        try:
+            conn.execute("create table stock(symbol text primary key,"
+                         " name text, list_date text)")
+            conn.executemany(
+                "insert into stock(symbol,name,list_date) values(?,?,?)",
+                [(self.SYMBOL, "西藏矿业",
+                  (today - dt.timedelta(days=365)).isoformat()),
+                 ("sh600519", "贵州茅台",
+                  (today - dt.timedelta(days=365 * 27)).isoformat())])
+            conn.commit()
+        finally:
+            conn.close()
+        html = self.client().get("/growth").get_data(as_text=True)
+        self.assertIn("公司上市时间", html)
+        self.assertIn("上市时间分布", html)
+        self.assertIn('id="growth-age-chart"', html)
+        self.assertIn('id="growth-age-wrap"', html)
+        self.assertIn('data-age="0-3"', html)
+        self.assertIn('data-age="25-30"', html)
+        self.assertIn("2 只有上市日期", html)
+        self.assertIn("0–3 年", html)
+        self.assertIn("30 年以上", html)
+
+    def test_listing_age_chart_degrades_without_shared_db(self):
+        """shared.db 没建 / 没有 stock 表：列显示「—」，图给空态，不 500。"""
+        self._seed()
+        html = self.client().get("/growth").get_data(as_text=True)
+        self.assertIn("公司上市时间", html)
+        self.assertIn("这一季还没有上市日期", html)
+
     def test_note_industry_chart_hooks(self):
         """右侧笔记分布：按行业数已写只数，行带笔记标记，点击筛选的挂点齐全。"""
         self._seed()
