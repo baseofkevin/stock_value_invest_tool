@@ -1,15 +1,16 @@
-"""涨因拆解图：八条泳道、共用时间轴的连续曲线（Chart.js 4 + canvas）。
+"""涨因拆解图：十条泳道、共用时间轴的连续曲线（Chart.js 4 + canvas）。
 
-## 为什么是八条、为什么每条独立取刻度
+## 为什么是十条、为什么每条独立取刻度
 
 要看的不是"股价涨了多少"，而是"涨的时候，生意、利润、现金、倍数各自在干什么"。
-于是把三个基本面量、三个倍数、一个基准排成八条泳道，共用一条时间轴：
+于是把三个基本面量、三个倍数、一个基准排成八条泳道，共用一条时间轴；
+图上再加两条只做解释、不进归因的泳道：毛利率TTM 与 基本每股收益TTM：
 
     沪深300 / 股价                     —— 市场与价格
-    营业收入 / 扣非净利润 / 经营现金流净额（TTM，亿元）
+    营业收入 / 毛利率 / 扣非净利润 / 经营现金流净额 / 基本每股收益（TTM）
     PE / PB / PS                       —— 同一件事的三个角度
 
-八条里既有金额（千差万别）又有倍数（跨数量级），**共用一根纵轴是不可能的**，
+十条里既有金额、比率（毛利率）又有倍数（跨数量级），**共用一根纵轴是不可能的**，
 所以每条泳道各自一个 canvas、各自一套刻度。每条泳道标 **最多 3 个参考刻度**，
 但读图仍以"形状与拐点"为主；精确绝对值看右端标签与下面的表。脚注写明这一点，
 避免被当定量图引用。
@@ -49,8 +50,10 @@ LANES = (
     ("idx", "沪深300", "点", "#8792a2", 0),
     ("px", "股价", "元", "#1f2933", 0),
     ("rev", "营业收入", "亿元", "#2f6152", 1),
+    ("gm", "毛利率", "%", "#6a8f2f", 1),
     ("ded", "扣非净利润", "亿元", "#b3261e", 1),
     ("cf", "经营现金流净额", "亿元", "#2c6fbb", 1),
+    ("eps", "基本每股收益", "元", "#c05a2a", 1),
     ("pe", "PE", "倍", "#9a6700", 2),
     ("pb", "PB", "倍", "#6b4fa0", 2),
     ("ps", "PS", "倍", "#0f7b8a", 2),
@@ -76,15 +79,26 @@ def _rgba(color, alpha):
     return f"rgba({r},{g},{b},{alpha})"
 
 
-#: 基本面三列的稀疏化：这些量两个披露日之间是常数，逐周铺成数组会画成"阶梯"，
+#: 基本面列的稀疏化：这些量两个披露日之间是常数，逐周铺成数组会画成"阶梯"，
 #: 只在换期那一周落点、由 spanGaps 连直线，才是读者要的"连续曲线"。
-SPARSE = ("rev", "ded", "cf")
+SPARSE = ("rev", "ded", "cf", "gm", "eps")
+#: 金额列：payload 里是元，画图时换算成亿元。
+FLOWS = ("rev", "ded", "cf")
+
+
+def _scaled(key, value):
+    """把 payload 原始值换成本泳道显示单位（亿元 / % / 元）。"""
+    if key in FLOWS:
+        return value / 1e8
+    if key == "gm":
+        return value * 100.0
+    return value
 
 
 def _lane_values(series, key, kind):
-    """取一列数值；亿元在这里换算一次，对数轴上的非正值变 None（断开）。
+    """取一列数值；显示单位在这里换算一次，对数轴上的非正值变 None（断开）。
 
-    基本面三列**只在换期落点**（稀疏），其余为 None 交给 `spanGaps` 连直线；
+    基本面各列**只在换期落点**（稀疏），其余为 None 交给 `spanGaps` 连直线；
     头尾各补一个点，曲线才不会在两端凭空断掉。
     """
     out = []
@@ -94,8 +108,7 @@ def _lane_values(series, key, kind):
         if value is None:
             out.append(None)
             continue
-        if key in ("rev", "ded", "cf"):
-            value = value / 1e8
+        value = _scaled(key, value)
         if kind == 2 and value <= 0:
             out.append(None)
             continue
@@ -205,7 +218,7 @@ def _last(series, key, kind):
     if kind == 2 and raw <= 0:
         return None
     if key in SPARSE:
-        return round(raw / 1e8, 4)
+        return round(_scaled(key, raw), 4)
     return round(raw, 4)
 
 
@@ -234,7 +247,7 @@ def _data(payload):
             "key": key, "label": label, "unit": unit, "color": color,
             "log": kind == 2, "min": low, "max": high,
             "last": _last(series, key, kind), "data": values,
-            "outliers": outliers,
+            "outliers": outliers, "sparse": key in SPARSE,
         })
 
     peaks = []
@@ -270,7 +283,7 @@ def _data(payload):
 
 
 def build_html(payload, name, code):
-    """返回「八泳道 canvas + 右端数值」的 HTML 片段。数据不足时返回空串。"""
+    """返回「十泳道 canvas + 右端数值」的 HTML 片段。数据不足时返回空串。"""
     if len(payload.get("series") or []) < 12:
         return ""
 
@@ -281,7 +294,9 @@ def build_html(payload, name, code):
     total = len(data["lanes"])
     for pos, lane in enumerate(data["lanes"]):
         empty = not any(v is not None for v in lane["data"])
-        plot = ('<div class="rl-plot rl-none">库内无此序列</div>' if empty
+        missing = ("无营业成本，毛利率不适用" if lane["key"] == "gm"
+                   else "库内无此序列")
+        plot = (f'<div class="rl-plot rl-none">{missing}</div>' if empty
                 else '<div class="rl-plot"><canvas></canvas></div>')
         tint = _rgba(lane["color"], 0.08)
         rows.append(
@@ -298,7 +313,7 @@ def build_html(payload, name, code):
     note = (f'{esc(data["start"])} 至 {esc(data["end"])}　|　周频 {data["weeks"]} 周　|　'
             "竖虚线 = 已拆解的历史大顶　|　灰点 = 局部最高但未拆解（悬停看原因）"
             "　|　菱形 = 超出稳健显示范围的极值（悬停看真值）"
-            "　|　空白 = 净利为负或未披露　|　PE/PB/PS 对数轴")
+            "　|　空白 = 净利为负、未披露或口径不适用　|　PE/PB/PS 对数轴")
 
     return (
         '<div class="rise8">'
@@ -404,7 +419,9 @@ window.__rise8boot = function(){
       borderWidth: 2.0, pointRadius: 0, pointHoverRadius: 4,
       tension: 0, fill: lane.log ? 'start' : 'origin',
       borderJoinStyle: 'round', borderCapStyle: 'round',
-      spanGaps: lane.key === 'rev' || lane.key === 'ded' || lane.key === 'cf'
+      // 稀疏列（营收/扣非/现金流/毛利率/EPS）只在换期落点；参数在 Python 侧
+      // SPARSE 里一份，这里按 lane.sparse 跨过中间的 null，连成连续线。
+      spanGaps: lane.sparse
     }];
     // 末点圆点：曲线结束的位置要一眼能找到
     if (lane.last !== null) {

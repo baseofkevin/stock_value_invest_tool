@@ -173,14 +173,15 @@ def ttm(cumulative, period):
 def _fundamentals(finance):
     """财报三表 → 按披露日排序的 TTM 序列。
 
-    返回 `[{pub, period, rev, ded, cf, npt, margin, shares}]`：
-    `ded` 扣非净利TTM、`npt` 归母净利TTM（P 的退路）、`shares` 实收资本（股本）。
+    返回 `[{pub, period, rev, ded, cf, npt, margin, shares, gm, eps}]`：
+    `ded` 扣非净利TTM、`npt` 归母净利TTM（P 的退路）、`shares` 实收资本（股本）；
+    `gm` 毛利率TTM、`eps` 基本每股收益TTM（解释泳道，不参与四段归因）。
     """
     income = finance.get("income") or []
     balance = finance.get("balance") or []
     cashflow = finance.get("cashflow") or []
 
-    rev, ded, npt, cf = {}, {}, {}, {}
+    rev, ded, npt, cf, cost, eps = {}, {}, {}, {}, {}, {}
     pub = {}
     for row in income:
         period = row.get("period")
@@ -189,6 +190,8 @@ def _fundamentals(finance):
         rev[period] = _num(row.get("OperatingRevenue"))
         ded[period] = _num(row.get("NPDeductNonRecurringPL"))
         npt[period] = _num(row.get("NPParentCompanyOwners"))
+        cost[period] = _num(row.get("OperatingCost"))
+        eps[period] = _num(row.get("BasicEPS"))
         stamp = _date(row.get("InfoPublDate"))
         if stamp:
             pub[period] = stamp
@@ -210,13 +213,15 @@ def _fundamentals(finance):
     periods = sorted(p for p in rev if rev.get(p) is not None)
     out = []
     for period in periods:
-        # 三个都必须是 TTM：上游 `OperatingRevenue` / `NPDeductNonRecurringPL` /
-        # `NetOperateCashFlow` 都是**年初至今累计**，直接画会在 Q1 断崖（1 季度的
-        # 数只有全年四分之一），图和表都会变成假的。
+        # TTM：上游 `OperatingRevenue` / `NPDeductNonRecurringPL` /
+        # `NetOperateCashFlow` / `OperatingCost` / `BasicEPS` 都是**年初至今累计**，
+        # 直接画会在 Q1 断崖（1 季度的数只有全年四分之一），图和表都会变成假的。
         revenue = ttm(rev, period)
         if revenue is None or revenue <= 0:
             continue
         deducted = ttm(ded, period)
+        cost_ttm = ttm(cost, period)
+        eps_ttm = ttm(eps, period)
         stamp = pub.get(period)
         if stamp is None:
             anchor = _date(period)
@@ -231,6 +236,8 @@ def _fundamentals(finance):
             "cf": ttm(cf, period),
             "npt": ttm(npt, period),
             "margin": (deducted / revenue) if deducted is not None else None,
+            "gm": ((revenue - cost_ttm) / revenue) if cost_ttm is not None else None,
+            "eps": eps_ttm,
             "shares": shares,
         })
     out.sort(key=lambda r: r["pub"])
@@ -252,7 +259,7 @@ def weekly_series(valuation, finance, index_rows):
     """周频估值 + 财报 TTM + 指数 → 画图/计算共用的周序列。
 
     每项：`d`(周五日期) / `pe` / `pb` / `ps` / `mv` / `idx`(沪深300) /
-    `px`(市值÷股本) / `rev` / `ded` / `cf` / `npt` / `margin`。
+    `px`(市值÷股本) / `rev` / `ded` / `cf` / `npt` / `margin` / `gm` / `eps`。
     """
     import bisect
 
@@ -286,6 +293,8 @@ def weekly_series(valuation, finance, index_rows):
             "cf": (current or {}).get("cf"),
             "npt": (current or {}).get("npt"),
             "margin": (current or {}).get("margin"),
+            "gm": (current or {}).get("gm"),
+            "eps": (current or {}).get("eps"),
         })
     return series, fundamentals, shares
 
@@ -555,12 +564,12 @@ def flags(attr):
 # ---------------------------------------------------------------------------
 
 #: 画图降采样**目标**点数。实际会因保峰多留，振荡剧烈时可能接近原序列；
-#: 最长估值序列也就 459 周，8 条全留的 HTML 体积仍然可接受，形状优先。
+#: 最长估值序列也就 459 周，10 条全留的 HTML 体积仍然可接受，形状优先。
 CHART_POINTS = 300
 
 
 #: 抽稀时要保形的列：每条的局部极值、全局极值都留，避免一周尖峰被等步长跳过。
-_THIN_KEYS = ("idx", "px", "rev", "ded", "cf", "pe", "pb", "ps")
+_THIN_KEYS = ("idx", "px", "rev", "ded", "cf", "pe", "pb", "ps", "gm", "eps")
 
 
 def _thin(series, keep_dates):
@@ -598,7 +607,7 @@ def _thin(series, keep_dates):
                 kept.add(i1)
 
     # 财报是阶梯：换期那一周必须留，否则线性插值会把台阶画斜。
-    for key in ("rev", "ded", "cf"):
+    for key in ("rev", "ded", "cf", "gm", "eps"):
         previous = object()
         for i, row in enumerate(series):
             value = row.get(key)

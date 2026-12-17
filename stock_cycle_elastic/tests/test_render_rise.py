@@ -3,7 +3,7 @@
 测的是"能不能被看板原样吐出来" —— 报告是独立文档（`/stock/<code>/report/cycle`
 直接返回），所以这里盯四件事：
 
-1. 八条泳道各有一个 canvas（少一条就是数据没进去）；
+1. 十条泳道各有一个 canvas（少一条就是数据没进去）；
 2. 数据块里的 `<` 必须转成 `\\u003c`，否则 JSON 里一个 `</script>` 就把页面截断；
 3. 脚本只依赖看板里已有的 `/static/chart.umd.min.js`，不引 CDN 作为主路径；
 4. 名字/代码走 `esc`，不接受原文拼进 HTML。
@@ -24,7 +24,9 @@ def payload_of(peaks=2, weeks=80):
         day = f"20{18 + i // 52}-{1 + (i % 52) // 4:02d}-{(i % 4) * 7 + 1:02d}"
         series.append({
             "d": day, "idx": 3000.0 + i, "px": 10.0 + i * 0.01,
-            "rev": 1e9 + i * 1e7, "ded": 1e8 + i * 1e6, "cf": 1.1e8 + i * 1e6,
+            "rev": 1e9 + i * 1e7, "gm": 0.35 + i * 0.0005,
+            "ded": 1e8 + i * 1e6, "cf": 1.1e8 + i * 1e6,
+            "eps": 1.0 + i * 0.01,
             "pe": 20.0 + i * 0.1, "pb": 2.0 + i * 0.01, "ps": 2.0 + i * 0.01,
         })
     peak_list = [{
@@ -42,14 +44,22 @@ def payload_of(peaks=2, weeks=80):
 
 
 class TestRenderRise(unittest.TestCase):
-    def test_section_has_eight_canvases_and_tables(self):
+    def test_section_has_ten_canvases_and_tables(self):
         html = render.render_rise(payload_of(), "顺灏股份", "002565")
-        self.assertEqual(html.count("<canvas>"), 8)
+        self.assertEqual(html.count("<canvas>"), 10)
         self.assertEqual(html.count('class="rise8"'), 1)
         self.assertIn("判档", html)
         self.assertIn("兑现率", html)
         self.assertIn("Ⅲ 估值先行", html)
         self.assertIn("纵轴标最多 3 个参考刻度", html)
+
+    def test_missing_gross_margin_lane_says_not_applicable(self):
+        data = payload_of()
+        for row in data["series"]:
+            row["gm"] = None
+        html = render.render_rise(data, "顺灏股份", "002565")
+        self.assertIn("无营业成本，毛利率不适用", html)
+        self.assertEqual(html.count("<canvas>"), 9)
 
     def test_json_block_is_script_safe(self):
         html = render.render_rise(payload_of(), "顺灏股份", "002565")
@@ -57,15 +67,15 @@ class TestRenderRise(unittest.TestCase):
                           html, re.S).group(1)
         self.assertNotIn("<", block)
         data = json.loads(block)
-        self.assertEqual(len(data["lanes"]), 8)
+        self.assertEqual(len(data["lanes"]), 10)
         self.assertEqual(len(data["labels"]), 80)
 
     def test_each_lane_has_its_own_tinted_background(self):
         html = render.render_rise(payload_of(), "顺灏股份", "002565")
         tints = re.findall(r"background:(rgba\([^)]*\))", html)
-        self.assertEqual(len(tints), 8)
-        self.assertEqual(len(set(tints)), 8)       # 8 条泳道底色各不相同
-        self.assertEqual(html.count("box-shadow:inset 3px 0 0 #"), 8)
+        self.assertEqual(len(tints), 10)
+        self.assertEqual(len(set(tints)), 10)      # 10 条泳道底色各不相同
+        self.assertEqual(html.count("box-shadow:inset 3px 0 0 #"), 10)
 
     def test_uses_local_chartjs_first(self):
         html = render.render_rise(payload_of(), "顺灏股份", "002565")
@@ -73,6 +83,22 @@ class TestRenderRise(unittest.TestCase):
         local = html.index('/static/chart.umd.min.js')
         cdn = html.find('cdn.jsdelivr.net')
         self.assertTrue(cdn == -1 or cdn > local)
+
+    def test_sparse_lanes_connect_gaps(self):
+        """营收/扣非/现金流/毛利率/EPS 都是换期才落点的稀疏列。
+
+        毛利率和基本每股收益也走 `spanGaps`，否则中间全是 null，图上只剩孤立的
+        末点，看着像没有画出来。
+        """
+        from cycle import rise_chart
+
+        data = payload_of()
+        lanes = {lane["key"]: lane for lane in rise_chart._data(data)["lanes"]}
+        for key in rise_chart.SPARSE:
+            self.assertTrue(lanes[key]["sparse"], key)
+        self.assertFalse(lanes["pe"]["sparse"])
+        html = render.render_rise(data, "顺灏股份", "002565")
+        self.assertIn("spanGaps: lane.sparse", html)
 
     def test_log_lane_drops_non_positive_last_value(self):
         data = payload_of()

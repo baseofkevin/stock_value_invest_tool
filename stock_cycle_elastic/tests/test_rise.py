@@ -82,6 +82,7 @@ class TestAttribute(unittest.TestCase):
         self.assertEqual(rise.tier(item)[0], "口径受限")
 
 
+
 class TestTier(unittest.TestCase):
     """四档的边界：0.6 / 0.2 是设计值，改这里等于改口径。"""
 
@@ -180,10 +181,12 @@ class TestBuild(unittest.TestCase):
                               "pb_mrq": 2.0, "ps_ttm": 2.0, "total_mv": mv})
             index.append({"date": day, "close": 3000.0 + 5 * i})
         income = [
-            {"period": "2017-12-31", "OperatingRevenue": 1e9, "NPDeductNonRecurringPL": 1e8,
-             "NPParentCompanyOwners": 1e8, "InfoPublDate": "2018-04-20 00:00:00 +0800 CST"},
-            {"period": "2018-12-31", "OperatingRevenue": 1.2e9, "NPDeductNonRecurringPL": 1.4e8,
-             "NPParentCompanyOwners": 1.4e8, "InfoPublDate": "2019-04-20 00:00:00 +0800 CST"},
+            {"period": "2017-12-31", "OperatingRevenue": 1e9, "OperatingCost": 6e8,
+             "NPDeductNonRecurringPL": 1e8, "NPParentCompanyOwners": 1e8,
+             "BasicEPS": 1.0, "InfoPublDate": "2018-04-20 00:00:00 +0800 CST"},
+            {"period": "2018-12-31", "OperatingRevenue": 1.2e9, "OperatingCost": 7.2e8,
+             "NPDeductNonRecurringPL": 1.4e8, "NPParentCompanyOwners": 1.4e8,
+             "BasicEPS": 1.4, "InfoPublDate": "2019-04-20 00:00:00 +0800 CST"},
         ]
         cashflow = [
             {"period": "2018-12-31", "NetOperateCashFlow": 1.1e8,
@@ -204,10 +207,16 @@ class TestBuild(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertIn("不足", payload["reason"])
 
-    def test_series_carries_all_eight_lanes(self):
+    def test_series_carries_all_ten_lanes(self):
         series = self.make()["series"][-1]
-        for key in ("idx", "px", "rev", "ded", "cf", "pe", "pb", "ps"):
+        for key in ("idx", "px", "rev", "gm", "ded", "cf", "eps", "pe", "pb", "ps"):
             self.assertIn(key, series)
+
+    def test_gross_margin_and_basic_eps_ttm(self):
+        # 60 周窗口止于 2018 年报披露前，图上仍是 2017 年报那期
+        series = self.make()["series"][-1]
+        self.assertAlmostEqual(series["gm"], 0.4)
+        self.assertAlmostEqual(series["eps"], 1.0)
 
 
 class TestDisclosureAlignment(unittest.TestCase):
@@ -238,6 +247,28 @@ class TestDisclosureAlignment(unittest.TestCase):
         }
         fundamentals = rise._fundamentals(finance)
         self.assertEqual(fundamentals[0]["pub"], "2019-02-14")   # 期末 + 45 天
+
+    def test_gross_margin_and_basic_eps_are_ttm(self):
+        finance = {
+            "income": [
+                {"period": "2017-03-31", "OperatingRevenue": 2.5e8,
+                 "OperatingCost": 1.5e8, "BasicEPS": 0.25,
+                 "InfoPublDate": "2017-04-20"},
+                {"period": "2017-12-31", "OperatingRevenue": 1e9,
+                 "OperatingCost": 6e8, "BasicEPS": 1.0,
+                 "InfoPublDate": "2018-04-20"},
+                {"period": "2018-03-31", "OperatingRevenue": 3e8,
+                 "OperatingCost": 1.8e8, "BasicEPS": 0.3,
+                 "InfoPublDate": "2018-04-25"},
+            ],
+            "balance": [], "cashflow": [],
+        }
+        got = {f["period"]: f for f in rise._fundamentals(finance)}
+        q1 = got["2018-03-31"]
+        # 营收TTM = 3 - 2.5 + 10 = 10.5 亿；成本TTM = 1.8 - 1.5 + 6 = 6.3 亿
+        self.assertAlmostEqual(q1["rev"], 1.05e9)
+        self.assertAlmostEqual(q1["gm"], 0.4)
+        self.assertAlmostEqual(q1["eps"], 1.05)
 
 
 if __name__ == "__main__":

@@ -123,7 +123,7 @@ class ItemResult:
 
 
 def build_rise(code):
-    """涨因拆解的 payload（八泳道图 + 归因表的数据）。
+    """涨因拆解的 payload（十泳道图 + 归因表的数据）。
 
     取数走 `fetch.fetch_rise`（只读），计算走 `rise.build`（纯函数）。
     任何一步失败都返回 `None`：报告少一节图，但**不能**因为一张附加图
