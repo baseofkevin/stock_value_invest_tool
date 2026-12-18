@@ -402,7 +402,7 @@ class TestIntegration(unittest.TestCase):
         # 第三章四个子节：同为 18px、阿拉伯数字编号 1/2/3/4 连续
         style = 'style="font-size:18px;margin:26px 0 10px"'
         self.assertEqual(html.count(style), 4)
-        for no, text in (("1", "PE/PB/PS 历史分位及走势图"),
+        for no, text in (("1", "PE/PB/PS/换手率 历史分位及走势图"),
                          ("2", "机构对企业未来盈利的预期"),
                          ("3", "用现金扣除与底线估值方式对企业进行估值"),
                          ("4", "企业的基本面底：盈利和现金流是否不再恶化")):

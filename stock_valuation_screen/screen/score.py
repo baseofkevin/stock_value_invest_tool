@@ -3,8 +3,8 @@
 
 2026-12-07 从 `stock_quality_screen/screen/score.py` 拆出。本模块只负责：
 
-* 综合口径 V 分（历史分位 50 + 机构预期 30 + 现金底线 20）；
-* PE/PB/PS 历史分位、机构预期、现金底线三块可计分项合成；
+* 综合口径 V 分（历史估值 50 = PE/PB/PS 40 + 换手率 10，机构预期 30，现金底线 20）；
+* PE/PB/PS 历史分位、换手率历史分位、机构预期、现金底线可计分项合成；
 * 结合质量工具传来的 Q / 致命项 / 风险检查，给出买卖结论。
 
 Q 分、14 条风险检查、跟踪清单仍在质量工具里，本模块不重算。
@@ -107,8 +107,8 @@ def _forecast_metrics(data: dict[str, Any]) -> dict[str, Any]:
 def _historical_valuation(data: dict[str, Any]) -> dict[str, Any]:
     """历史分位参考分：只回答“当前估值在自身历史里贵不贵”。
 
-    它是综合 V 的三块之一（权重 30%），只回答“当前估值在自身历史里贵不贵”；
-    机构预期、现金底线分别回答另外两个问题。严格口径要求 ≥2 个指标、跨度 ≤45pp、
+    它是综合 V 历史块中的 PE/PB/PS 分位（权重 40），只回答“当前估值在自身
+    历史里贵不贵”；换手率历史分位另占 10，机构预期、现金底线分别回答另外两个问题。严格口径要求 ≥2 个指标、跨度 ≤45pp、
     样本 ≥52 周；不满足时这块不计分，而不是把缺失当 0 分。可计分子项不足两项时，
     才由 `_fallback_valuation()` 复用同一批 metrics 兜底（样本够即可，放宽口径限制）。
     口径与报告第一节的“估值位置”一致：
@@ -199,7 +199,8 @@ def _grade(total: float | None) -> str:
 
 
 def _fallback_valuation(data: dict[str, Any],
-                        historical: dict[str, Any]) -> dict[str, Any] | None:
+                        historical: dict[str, Any],
+                        turnover: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """可计分子项不足两项时的替代估值：历史分位优先，现金底线兜底。
 
     两者都衡量“当前价格贵不贵”，只换口径，不改变 V 的方向（越高越便宜）：
@@ -238,6 +239,7 @@ def _fallback_valuation(data: dict[str, Any],
                 "fallback": True,
                 "fallback_reason": note,
                 "historical": historical,
+                "turnover": turnover or {},
             }
 
     cv = data.get("cash_valuation") or {}
@@ -274,6 +276,7 @@ def _fallback_valuation(data: dict[str, Any],
         "fallback": True,
         "fallback_reason": "可计分子项不足两项，机构预期也不能单独计分，改用现金扣除与底线估值",
         "historical": historical,
+        "turnover": turnover or {},
     }
 
 
@@ -298,6 +301,88 @@ def _history_part(historical: dict[str, Any]) -> dict[str, Any]:
         "max": config.VALUATION_WEIGHTS["historical_percentile"],
         "raw": raw,
     }
+
+
+def _turnover_valuation(data: dict[str, Any]) -> dict[str, Any]:
+    """历史换手率分位：低换手 = 高分（冷门/无人问津），权重 10。
+
+    数据在 compute._turnover() 里按库内日 K 的成交量 ÷ 当前流通股本算出；
+    这里只消费，不连库。样本不足时不计分，也不把缺失当 0 分。
+    """
+    t = data.get("turnover") or {}
+    available = bool(t.get("available"))
+    return {
+        "available": available,
+        "score": num(t.get("score")) if available else None,
+        "percentile": num(t.get("percentile")),
+        "current": num(t.get("current")),
+        "sample_weeks": int(t.get("sample_weeks") or t.get("points") or 0),
+        "reason": t.get("reason") or ("" if available else "没有历史换手率数据"),
+        "basis": t.get("basis") or "",
+    }
+
+
+def _turnover_part(turnover: dict[str, Any]) -> dict[str, Any]:
+    """换手率历史分位：严格样本够才计分；当前值取 20 日均换手。"""
+    if turnover.get("available"):
+        current = num(turnover.get("current"))
+        percentile = num(turnover.get("percentile"))
+        raw = []
+        if current is not None:
+            raw.append(f"当前20日均 {_n(current, 3)}%")
+        if percentile is not None:
+            raw.append(f"历史分位 P{percentile:.0f}")
+        raw_text = " · ".join(raw) or "换手率历史分位"
+        score = num(turnover.get("score"))
+    else:
+        raw_text = turnover.get("reason") or "换手率历史样本不足，未计分"
+        score = None
+    return {
+        "key": "turnover_percentile",
+        "label": config.VALUATION_WEIGHT_TEXT["turnover_percentile"],
+        "score": round(score, 1) if score is not None else None,
+        "max": config.VALUATION_WEIGHTS["turnover_percentile"],
+        "raw": raw_text,
+    }
+
+
+def _display_parts(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """展示用分项：把 PE/PB/PS 与换手率两行合成「PE/PB/PS/换手率 历史分位」。
+
+    计分仍按 40 + 10 两行分别算（缺失时各自不计分），这里只合并展示，
+    避免同一历史块在报告里出现两个层级相同的名字。
+    """
+    special = {"historical_percentile", "turnover_percentile"}
+    history = [p for p in parts if p.get("key") in special]
+    if not history:
+        return parts
+    rest = [p for p in parts if p.get("key") not in special]
+    available = [p for p in history if p.get("score") is not None]
+    if available:
+        max_w = sum(float(p.get("max") or 0) for p in available)
+        score = (sum(float(p["score"]) * float(p.get("max") or 0)
+                     for p in available) / max_w) if max_w else None
+    else:
+        max_w = sum(float(p.get("max") or 0) for p in history)
+        score = None
+    short = {"historical_percentile": "PE/PB/PS", "turnover_percentile": "换手率"}
+    raw_pieces = []
+    for p in history:
+        text = str(p.get("raw") or "").strip()
+        name = short.get(p.get("key"), str(p.get("label") or ""))
+        if p.get("score") is None:
+            raw_pieces.append(f"{name}未计分：{text}" if text
+                              else f"{name}未计分")
+        elif text:
+            raw_pieces.append(f"{name}：{text}")
+    combined = {
+        "key": "historical_percentile",
+        "label": config.HISTORY_GROUP_LABEL,
+        "score": round(score, 1) if score is not None else None,
+        "max": max_w,
+        "raw": "；".join(raw_pieces),
+    }
+    return [combined] + rest
 
 
 def _cash_parts(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -352,7 +437,7 @@ def _valuation_score(data: dict[str, Any]) -> dict[str, Any]:
     """估值分 V：历史位置 + 机构预期 + 现金底线三块综合计分。
 
     权重见 `config.VALUATION_WEIGHTS`：
-      历史 50；机构 30（目标价 10 / 预测 PE 10 / 增速 10）；
+      历史 50（PE/PB/PS 40 + 换手率 10）；机构 30（目标价 10 / 预测 PE 10 / 增速 10）；
       现金 20（扣现金 PE 10 / 3 年现金底线 10）。
     缺失项按可用权重归一；只有单项可算时退回原来的历史分位/现金底线单口径。
     """
@@ -393,8 +478,10 @@ def _valuation_score(data: dict[str, Any]) -> dict[str, Any]:
         target_score = pe_score = growth_score = None
 
     historical = _historical_valuation(data)
+    turnover = _turnover_valuation(data)
     parts = [
         _history_part(historical),
+        _turnover_part(turnover),
         {"key": "target_upside", "label": config.VALUATION_WEIGHT_TEXT["target_upside"],
          "score": target_score, "max": config.VALUATION_WEIGHTS["target_upside"],
          "raw": target_raw},
@@ -410,9 +497,10 @@ def _valuation_score(data: dict[str, Any]) -> dict[str, Any]:
             part["score"] = round(part["score"], 1)
 
     available = [p for p in parts if p["score"] is not None]
+    display_parts = _display_parts(parts)
     max_available = sum(p["max"] for p in available)
     blocks = {
-        "history" if p["key"] == "historical_percentile" else
+        "history" if p["key"] in ("historical_percentile", "turnover_percentile") else
         "institution" if p["key"] in ("target_upside", "forecast_pe", "profit_growth") else
         "cash"
         for p in available
@@ -421,19 +509,21 @@ def _valuation_score(data: dict[str, Any]) -> dict[str, Any]:
     if len(available) >= 2 and max_available:
         total = sum(p["score"] * p["max"] / 100.0 for p in available) / max_available * 100.0
     if total is None:
-        fallback = _fallback_valuation(data, historical)
+        fallback = _fallback_valuation(data, historical, turnover)
         if fallback is not None:
             return fallback
         return {
             "score": None,
             "grade": "数据不足",
             "parts": parts,
+            "display_parts": display_parts,
             "coverage": 0.0,
             "method": "combined",
             "method_label": "综合口径",
             "fallback": False,
             "fallback_reason": "",
             "historical": historical,
+            "turnover": turnover,
         }
 
     if len(blocks) >= 2:
@@ -441,19 +531,21 @@ def _valuation_score(data: dict[str, Any]) -> dict[str, Any]:
     elif blocks == {"institution"}:
         method_label = "机构预期"
     elif blocks == {"history"}:
-        method_label = "PE/PB/PS 历史分位"
+        method_label = config.HISTORY_GROUP_LABEL
     else:
         method_label = "现金底线"
     return {
         "score": round(total, 1),
         "grade": _grade(total),
         "parts": parts,
+        "display_parts": display_parts,
         "coverage": round(max_available, 1),
         "method": "combined",
         "method_label": method_label,
         "fallback": False,
         "fallback_reason": "",
         "historical": historical,
+        "turnover": turnover,
     }
 
 
@@ -659,7 +751,8 @@ def compute_valuation(data: dict[str, Any],
              "historical": {"available": False, "method": "historical_percentile",
                             "score": None, "grade": "", "verdict": "",
                             "median_percentile": None, "sample_weeks": 0,
-                            "metrics": [], "reason": "金融股不适用"}}
+                            "metrics": [], "reason": "金融股不适用"},
+             "turnover": _turnover_valuation(data)}
     else:
         v = _valuation_score(data)
     # 机构覆盖：V 的输入，也是「可买」的前置条件

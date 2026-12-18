@@ -69,6 +69,25 @@ def _valuation(val: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def _turnover(t: dict[str, Any] | None) -> dict[str, Any]:
+    """历史换手率：当前 20 日均、自身历史分位与样本；看板只展示摘要。"""
+    t = t or {}
+    return {
+        "available": bool(t.get("available")),
+        "current": _num(t.get("current"), 3),
+        "percentile": _num(t.get("percentile"), 1),
+        "score": _num(t.get("score"), 1),
+        "min": _num(t.get("min"), 3),
+        "max": _num(t.get("max"), 3),
+        "points": int(t.get("points") or 0),
+        "sample_weeks": int(t.get("sample_weeks") or 0),
+        "start": t.get("start") or "",
+        "end": t.get("end") or "",
+        "reason": t.get("reason") or "",
+        "basis": t.get("basis") or "",
+    }
+
+
 def _price_range(pr: dict[str, Any] | None) -> dict[str, Any]:
     """当前价在历史区间中的位置（只展示，不进入 V / 结论）。"""
     pr = pr or {}
@@ -242,10 +261,11 @@ def build_detail(data: dict[str, Any] | None,
             "method_label": v.get("method_label") or "机构预期",
             "fallback": bool(v.get("fallback")),
             "fallback_reason": v.get("fallback_reason") or "",
-            "parts": _v_parts(v.get("parts")),
+            "parts": _v_parts(v.get("display_parts") or v.get("parts")),
             "historical": _historical(v.get("historical")),
         },
         "valuation": _valuation(data.get("valuation")),
+        "turnover": _turnover(data.get("turnover")),
         "price_range": _price_range(data.get("price_range")),
         "forecast": _forecast(data.get("forecast")),
         "cash_valuation": _cash(data.get("cash_valuation")),

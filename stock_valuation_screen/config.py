@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-VERSION = "1.3.0"      # 1.3.0：单股报告结论改为纯估值口径（不再掺质量分 Q）
+VERSION = "1.4.0"      # 1.4.0：历史分位拆为 PE/PB/PS 40 + 换手率 10
 
 PROJECT_DIR = Path(__file__).resolve().parent      # stock_valuation_screen/
 HUB_DIR = PROJECT_DIR.parent                       # stock_value_invest_tool/
@@ -46,11 +46,12 @@ FINANCIAL_INDUSTRY_KEYWORDS = ("银行", "保险", "证券")
 MIN_ANNUAL_YEARS = 3
 
 # ---- 估值分权重（合计 100，综合口径） ------------------------------------
-# V = 历史估值位置 50 + 机构预期 30 + 现金底线 20
+# V = 历史估值位置 50（PE/PB/PS 40 + 换手率 10） + 机构预期 30 + 现金底线 20
 # 机构预期内部：目标价空间 10 + 预测 PE 10 + 未来净利增速 10
 # 现金底线内部：扣现金 PE 10 + 3 年现金底线（市值/底线）10
 VALUATION_WEIGHTS = {
-    "historical_percentile": 50,
+    "historical_percentile": 40,
+    "turnover_percentile": 10,
     "target_upside": 10,
     "forecast_pe": 10,
     "profit_growth": 10,
@@ -58,8 +59,11 @@ VALUATION_WEIGHTS = {
     "cash_anchor": 10,
 }
 
+HISTORY_GROUP_LABEL = "PE/PB/PS/换手率 历史分位"
+
 VALUATION_WEIGHT_TEXT = {
     "historical_percentile": "PE/PB/PS 历史分位",
+    "turnover_percentile": "换手率历史分位",
     "target_upside": "机构目标价空间",
     "forecast_pe": "预测 PE 相对当前 PE",
     "profit_growth": "预期未来净利增速",
@@ -97,6 +101,12 @@ VAL_SPREAD_TOL = 25.0
 VAL_SPREAD_STRONG = 45.0
 VAL_MIN_SAMPLE_WEEKS = 52
 HIST_VAL_MIN_METRICS = 2
+
+# 换手率历史分位：曲线用周均，评分用最新 20 日均；自身历史样本至少 52 周。
+# 现有库里只有当前流通股本，历史换手率按「成交量 ÷ 当前流通股本」近似；
+# 送转/增发/解禁会带来偏差，报告需注明。
+TURNOVER_CURRENT_DAYS = 20
+TURNOVER_MIN_WEEKS = 52
 
 # ---- 质量 × 估值决策矩阵 --------------------------------------------------
 # Q 的硬地板与买入类 key 必须与质量工具保持同一个数：

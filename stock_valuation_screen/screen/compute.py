@@ -907,6 +907,125 @@ def _price_range(calls: list[dict[str, Any]], price: Any,
     }
 
 
+def _turnover(calls: list[dict[str, Any]], quote: dict[str, Any],
+              as_of: str = "") -> dict[str, Any]:
+    """历史换手率：库内日 K 的成交量 ÷ 当前流通股本，周频画图、20 日均值计分。
+
+    现有库里没有历史流通股本：这里按需求方确认的「最简版」使用当前
+    ``quote.float_shares``。送转/增发/解禁会让历史换手率有偏差，所以报告
+    只把它当辅助分，并明确写出近似口径。
+
+    周频曲线按自然周取日均；当前值取最近 20 个交易日的日均换手。
+    分位是「当前 20 日均」在自身全部可用周均样本中的位置（越低越冷）。
+    """
+    rows: dict[str, float] = {}
+    for call in calls:
+        if call.get("tool") != "data_kline":
+            continue
+        for row in _rows(call):
+            d = _date(row)
+            volume = num(row.get("volume"))
+            if d and volume is not None and volume > 0:
+                rows[d] = volume
+    if as_of:
+        rows = {d: v for d, v in rows.items() if d <= as_of}
+
+    base_chart: dict[str, Any] = {
+        "points": [], "start": "", "end": "", "count": 0, "span_years": 0.0,
+    }
+    base: dict[str, Any] = {
+        "available": False, "score": None, "percentile": None, "current": None,
+        "min": None, "max": None, "points": 0, "sample_weeks": 0,
+        "start": "", "end": "", "chart": base_chart, "reason": "",
+        "basis": "volume / current float_shares",
+    }
+    if not rows:
+        base["reason"] = "库里没有日 K 数据（先跑选股把 K 线补上，或重跑一次）"
+        return base
+    float_shares = num(quote.get("float_shares"))
+    if float_shares is None or float_shares <= 0:
+        base["reason"] = "缺少当前流通股本（quote.float_shares），换手率无法计算"
+        return base
+
+    daily = [(d, v / float_shares * 100.0) for d, v in sorted(rows.items())]
+    if not daily:
+        base["reason"] = "口径日前没有可用日 K"
+        return base
+
+    # 当前 20 日均换手；不满 20 日不硬凑，避免拿几天数据冒充月度活跃度。
+    if len(daily) >= config.TURNOVER_CURRENT_DAYS:
+        recent = daily[-config.TURNOVER_CURRENT_DAYS:]
+        current = sum(v for _, v in recent) / len(recent)
+    else:
+        current = None
+
+    weekly: dict[tuple[int, int], list[tuple[str, float]]] = {}
+    for d, value in daily:
+        try:
+            key = date.fromisoformat(d).isocalendar()[:2]
+        except ValueError:
+            continue
+        weekly.setdefault(key, []).append((d, value))
+    points: list[dict[str, Any]] = []
+    for key in sorted(weekly):
+        week_rows = weekly[key]
+        last_day = max(d for d, _ in week_rows)
+        value = sum(v for _, v in week_rows) / len(week_rows)
+        points.append({"date": last_day, "turnover": round(value, 3)})
+
+    values = [p["turnover"] for p in points]
+    percentile = None
+    if current is not None and values:
+        below = sum(1 for v in values if v < current)
+        equal = sum(1 for v in values if v == current)
+        percentile = (below + 0.5 * equal) / len(values) * 100.0
+
+    available = bool(current is not None and percentile is not None
+                     and len(points) >= config.TURNOVER_MIN_WEEKS)
+    score = round(100.0 - percentile, 1) if available else None
+    if current is None:
+        reason = (f"可用日 K 仅 {len(daily)} 根（不足 "
+                  f"{config.TURNOVER_CURRENT_DAYS} 日），无法计算 20 日均换手")
+    elif len(points) < config.TURNOVER_MIN_WEEKS:
+        reason = (f"历史换手率样本仅 {len(points)} 周（不足 "
+                  f"{config.TURNOVER_MIN_WEEKS} 周），不参与 V")
+    elif available:
+        reason = ""
+    else:
+        reason = "换手率历史分位无法计算"
+
+    span_years = 0.0
+    if len(points) > 1:
+        try:
+            span_years = round(
+                (date.fromisoformat(points[-1]["date"])
+                 - date.fromisoformat(points[0]["date"])).days / 365.25, 2)
+        except ValueError:
+            span_years = 0.0
+    chart = {
+        "points": points,
+        "start": points[0]["date"] if points else "",
+        "end": points[-1]["date"] if points else "",
+        "count": len(points),
+        "span_years": span_years,
+    }
+    return {
+        "available": available,
+        "score": score,
+        "percentile": round(percentile, 1) if percentile is not None else None,
+        "current": round(current, 3) if current is not None else None,
+        "min": round(min(values), 3) if values else None,
+        "max": round(max(values), 3) if values else None,
+        "points": len(points),
+        "sample_weeks": len(points),
+        "start": points[0]["date"] if points else "",
+        "end": points[-1]["date"] if points else "",
+        "chart": chart,
+        "reason": reason,
+        "basis": "volume / current float_shares",
+    }
+
+
 def build_report_data(calls: list[dict[str, Any]], code: str) -> dict[str, Any]:
     financials = build_financials(calls, code)
     quote = _quote(calls, code)
@@ -945,6 +1064,8 @@ def build_report_data(calls: list[dict[str, Any]], code: str) -> dict[str, Any]:
         "financials": financials,
         "profile": profile,
         "valuation": valuation,
+        # 历史换手率：只读库内日 K + 当前流通股本，展示在第一节；按 10 分进 V。
+        "turnover": _turnover(calls, quote, price_date),
         # 只展示：当前价在历史（最多 10 年、库内现有）最高—最低区间中的位置。
         "price_range": _price_range(calls, price, price_date),
         "forecast": _forecast(calls, code),

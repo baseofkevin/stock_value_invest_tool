@@ -163,6 +163,36 @@ class TestPriceRangeSection(unittest.TestCase):
         self.assertNotIn("股价区间位置", render.render_html(helpers.render_data()))
 
 
+class TestTurnoverSection(unittest.TestCase):
+    """第一节第 1 小节增加历史换手率曲线；曲线只展示，分位按 10 分进 V。"""
+
+    def _html(self, turnover):
+        return render.render_html(helpers.render_data(turnover=turnover))
+
+    def test_curve_and_current_percentile_are_shown(self):
+        html = self._html({
+            "available": True, "current": 0.31, "percentile": 68.8,
+            "score": 31.2, "sample_weeks": 150, "points": 150,
+            "chart": {
+                "points": [{"date": "2026-11-28", "turnover": 0.29},
+                           {"date": "2026-12-04", "turnover": 0.33}],
+                "start": "2026-11-28", "end": "2026-12-04",
+                "count": 2, "span_years": 0.02,
+            },
+        })
+        self.assertIn("历史换手率（周均）", html)
+        self.assertIn("当前 20 日均换手 0.310%", html)
+        self.assertIn("历史分位 P69", html)
+        self.assertIn("已按 10 分权重进入 V", html)
+        self.assertIn("<svg", html)
+
+    def test_unavailable_degrades_with_reason(self):
+        html = self._html({"available": False, "reason": "历史换手率样本仅 20 周"})
+        self.assertIn("历史换手率（周均）", html)
+        self.assertIn("不适用", html)
+        self.assertIn("样本仅 20 周", html)
+
+
 class TestCombinedSection(unittest.TestCase):
     """综合口径要摆出六项权重与三块门槛，不能只说一句总分。"""
 

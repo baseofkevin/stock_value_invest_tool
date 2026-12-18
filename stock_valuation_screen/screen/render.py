@@ -374,6 +374,47 @@ def _valuation_charts(chart: dict[str, Any]) -> str:
 
 
 
+def _turnover_chart_html(turnover: dict[str, Any]) -> str:
+    """第一节第 1 小节里的历史换手率：周均曲线 + 当前 20 日均分位。
+
+    曲线只展示；换手率历史分位按 config 的权重进入 V。缺失时给一句降级，
+    不摆空图。
+    """
+    chart = turnover.get("chart") or {}
+    points = chart.get("points") or []
+    if not points:
+        reason = turnover.get("reason") or "库里没有可用的日 K 或流通股本"
+        return (f'<h4 style="font-size:14px;margin:16px 0 2px">历史换手率（周均）</h4>'
+                f'<p class="small">不适用：{esc(reason)}。</p>')
+    panel = _line_chart(
+        points,
+        [{"key": "turnover", "label": "换手率（周均）", "color": "#b45309"}],
+        height=200, y_fmt=lambda v: f"{n(v, 2)}%",
+        value_fmt=lambda v: f"{n(v, 2)}%", x_labels=6,
+        aria_label="历史换手率周频走势", legend=False,
+    )
+    current = turnover.get("current")
+    percentile = turnover.get("percentile")
+    bits = []
+    if current is not None:
+        bits.append(f"当前 20 日均换手 {n(current, 3)}%")
+    if percentile is not None:
+        bits.append(f"历史分位 P{percentile:.0f}")
+    status = (f"已按 {config.VALUATION_WEIGHTS['turnover_percentile']} 分权重进入 V"
+              if turnover.get("available") else
+              (turnover.get("reason") or "样本不足，不参与 V"))
+    span = chart.get("span_years") or 0
+    window = f"可用历史约 {span:.1f} 年" if span >= 1 else "可用历史不足 1 年"
+    note = (f"曲线为自然周日均换手率（成交量 ÷ 当前流通股本，"
+            f"不含历史股本变动），{window}；" + "，".join(bits) +
+            f"；{status}。换手率越低分越高。")
+    return (
+        f'<h4 style="font-size:14px;margin:16px 0 2px">历史换手率（周均）</h4>'
+        f'{panel}'
+        f'<p class="small">{esc(note)}</p>'
+    )
+
+
 def refresh_derived(data: dict[str, Any]) -> dict[str, Any]:
     """按**当前代码**重算报告里的派生块，返回一份浅拷贝。
 
@@ -572,6 +613,7 @@ def _section_valuation(data: dict[str, Any]) -> str:
     if start_year.isdigit():
         since_note = f"{start_year} 年以来周频"
     valuation_charts = _valuation_charts(val.get("chart") or {})
+    turnover_chart = _turnover_chart_html(data.get("turnover") or {})
     if has_series:
         intro_html = (
             f'<p class="small">样本：{sample_note}。<b>全篇估值口径统一为 {esc(as_of)} 收盘</b>'
@@ -583,7 +625,7 @@ def _section_valuation(data: dict[str, Any]) -> str:
                if (data.get("valuation_score") or {}).get("method") == "historical_percentile"
                else ("本次可计分子项不足，下方现金底线已作为兜底口径计算 V；历史分位只作参考。</p>"
                      if (data.get("valuation_score") or {}).get("method") == "cash_anchor"
-                     else "历史分位严格可用时按 30% 权重进入 V；走势图与下方位置判断只展示，不额外计分。</p>"))
+                     else "历史分位内部按 PE/PB/PS 40 + 换手率 10 计分（样本不足的那项不计分）；走势图与下方位置判断只展示，不额外计分。</p>"))
         )
     else:
         reason = "东财历史估值接口没有返回数据"
@@ -725,7 +767,7 @@ def _section_valuation(data: dict[str, Any]) -> str:
   <p class="small">第 1~3 小节进入估值分 V；第 4 节基本面底、第 5 节股价区间
      只展示，不进入 V / 结论。</p>
   {gaps_html}
-  <h3 style="font-size:18px;margin:26px 0 10px">1、PE/PB/PS 历史分位及走势图</h3>
+  <h3 style="font-size:18px;margin:26px 0 10px">1、{esc(config.HISTORY_GROUP_LABEL)}及走势图</h3>
   {intro_html}
   <table>
     <thead><tr><th>指标</th><th>最新收盘</th><th>历史分位</th><th>区间</th><th>样本点数</th></tr></thead>
@@ -736,6 +778,7 @@ def _section_valuation(data: dict[str, Any]) -> str:
 
   {valuation_charts}
   {verdict_html}
+  {turnover_chart}
 
   <h3 style="font-size:18px;margin:26px 0 10px">2、机构对企业未来盈利的预期</h3>
   <p class="small">{esc(coverage_note)}。预测净利与营收单位为亿元；预测不是事实。</p>
@@ -768,9 +811,18 @@ def _weight_text(weights: dict[str, float], labels: dict[str, str]) -> str:
 
 
 def _v_formula_text() -> str:
-    """「PE/PB/PS 历史分位 50% + 机构目标价空间 10% + ...」"""
-    return " + ".join(f"{config.VALUATION_WEIGHT_TEXT[k]} {w:g}%"
-                      for k, w in config.VALUATION_WEIGHTS.items())
+    """「PE/PB/PS/换手率 历史分位 50%（PE/PB/PS 40 + 换手率 10） + ...」"""
+    weights = config.VALUATION_WEIGHTS
+    history_total = (weights.get("historical_percentile", 0)
+                     + weights.get("turnover_percentile", 0))
+    parts = [f"{config.HISTORY_GROUP_LABEL} {history_total:g}%"
+             f"（PE/PB/PS {weights.get('historical_percentile', 0):g} + "
+             f"换手率 {weights.get('turnover_percentile', 0):g}）"]
+    for k, w in weights.items():
+        if k in ("historical_percentile", "turnover_percentile"):
+            continue
+        parts.append(f"{config.VALUATION_WEIGHT_TEXT[k]} {w:g}%")
+    return " + ".join(parts)
 
 
 def _v_method_text(v: dict[str, Any]) -> str:
@@ -808,7 +860,7 @@ def _part_ratio(part: dict[str, Any]) -> float | None:
 
 def _valuation_driver(v: dict[str, Any], score: float) -> str:
     """把 V 的分项读成半句依据：只谈便宜/贵在哪一项，不谈企业好坏。"""
-    parts = [p for p in (v.get("parts") or [])
+    parts = [p for p in (v.get("display_parts") or v.get("parts") or [])
              if isinstance(p, dict) and _part_ratio(p) is not None]
     if not parts:
         return "由历史估值位置、机构预期与现金底线合成"
@@ -896,7 +948,7 @@ def _section_score(data: dict[str, Any]) -> str:
         hist_note = ('  <p class="small"><b>口径说明</b>：可计分子项不足两项，'
                      '历史分位已直接用于计算 V。</p>\n')
     vrows = []
-    for part in v.get("parts") or []:
+    for part in v.get("display_parts") or v.get("parts") or []:
         vrows.append(
             "<tr>"
             f"<td>{esc(part.get('label'))}</td>"
@@ -915,10 +967,12 @@ def _section_score(data: dict[str, Any]) -> str:
                   if fallback else '')
     formula_note = _v_method_text(v)
     composition_note = ("" if fallback else (
-        '  <p class="small"><b>计分构成</b>：历史估值位置 50%；机构预期 30%'
+        '  <p class="small"><b>计分构成</b>：历史估值位置 50%'
+        '（PE/PB/PS 40 + 换手率 10）；机构预期 30%'
         '（目标价空间 10 / 预测 PE 10 / 未来净利增速 10）；现金底线 20%'
         '（扣现金 PE 10 / 3 年现金底线 10：市值/底线 1x→100、10x→0）。'
         '历史分位要求至少 2 个口径、跨度 ≤45pp、样本 ≥52 周；'
+        '换手率要求自身周频样本 ≥52 周、当前取 20 日均值；'
         '机构预期要求「增速可算 + 目标价或预测 PE 至少一个」。'
         '任一项缺失时按剩余可计分权重归一，不把缺失项当 0 分。</p>\n'))
     return f"""

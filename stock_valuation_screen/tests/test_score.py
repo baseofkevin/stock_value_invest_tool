@@ -80,7 +80,7 @@ class TestValuationScore(unittest.TestCase):
         self.assertIn(v["grade"], ("明显低估", "低估", "合理", "偏高", "明显高估"))
         # 这份 fixture 只有机构三项目；历史/现金缺失，按可用权重归一。
         self.assertEqual(v["coverage"], 30.0)
-        self.assertEqual(len(v["parts"]), 6)
+        self.assertEqual(len(v["parts"]), 7)
         self.assertEqual(v["method_label"], "机构预期")
         self.assertFalse(v["fallback"])
 
@@ -178,8 +178,8 @@ class TestFallbackValuation(unittest.TestCase):
         v = score._valuation_score(d)
         self.assertEqual(v["method"], "combined")
         self.assertEqual(v["method_label"], "综合口径")
-        self.assertEqual(v["score"], 75.0)
-        self.assertEqual(v["coverage"], 60.0)
+        self.assertEqual(v["score"], 76.0)
+        self.assertEqual(v["coverage"], 50.0)
 
     def test_all_alternatives_missing_still_no_v(self):
         d = self._no_institution()
@@ -208,6 +208,8 @@ class TestCombinedValuation(unittest.TestCase):
             "negative_ex_cash": False,
             "anchors": [{"years": 3, "margin_pct": 20.0, "cap_times": 0.8}],
         }
+        d["turnover"] = {"available": True, "score": 80.0, "percentile": 20.0,
+                         "current": 0.5, "sample_weeks": 150}
         return d
 
     def test_three_blocks_are_all_counted(self):
@@ -215,14 +217,14 @@ class TestCombinedValuation(unittest.TestCase):
         self.assertEqual(v["method"], "combined")
         self.assertEqual(v["method_label"], "综合口径")
         self.assertEqual(v["coverage"], 100.0)
-        self.assertEqual(v["score"], 80.7)
+        self.assertEqual(v["score"], 81.7)
         labels = [p["label"] for p in v["parts"]]
-        for label in ("PE/PB/PS 历史分位", "机构目标价空间",
+        for label in ("PE/PB/PS 历史分位", "换手率历史分位", "机构目标价空间",
                       "预测 PE 相对当前 PE", "预期未来净利增速",
                       "扣现金 PE", "3 年现金底线（市值/底线）"):
             self.assertIn(label, labels)
         self.assertEqual([p["max"] for p in v["parts"]],
-                         [50, 10, 10, 10, 10, 10])
+                         [40, 10, 10, 10, 10, 10, 10])
 
     def test_ex_cash_pe_is_lower_better(self):
         d = self._combined()
@@ -253,12 +255,22 @@ class TestCombinedValuation(unittest.TestCase):
                     if p["key"] == "cash_anchor")
         self.assertEqual(part["score"], 100.0)
 
+    def test_display_parts_merges_history_block(self):
+        v = score._valuation_score(self._combined())
+        disp = v["display_parts"]
+        hist = disp[0]
+        self.assertEqual(hist["label"], "PE/PB/PS/换手率 历史分位")
+        self.assertEqual(hist["max"], 50)
+        self.assertAlmostEqual(hist["score"], (70.0 * 40 + 80.0 * 10) / 50)
+        self.assertNotIn("换手率历史分位", [p["label"] for p in disp])
+        self.assertEqual([p["max"] for p in disp], [50, 10, 10, 10, 10, 10])
+
     def test_missing_parts_are_renormalised_not_zero(self):
         d = self._combined()
         d["cash_valuation"] = {"ex_cash_pe": None, "anchors": []}
         v = score._valuation_score(d)
         self.assertFalse(v["fallback"])
-        self.assertEqual(v["coverage"], 80.0)     # 50 + 机构 30
+        self.assertEqual(v["coverage"], 80.0)     # 历史 40 + 换手 10 + 机构 30
         self.assertGreater(v["score"], 50)
 
 
@@ -317,6 +329,32 @@ class TestHistoricalV(unittest.TestCase):
         v = score.compute_valuation(d, _ctx())["valuation_score"]
         self.assertTrue(v.get("not_applicable"))
         self.assertFalse(v["historical"]["available"])
+
+
+class TestTurnoverScore(unittest.TestCase):
+    def test_low_turnover_scores_higher(self):
+        d = _data()
+        d["turnover"] = {"available": True, "score": 90.0, "percentile": 10.0,
+                         "current": 0.3, "sample_weeks": 150}
+        low = next(p for p in score._valuation_score(d)["parts"]
+                   if p["key"] == "turnover_percentile")
+        d["turnover"] = {"available": True, "score": 20.0, "percentile": 80.0,
+                         "current": 2.0, "sample_weeks": 150}
+        high = next(p for p in score._valuation_score(d)["parts"]
+                    if p["key"] == "turnover_percentile")
+        self.assertEqual(low["score"], 90.0)
+        self.assertEqual(high["score"], 20.0)
+        self.assertEqual(low["max"], 10)
+
+    def test_insufficient_turnover_sample_is_not_scored(self):
+        d = _data()
+        d["turnover"] = {"available": False, "score": None, "percentile": 65.0,
+                         "current": 0.4, "sample_weeks": 20,
+                         "reason": "历史换手率样本仅 20 周"}
+        v = score._valuation_score(d)
+        part = next(p for p in v["parts"] if p["key"] == "turnover_percentile")
+        self.assertIsNone(part["score"])
+        self.assertIn("样本仅 20 周", part["raw"])
 
 
 class TestDecision(unittest.TestCase):
