@@ -811,6 +811,16 @@ table.grid td .quote-link{white-space:nowrap;font-size:12px}
 /* 「周内跑」跟着日期走：模板里为压空白用了 {%- if，紧贴着 </small>，靠这里留缝。 */
 .regime-history td.name .chip{margin-left:6px}
 .regime-history td .chip{font-size:11.5px;padding:1px 7px}
+/* 「全部记录」：和长表一样收进固定高度的框里——纵向滚动、表头 sticky，
+   一屏大约露 6~7 行，记录再多也不把整页撑长；表本身仍然可以横向滚。 */
+.regime-scroll{
+  max-height:min(420px,72vh);overflow-y:auto;overflow-x:auto;
+  border:1px solid var(--line);border-radius:12px;background:var(--panel);
+  scrollbar-width:thin;-webkit-overflow-scrolling:touch}
+.regime-scroll table.grid thead th{position:sticky;top:0;z-index:2;background:#f8fafc}
+.regime-scroll::-webkit-scrollbar{width:8px;height:8px}
+.regime-scroll::-webkit-scrollbar-thumb{background:rgba(148,163,184,.45);border-radius:4px}
+.regime-scroll::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,.7)}
 
 /* 量能曲线：图例写在图上方（Chart.js 自带那个太挤，还会挤掉纵轴宽度）。
    高度写死 330px——周数变了不重排，跟其它页的 .chart-box.tall 一个手感。 */
