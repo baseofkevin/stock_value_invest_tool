@@ -971,6 +971,17 @@ table.grid td .quote-link{white-space:nowrap;font-size:12px}
   background:linear-gradient(transparent 62%,var(--tint) 62%);
   padding:0 1px;border-radius:2px;
 }
+/* 重点句：在 b 的记号笔底色外再套一圈红框。仍是行内元素，
+   跨行时由 box-decoration-break 让每一行各自带框，不撑乱行距；
+   底色清掉，避免记号笔色带和红框叠在一起。 */
+.motto-item b.motto-box{
+  background:transparent;
+  border:1.5px solid #dc2626;
+  border-radius:4px;
+  padding:1px 5px;
+  -webkit-box-decoration-break:clone;
+  box-decoration-break:clone;
+}
 /* 公式：等宽 + 斜体数字会歪，所以只用等宽、字号降半档，浅底细边做成"筹码"，
    一眼能认出它不是句子的一部分 */
 .motto-fx{
