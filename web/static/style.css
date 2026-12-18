@@ -627,10 +627,10 @@ table.grid tr.grouprow td{background:#f8fafc;font-weight:700;color:#334155;
   .gate-cards{grid-template-columns:1fr}
   .cards.cards-5{grid-template-columns:1fr 1fr}
   .charts,.two{grid-template-columns:1fr}
-  /* 窄屏装不下两栏，恢复换行；靠 margin-left:auto 让换下去的日期块仍然靠右，
+  /* 窄屏装不下两栏：标题、日期、说明依次纵向排，日期块仍然靠右，
      而不是像默认那样贴着左边。 */
-  .regime-head{flex-wrap:wrap}
-  .regime-when{margin-left:auto}
+  .regime-head{grid-template-columns:1fr;grid-template-areas:"title" "when" "sub"}
+  .regime-when{justify-self:end}
 }
 @media (max-width:600px){
   .page{padding:14px 12px 36px}
@@ -755,16 +755,22 @@ table.grid td .quote-link{white-space:nowrap;font-size:12px}
    刻意不做成图表——它只是"今天大概在什么位置"的背景板，看数就够了；
    要连成线看变化，展开下面那张近 8 周的小表。 */
 .regime{margin-bottom:22px}
-/* 头部两栏：左边说明、右边日期块。这里**不换行**——`flex-wrap:wrap` 一旦触发，
-   右栏会被丢到下一行行首，再叠上 `text-align:right` + `nowrap`，字就往左溢出面板
-   （2026-11-24 加了第二行「数据截至 · 计算于」之后踩到）。宁可让左边那句说明折行，
-   日期块自己保持 nowrap、右边缘贴着面板。窄屏由 @media (max-width:900px) 恢复换行。 */
-.regime-head{display:flex;justify-content:space-between;align-items:flex-start;
-  gap:16px;flex-wrap:nowrap;margin-bottom:2px}
-.regime-head>div:first-child{min-width:0}
-.regime-head .sub{margin-bottom:0}
-.regime-when{font-size:12px;color:var(--muted);text-align:right;line-height:1.9;
-  white-space:nowrap;flex:0 0 auto}
+/* 头部三块：标题与日期块同一行，说明文字单独占满下一行。
+   原先 flex 两栏会把说明挤在左栏（约 900px），日期块下方整片留白；
+   这里用 grid 的 title / when / sub 区域，first-child 的 div 设为 contents，
+   让 h2 和 .sub 直接成为网格项，.sub 横跨两列吃满面板宽度。
+   日期块保持 nowrap、右边缘贴着面板；窄屏由 @media (max-width:900px) 叠成三行。 */
+.regime-head{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;
+  grid-template-areas:"title when" "sub sub";
+  align-items:start;column-gap:16px;margin-bottom:2px;
+}
+.regime-head>div:first-child{display:contents}
+.regime-head>div:first-child>h2{grid-area:title;min-width:0}
+.regime-head .sub{grid-area:sub;margin:0}
+.regime-when{grid-area:when;justify-self:end;
+  font-size:12px;color:var(--muted);text-align:right;line-height:1.9;
+  white-space:nowrap}
 .regime-when b{color:var(--ink);font-variant-numeric:tabular-nums}
 .regime-calc{display:block;font-size:11.5px;color:#94a3b8}
 .regime-cards{grid-template-columns:repeat(auto-fit,minmax(240px,1fr));
