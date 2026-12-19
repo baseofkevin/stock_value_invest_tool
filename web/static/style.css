@@ -766,8 +766,12 @@ table.grid td .quote-link{white-space:nowrap;font-size:12px}
   align-items:start;column-gap:16px;margin-bottom:2px;
 }
 .regime-head>div:first-child{display:contents}
-.regime-head>div:first-child>h2{grid-area:title;min-width:0}
-.regime-head .sub{grid-area:sub;margin:0}
+/* 这三块标题嵌在 .regime-head 里，够不到 `.panel > h2`，会退回浏览器默认
+   h2 字号；统一到面板标题的 15px（量能背景 / 全部记录 / 大势·A股整体）。 */
+.regime-head>div:first-child>h2{grid-area:title;min-width:0;font-size:15px;margin:0 0 2px}
+/* 说明文字缩小到与面板直系 .sub 同一档：这几段读图口径较长，
+   16px 会把标题和下方的图/表推得太远。 */
+.regime-head .sub{grid-area:sub;margin:0;font-size:12px;line-height:1.65;color:var(--muted)}
 .regime-when{grid-area:when;justify-self:end;
   font-size:12px;color:var(--muted);text-align:right;line-height:1.9;
   white-space:nowrap}
@@ -1059,7 +1063,7 @@ td[data-tip]:hover .num-tip{border-bottom-color:#0f766e}
 /* 行业分布柱图：与下方名单联动。图框固定高度、行业多时在框内滚，
    柱子按只数从高到低，点一根只看该行业——所以它挨着名单、不另起一页。 */
 .growth-chart-grid{
-  display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.9fr) minmax(0,.9fr);
+  display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.9fr);
   gap:14px;align-items:stretch;margin:16px 0 18px;
 }
 .growth-chart-grid .growth-industry{margin:0;min-width:0}
@@ -1081,16 +1085,6 @@ td[data-tip]:hover .num-tip{border-bottom-color:#0f766e}
 }
 .growth-industry-notes .growth-industry-top{border-color:#fde7c6;color:#b45309}
 .growth-industry-notes .growth-industry-top em{color:#b45309}
-/* 上市年限分布与行业图、笔记图并排一行；三张图同高由模板脚本统一设。 */
-.growth-industry-age{
-  border-color:#dbe7f5;
-  background:
-    radial-gradient(900px 220px at 100% 0%,rgba(59,130,246,.08),transparent 65%),
-    linear-gradient(180deg,#fbfdff,#f6f9fe);
-}
-.growth-industry-age .growth-industry-wrap{border-top-color:#dbe7f5;border-bottom-color:#dbe7f5}
-.growth-industry-age .growth-industry-top{border-color:#dbeafe;color:#1d4ed8}
-.growth-industry-age .growth-industry-top em{color:#1d4ed8}
 .growth-industry-empty{
   flex:1;min-height:260px;display:flex;flex-direction:column;
   align-items:center;justify-content:center;gap:6px;padding:18px;

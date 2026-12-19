@@ -143,37 +143,6 @@
     </div>
     {% endif %}
   </div>
-  <div class="growth-industry growth-industry-age">
-    <div class="growth-industry-head">
-      <div>
-        <h3>上市时间分布 <span class="tag">{{ age_known }} 只有日期</span></h3>
-        <p class="sub">按公司上市年限分档（今天 − 上市日期；区间含下限不含上限），点任意柱子只看该档的股票，再点一次或按「显示全部」恢复全表。</p>
-      </div>
-      {% if age_top %}
-      <div class="growth-industry-top growth-industry-top--age">
-        <span>最多</span>
-        <b>{{ age_top.label }}</b>
-        <em>{{ age_top.n }} 只</em>
-      </div>
-      {% endif %}
-    </div>
-    {% if age_known %}
-    <div class="growth-industry-canvas">
-      <div class="growth-industry-wrap" id="growth-age-wrap">
-        <div class="growth-industry-inner"><canvas id="growth-age-chart" role="img" aria-label="{{ period|season }} 命中股票按上市年限分布柱状图"></canvas></div>
-      </div>
-    </div>
-    <p class="growth-industry-foot">
-      <span>共 {{ age_known }} 只有上市日期 · {{ age_counts|length }} 个档位</span>
-      {% if age_missing %}<span>{{ age_missing }} 只缺上市日期（名单显示「—」，不进图）</span>{% endif %}
-    </p>
-    {% else %}
-    <div class="growth-industry-empty">
-      <b>这一季还没有上市日期</b>
-      <span>名单里的上市年限都显示「—」；补齐 shared.db.stock.list_date 后这里就会按年限分布。</span>
-    </div>
-    {% endif %}
-  </div>
   </div>
 
   <div class="growth-list-head">
@@ -197,7 +166,7 @@
       </thead>
       <tbody>
         {% for r in rows %}
-        <tr data-period="{{ period }}" data-symbol="{{ r.symbol }}" data-name="{{ r.name }}" data-industry="{{ r.industry or '' }}" data-age="{{ r.age_bucket }}" data-note="{{ '1' if (r.note.updated_at or r.note.images) else '0' }}">
+        <tr data-period="{{ period }}" data-symbol="{{ r.symbol }}" data-name="{{ r.name }}" data-industry="{{ r.industry or '' }}" data-note="{{ '1' if (r.note.updated_at or r.note.images) else '0' }}">
           <td class="research-cell">
             <button class="research-btn{{ ' on' if r.researched }}" type="button"
                     data-symbol="{{ r.symbol }}" data-name="{{ r.name or '' }}"
@@ -263,8 +232,6 @@
 (function () {
   const payload = {{ industry_counts|tojson }};
   const notePayload = {{ note_industry_counts|tojson }};
-  const agePayload = {{ age_counts|tojson }};
-  const ageKnown = {{ age_known }};
   const canvas = document.getElementById('growth-industry-chart');
   const wrap = document.getElementById('growth-industry-wrap');
   if (!canvas || !wrap || !payload.length) return;
@@ -275,13 +242,8 @@
   const noteValues = notePayload.map(d => d.n);
   const total = values.reduce((a, b) => a + b, 0);
   const noteTotal = noteValues.reduce((a, b) => a + b, 0);
-  const ageLabels = agePayload.map(d => d.label);
-  const ageValues = agePayload.map(d => d.n);
-  const ageTotal = ageValues.reduce((a, b) => a + b, 0);
   const noteCanvas = document.getElementById('growth-note-chart');
   const noteWrap = document.getElementById('growth-note-wrap');
-  const ageCanvas = document.getElementById('growth-age-chart');
-  const ageWrap = document.getElementById('growth-age-wrap');
 
   let pick = null;                     // {kind, value}；null = 全表
   const filter = createChartFilter({
@@ -299,22 +261,16 @@
     const t = noteValues.length > 1 ? i / (noteValues.length - 1) : 0;
     return `hsla(${34 - t * 18}, 78%, ${48 + t * 13}%, .88)`;
   });
-  const ageColors = ageValues.map((_, i) => {
-    const t = ageValues.length > 1 ? i / (ageValues.length - 1) : 0;
-    return `hsla(${214 - t * 22}, 58%, ${50 + t * 10}%, .88)`;
-  });
   const INDUSTRY_SELECT = 'rgba(15,118,110,.98)';
   const NOTE_SELECT = 'rgba(180,83,9,.98)';
-  const AGE_SELECT = 'rgba(37,99,235,.98)';
   const DIM = 'rgba(203,213,225,.48)';
 
-  /* 三张图并排同高：柱多的图负责滚，柱少的把行距拉开。
+  /* 两张图并排同高：柱多的图负责滚，柱少的把行距拉开。
      行业多时标签行高固定 26px，不会为了塞进 420px 挤成一条黑带。 */
   const natural = labels.length * 26 + 42;
   const noteNatural = noteLabels.length * 26 + 42;
-  const ageNatural = ageLabels.length * 26 + 42;
   const boxH = Math.max(170, Math.min(420,
-    Math.max(natural, noteNatural, ageNatural)));
+    Math.max(natural, noteNatural)));
   wrap.style.height = boxH + 'px';
   wrap.querySelector('.growth-industry-inner').style.height =
     Math.max(boxH, natural) + 'px';
@@ -322,11 +278,6 @@
     noteWrap.style.height = boxH + 'px';
     noteWrap.querySelector('.growth-industry-inner').style.height =
       Math.max(boxH, noteNatural) + 'px';
-  }
-  if (ageWrap) {
-    ageWrap.style.height = boxH + 'px';
-    ageWrap.querySelector('.growth-industry-inner').style.height =
-      Math.max(boxH, ageNatural) + 'px';
   }
 
   /* 柱尾直接写只数：两张图要回答的都是「每个行业多少家」，
@@ -439,22 +390,8 @@
       })
     : null;
 
-  const ageChart = ageCanvas && ageKnown
-    ? horizontalBar(ageCanvas, ageLabels, ageValues, ageColors, {
-        pluginId: 'growthAgeValueLabels',
-        labelColor: '#1e3a8a',
-        maxBarThickness: 24,
-        categoryPercentage: .66,
-        xTitle: '企业数量（只）',
-        tip: '点击只看这个上市年限档的股票',
-        pct: i => ageTotal
-          ? Math.round(ageValues[i] / ageTotal * 1000) / 10 : 0,
-        onClick: toggleAge,
-      })
-    : null;
-
   /* 只有当前选中的那张图高亮：点行业时行业图亮、笔记图不抢戏；
-     点年限再看另一张图时，原来那些高亮也该撤掉。`match` 为 null 就是全用底色。 */
+     另一张图原来那些高亮也该撤掉。`match` 为 null 就是全用底色。 */
   function paintChart(chart, rows, baseColors, selectedColor, match) {
     const ds = chart.data.datasets[0];
     const colors = rows.map((row, i) => {
@@ -476,11 +413,6 @@
       const noteMatch = pick && pick.kind === 'note'
         ? row => (row.industry || '') === pick.value : null;
       paintChart(noteChart, notePayload, noteColors, NOTE_SELECT, noteMatch);
-    }
-    if (ageChart) {
-      const ageMatch = pick && pick.kind === 'age'
-        ? row => row.key === pick.value : null;
-      paintChart(ageChart, agePayload, ageColors, AGE_SELECT, ageMatch);
     }
   }
 
@@ -511,18 +443,6 @@
     paint();
   }
 
-  function toggleAge(i) {
-    const key = agePayload[i].key;
-    if (pick && pick.kind === 'age' && pick.value === key) {
-      pick = null;
-      filter.reset();
-    } else {
-      pick = {kind: 'age', value: key};
-      filter.apply(tr => (tr.dataset.age || '') === key,
-                   '上市时间：' + ageLabels[i]);
-    }
-    paint();
-  }
 })();
 </script>
 {% endif %}

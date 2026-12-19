@@ -2959,8 +2959,8 @@ class TestGrowthPage(WebCase):
         # 这一季还没笔记：右侧卡仍要出现，但给的是引导空态，不是空白画布
         self.assertIn("这一季还没有笔记", html)
 
-    def test_listing_age_column_and_chart(self):
-        """「公司上市时间」列与上市年限分布图：读 shared.db.stock.list_date。"""
+    def test_listing_age_column(self):
+        """「公司上市时间」列：读 shared.db.stock.list_date；上市时间柱图已移除。"""
         self._seed()
         import datetime as dt
         import sqlite3
@@ -2980,21 +2980,19 @@ class TestGrowthPage(WebCase):
             conn.close()
         html = self.client().get("/growth").get_data(as_text=True)
         self.assertIn("公司上市时间", html)
-        self.assertIn("上市时间分布", html)
-        self.assertIn('id="growth-age-chart"', html)
-        self.assertIn('id="growth-age-wrap"', html)
-        self.assertIn('data-age="0-3"', html)
-        self.assertIn('data-age="25-30"', html)
-        self.assertIn("2 只有上市日期", html)
-        self.assertIn("0–3 年", html)
-        self.assertIn("30 年以上", html)
+        self.assertIn("1.0", html)
+        self.assertIn("27.0", html)
+        self.assertNotIn("上市时间分布", html)
+        self.assertNotIn('id="growth-age-chart"', html)
+        self.assertNotIn('data-age="0-3"', html)
 
-    def test_listing_age_chart_degrades_without_shared_db(self):
-        """shared.db 没建 / 没有 stock 表：列显示「—」，图给空态，不 500。"""
+    def test_listing_age_column_degrades_without_shared_db(self):
+        """shared.db 没建 / 没有 stock 表：列显示「—」，不 500。"""
         self._seed()
         html = self.client().get("/growth").get_data(as_text=True)
         self.assertIn("公司上市时间", html)
-        self.assertIn("这一季还没有上市日期", html)
+        self.assertIn("—", html)
+        self.assertNotIn("这一季还没有上市日期", html)
 
     def test_note_industry_chart_hooks(self):
         """右侧笔记分布：按行业数已写只数，行带笔记标记，点击筛选的挂点齐全。"""
