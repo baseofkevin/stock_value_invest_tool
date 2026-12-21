@@ -21,6 +21,7 @@
 --------------------------------------
     run            每次运行一行：工具、基准日、起止时间、命令行、批量/单只、成功/失败数
     select_result  选股：启动日、量能倍数、距 MA%、换手分位、星级、收盘、市值
+    select_watch_result 选股扩展观察池：旧规则不过、但 MA120 趋势通过的票
     cycle_result   周期弹性：是否周期股、毛利率 σ/CV/中位、弹性比值与档位、产能分位
     quality_result 质量初筛：Q 与档位、纯质量结论、风险命中/提示/已知
     valuation_result 估值：V 与档位、Q×V 结论、Q、目标价、机构覆盖
@@ -90,6 +91,9 @@ create table if not exists select_result(
     ma20_gap_pct real,
     ma60_gap_pct real,
     gross_margin_up text,          -- 2026-12-04 起选股不再写这一列（历史值保留）
+    ma20_ma60_ratio real,          -- 旧规则差距：MA20/MA60（2026-12-21 起）
+    ma120_slope_pct real,          -- MA120 近 20 日斜率 %（只做标签，2026-12-21 起）
+    ma120_ok integer,              -- 1 = MA120 斜率 ≥ -2%（只做标签，不淘汰）
     turnover20 real,
     pool_turnover_rank real,
     pool_size integer,
@@ -100,6 +104,35 @@ create table if not exists select_result(
     primary key(run_id, symbol)
 );
 create index if not exists select_lookup on select_result(symbol);
+
+-- 扩展观察池：主名单被旧规则 ④a/④b 挡下、但 MA120 趋势通过，且其余闸门也过的票。
+-- 单独一张表，**不混进 select_result**：下游 `--from-select` / 看板合并 /
+-- 周期质量估值都按 select_result 的 run_id 取数，混进去会改变它们的名单。
+create table if not exists select_watch_result(
+    run_id integer not null references run(id) on delete cascade,
+    symbol text not null,
+    name text,
+    industry text,
+    launch_date text,
+    days_since_launch integer,
+    vol_multiple real,
+    launch_gain_pct real,
+    ma20_gap_pct real,
+    ma60_gap_pct real,
+    ma20_ma60_ratio real,
+    ma120_slope_pct real,
+    ma120_ok integer,
+    turnover20 real,
+    pool_turnover_rank real,
+    pool_size integer,
+    stars text,
+    close real,
+    market_cap_yi real,
+    watch_reason text,
+    payload text,
+    primary key(run_id, symbol)
+);
+create index if not exists select_watch_lookup on select_watch_result(symbol);
 
 create table if not exists cycle_result(
     run_id integer not null references run(id) on delete cascade,
@@ -178,7 +211,7 @@ def connect(db: str | Path | None = None) -> sqlite3.Connection:
 
 
 #: 结果库当前 schema 版本。与 shared.db 的 user_version 是两套编号，互不相干。
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def _migrate(conn) -> None:
@@ -192,6 +225,10 @@ def _migrate(conn) -> None:
     "本地财报不足 3 期"的票本来就该跳过、不该记成失败——但原来的 `n_fail`
     是"没能入库的只数"，把跳过一起算进去了，看板上就成了假失败。老行一律
     按 0 算：那几次确实没分开记，编不出来。
+
+    v3 → v4：`select_result` 加 MA120 标签三列；新增 `select_watch_result`。
+    老行这些列留 NULL（历史批次没有这个标签），不影响任何旧查询；看板按
+    `—` 显示。新表由上面的 `SCHEMA` 在 `executescript` 里先建好。
     """
     ver = conn.execute("pragma user_version").fetchone()[0]
     if ver >= SCHEMA_VERSION:
@@ -201,6 +238,13 @@ def _migrate(conn) -> None:
         conn.execute("alter table run add column kind text not null default 'batch'")
     if ver < 3 and "n_skip" not in cols:
         conn.execute("alter table run add column n_skip integer not null default 0")
+    if ver < 4:
+        sel_cols = {r[1] for r in conn.execute("pragma table_info(select_result)")}
+        for name, decl in (("ma20_ma60_ratio", "real"),
+                           ("ma120_slope_pct", "real"),
+                           ("ma120_ok", "integer")):
+            if name not in sel_cols:
+                conn.execute(f"alter table select_result add column {name} {decl}")
     conn.execute(f"pragma user_version={SCHEMA_VERSION}")
     conn.commit()
 
@@ -286,6 +330,10 @@ def _select_row(r: dict) -> tuple:
         _num(r.get("ma60_gap_pct") if r.get("ma60_gap_pct") is not None
              else r.get("距MA60%")),
         str(r.get("gross_margin_up") or r.get("毛利率改善") or ""),   # 旧列，选股已不填
+        _num(r.get("ma20_ma60_ratio")),
+        _num(r.get("ma120_slope_pct")),
+        (None if r.get("ma120_ok") is None
+         else (1 if r.get("ma120_ok") else 0)),
         _num(r.get("turnover20") if r.get("turnover20") is not None
              else r.get("20日换手%")),
         _num(r.get("pool_turnover_rank") if r.get("pool_turnover_rank") is not None
@@ -295,6 +343,22 @@ def _select_row(r: dict) -> tuple:
         _num(r.get("close") if r.get("close") is not None else r.get("最新收盘价")),
         _num(r.get("market_cap_yi") if r.get("market_cap_yi") is not None
              else r.get("总市值（亿）")),
+        json.dumps(r, ensure_ascii=False, default=str),
+    )
+
+
+def _watch_row(r: dict) -> tuple:
+    return (
+        r.get("symbol") or r.get("code"), r.get("name"), r.get("industry"),
+        r.get("launch_date"), r.get("days_since_launch"),
+        _num(r.get("vol_multiple")), _num(r.get("launch_gain_pct")),
+        _num(r.get("ma20_gap_pct")), _num(r.get("ma60_gap_pct")),
+        _num(r.get("ma20_ma60_ratio")), _num(r.get("ma120_slope_pct")),
+        (None if r.get("ma120_ok") is None
+         else (1 if r.get("ma120_ok") else 0)),
+        _num(r.get("turnover20")), _num(r.get("pool_turnover_rank")),
+        r.get("pool_size"), str(r.get("stars") or ""), _num(r.get("close")),
+        _num(r.get("market_cap_yi")), r.get("watch_reason"),
         json.dumps(r, ensure_ascii=False, default=str),
     )
 
@@ -333,6 +397,7 @@ def _valuation_row(r: dict) -> tuple:
 _COLUMNS = {
     "select": ("symbol,name,industry,launch_date,days_since_launch,vol_multiple,"
                "launch_gain_pct,ma20_gap_pct,ma60_gap_pct,gross_margin_up,"
+               "ma20_ma60_ratio,ma120_slope_pct,ma120_ok,"
                "turnover20,pool_turnover_rank,pool_size,stars,close,"
                "market_cap_yi,payload"),
     "cycle": ("symbol,name,is_cycle,gm_std_pp,gm_cv_pct,gm_median_pct,"
@@ -346,10 +411,18 @@ _COLUMNS = {
 _MAPPER = {"select": _select_row, "cycle": _cycle_row,
            "quality": _quality_row, "valuation": _valuation_row}
 
+WATCH_TABLE = "select_watch_result"
+_WATCH_COLUMNS = ("symbol,name,industry,launch_date,days_since_launch,"
+                  "vol_multiple,launch_gain_pct,ma20_gap_pct,ma60_gap_pct,"
+                  "ma20_ma60_ratio,ma120_slope_pct,ma120_ok,turnover20,"
+                  "pool_turnover_rank,pool_size,stars,close,market_cap_yi,"
+                  "watch_reason,payload")
+
 
 def save(tool: str, rows: list[dict], target_date: str, *, argv: str | None = None,
          db: str | Path | None = None, note: str | None = None,
-         kind: str = "batch", n_fail: int = 0, n_skip: int = 0) -> int:
+         kind: str = "batch", n_fail: int = 0, n_skip: int = 0,
+         watch_rows: list[dict] | None = None) -> int:
     """把一次运行的结果写进结果库，返回 run_id。
 
     `n_fail` 是**调用方知道、但没能入库**的只数（利润表为空、取数失败）。
@@ -364,11 +437,13 @@ def save(tool: str, rows: list[dict], target_date: str, *, argv: str | None = No
     """
     if tool not in TOOLS:
         raise ValueError(f"未知工具 {tool!r}，只支持 {TOOLS}")
+    if watch_rows and tool != "select":
+        raise ValueError("watch_rows 只支持 select 工具")
     # kind 写错是调用方的编程错误，不是"落库偶发失败"：必须抛出来，
     # 别被下面那个 `except Exception: warn` 吞掉，否则全库都变成 batch。
     if kind not in KINDS:
         raise ValueError(f"未知 kind {kind!r}，只支持 {KINDS}")
-    if not rows and not n_skip:
+    if not rows and not watch_rows and not n_skip:
         # 一只都没跳过的空批次照旧不记账（当次没有任何可记的事实）；
         # 但"整批都被跳过"必须留一条台账，否则看板上这一天等于没跑。
         return 0
@@ -397,6 +472,21 @@ def save(tool: str, rows: list[dict], target_date: str, *, argv: str | None = No
                 n_ok += 1
             except Exception as e:              # noqa: BLE001
                 _warn(f"写入一行失败（{r.get('symbol') or r.get('code')}）：{e}")
+        # 扩展观察池和主名单挂在同一个 run 上（同一批、同一基准日），但计入
+        # 独立的表；n_ok 仍只数主名单，避免看板把观察池算进「入选 N 只」。
+        if watch_rows:
+            wsql = (f"insert or replace into {WATCH_TABLE}(run_id,{_WATCH_COLUMNS}) "
+                    f"values(?," + ",".join("?" * len(_WATCH_COLUMNS.split(","))) + ")")
+            for r in watch_rows:
+                try:
+                    vals = list(_watch_row(r))
+                    vals[0] = norm_symbol(vals[0])
+                    if not vals[0]:
+                        _warn("跳过一行没有代码的观察池结果")
+                        continue
+                    conn.execute(wsql, (run_id,) + tuple(vals))
+                except Exception as e:          # noqa: BLE001
+                    _warn(f"写入一行观察池失败（{r.get('symbol')}）：{e}")
         finish_run(conn, run_id, n_ok, max(0, n_fail) + (len(rows) - n_ok),
                    max(0, n_skip))
         return run_id
@@ -684,6 +774,9 @@ def dedupe(conn: sqlite3.Connection, *, apply: bool = False,
             orphans += conn.execute(
                 f"delete from {TABLE[tool]} where run_id not in "
                 "(select id from run)").rowcount or 0
+        orphans += conn.execute(
+            f"delete from {WATCH_TABLE} where run_id not in "
+            "(select id from run)").rowcount or 0
     out["applied"] = True
     out["orphans"] = orphans
     return out
@@ -763,6 +856,9 @@ def prune_test_batches(conn: sqlite3.Connection, *, apply: bool = False,
             orphans += conn.execute(
                 f"delete from {TABLE[tool]} where run_id not in "
                 "(select id from run)").rowcount or 0
+        orphans += conn.execute(
+            f"delete from {WATCH_TABLE} where run_id not in "
+            "(select id from run)").rowcount or 0
     out["applied"] = True
     out["orphans"] = orphans
     return out
@@ -832,6 +928,9 @@ def main(argv=None) -> int:
                     "delete from run where tool=? and id<?", (tool, keep))
                 conn.execute(f"delete from {TABLE[tool]} where run_id not in "
                              f"(select id from run where tool=?)", (tool,))
+                if tool == "select":
+                    conn.execute(f"delete from {WATCH_TABLE} where run_id not in "
+                                 "(select id from run where tool='select')")
                 conn.commit()
                 print(f"{tool}: 删掉 {cur.rowcount} 次旧运行")
         finally:

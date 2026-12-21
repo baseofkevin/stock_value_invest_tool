@@ -62,6 +62,35 @@ class SaveAndReadTest(unittest.TestCase):
         self.assertEqual(got[0]["name"], "贵州茅台")
         self.assertAlmostEqual(got[0]["vol_multiple"], 1.5)
 
+    def test_select_ma120_label_and_watch_table_are_separate(self):
+        """MA120 标签进主表；扩展观察池单独一张表，不能混进 select_result。"""
+        run_id = results.save(
+            "select",
+            [{"symbol": "600519", "name": "贵州茅台",
+              "ma20_ma60_ratio": 1.02, "ma120_slope_pct": -1.23,
+              "ma120_ok": True}],
+            "2026-11-13", db=self.db,
+            watch_rows=[{"symbol": "000001", "name": "平安银行",
+                         "ma20_ma60_ratio": 0.91, "ma120_slope_pct": -0.5,
+                         "ma120_ok": True, "watch_reason": "旧规则不过"}])
+        self.assertEqual([r["symbol"] for r in results.latest("select", db=self.db)],
+                         ["sh600519"], "latest() 只读主名单")
+        conn = results.connect(self.db)
+        try:
+            main = conn.execute(
+                "select ma20_ma60_ratio, ma120_slope_pct, ma120_ok "
+                "from select_result where run_id=?", (run_id,)).fetchone()
+            watch = conn.execute(
+                "select symbol, ma120_ok, watch_reason "
+                "from select_watch_result where run_id=?", (run_id,)).fetchone()
+            n_ok = conn.execute("select n_ok from run where id=?",
+                                (run_id,)).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(tuple(main), (1.02, -1.23, 1))
+        self.assertEqual(tuple(watch), ("sz000001", 1, "旧规则不过"))
+        self.assertEqual(n_ok, 1, "观察池不计入 run.n_ok")
+
     def test_payload_is_json_and_keeps_extra_fields(self):
         rows = [{"symbol": "sh600019", "name": "宝钢股份",
                  "something_new": {"nested": [1, 2, 3]}}]

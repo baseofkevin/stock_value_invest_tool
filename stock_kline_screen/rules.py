@@ -21,13 +21,17 @@
    创业板/科创板 20.00% 都落区间内，只有北交所 30% 会被挡。③ 保留的只是
    「启动日必须查得到横截面行」这条**数据完整性兜底**，不是筛选条件。
 5. **⑥ 「启动后未跌破 MA20」**（恒不触发，见 `judge` 末尾的说明与 README §3.6）。
+
+2026-12-21 起 `find_start` 额外计算 MA120 趋势标签（`ma120_slope` / `ma120_ok`），
+`judge` 默认主名单行为不变；它只用于输出标签和扩展观察池（README §3.12）。
 """
 
 from __future__ import annotations
 
 import re
 
-from .params import K_VOL, MIN_HISTORY, NEW_STOCK_YEARS
+from .params import (K_VOL, MA120_LOOKBACK, MA120_TOL, MIN_HISTORY,
+                     NEW_STOCK_YEARS)
 
 
 def fnum(v):
@@ -73,9 +77,17 @@ def find_start(code, name, bars, S):
         mprev = ma(cl, 20, ci - 1)
         if mprev is not None and cl[ci - 1] > mprev:
             return None, "非真上穿（连续站上 MA20 超过回扫上限）"
+    m120 = ma(cl, 120, ci)
+    m120_prev = ma(cl, 120, ci - MA120_LOOKBACK)
+    ma120_slope = ((m120 / m120_prev - 1) * 100
+                   if m120 is not None and m120_prev else None)
+    ma120_ok = (m120 >= m120_prev * MA120_TOL
+                if m120 is not None and m120_prev is not None else None)
     return {"code": code, "name": name, "d_star": bars[ci]["date"], "age": i - ci,
             "close": cl[i], "ma20": ma(cl, 20, i), "ma60": ma(cl, 60, i),
             "cl_s": cl[ci], "m20s": ma(cl, 20, ci), "m60s": ma(cl, 60, ci),
+            "m120s": m120, "m120_prev": m120_prev,
+            "ma120_slope": ma120_slope, "ma120_ok": ma120_ok,
             "vcross": (vo[ci] / (sum(vo[ci - 5:ci]) / 5)
                        if ci >= 5 and sum(vo[ci - 5:ci]) else 0),
             "_ci": ci, "_i": i}, ""
@@ -132,7 +144,7 @@ def dd_gate(det, bars, r_max, lr_max, window, gap):
 
 
 def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
-          k_vol, gap, c3, dd=None):
+          k_vol, gap, c3, dd=None, *, old_rule=True, new_rule=False):
     """逐条裁决。返回 (是否入选, 剔除原因)。
 
     现存五条：⑦ 新鲜度 → ② 放量 → ④ 均线结构 → ⑤ ST/次新 → ⑧ 底部位置。
@@ -144,6 +156,11 @@ def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
 
     `dd` 是 ⑧ 的参数四元组 `(r_max, lr_max, window, gap)`；`None` = 关闭 ⑧
     （旧调用点、单测里不传就保持原行为）。
+
+    `old_rule` / `new_rule` 是 2026-12-21 加的可选开关，只给「扩展观察池」用：
+      * 默认 `old_rule=True, new_rule=False` = 主名单的现行裁决，行为不变；
+      * `old_rule=False, new_rule=True` = 旧 ④a/④b 不要求，但要求 MA120 趋势通过，
+        用来找出「旧规则不过、但新规则过」的观察池票。
     """
     c = det["code"]
     d0 = det["d_star"]
@@ -163,10 +180,17 @@ def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
         return False, f"③ 启动日({d0})不在本次覆盖窗口（该股存在停牌）"
     if c not in cross_by_day[d0]:
         return False, f"③ 启动日({d0})缺横截面数据（停牌或数据缺口）"
-    if det["m20s"] is None or det["m60s"] is None:
-        return False, "④ 启动日无均线数据"
-    if det["m20s"] < det["m60s"] * c3:
-        return False, f"④ 启动日 MA20 < MA60×{c3}"
+    if old_rule:
+        if det["m20s"] is None or det["m60s"] is None:
+            return False, "④ 启动日无均线数据"
+        if det["m20s"] < det["m60s"] * c3:
+            return False, f"④ 启动日 MA20 < MA60×{c3}"
+    if new_rule:
+        if det.get("ma120_ok") is None:
+            return False, "④ 启动日无 MA120 数据"
+        if not det["ma120_ok"]:
+            return False, (f"④ 启动日 MA120 20日斜率 < "
+                           f"{(MA120_TOL - 1) * 100:+.0f}%")
     # ④c「MA20(d*) > MA20(d*−3)×0.99」已于 2026-12-03 删除。它与 ⑧ 回答的是
     # 同一个问题（还在下跌途中吗），实测四个基准日里它挡下的票有 65%~90%
     # 随后照样被 ⑧ 挡死；97 个基准日、1819 条样本的前瞻 20 日收益差异
@@ -192,6 +216,16 @@ def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
         if not ok:
             return False, why
     return True, ""
+
+
+def old_rule_failed(reason):
+    """主裁决的 `why` 是否停在旧 ④a/④b（均线可得或 MA20≥MA60×C3）。
+
+    扩展观察池只在「主名单被旧规则挡下」时才有意义；其他原因（⑦②③⑤⑧）
+    即使换用新规则也不该放进来。单独抽出来，避免 pipeline 里直接匹配文案。
+    """
+    return (reason == "④ 启动日无均线数据"
+            or reason.startswith("④ 启动日 MA20 < MA60×"))
 
 
 REJ_STAGE = {"FS": "find_start 定位启动日",

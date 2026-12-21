@@ -552,6 +552,67 @@ def test_hard_filter_can_fire() -> None:
           str(st["pool_n"]))
 
 
+def test_ma120_label_and_watchlist() -> None:
+    section("MA120 只做标签；旧规则不过但新规则过的票进入扩展观察池")
+    cal = days(200)
+    S = cal[-1]
+    need = cal[-5:]
+    good, watch_sym = "sh600001", "sh600005"
+
+    # 观察票：前 187 天 10.00 → 8 天跌到 7.50 → 连续 5 天反弹到 9.40。
+    # 启动日(第 1 根反弹) MA20/MA60 ≈ 0.927 < 0.95（旧规则不过），
+    # 但 MA120 近 20 日斜率 ≈ -1.75%（新规则过）；量能 5 倍、距启动 4 日。
+    closes = [10.0] * 187 + [7.5] * 8 + [9.0, 9.1, 9.2, 9.3, 9.4]
+    watch_bars = []
+    for j, (d, c) in enumerate(zip(cal, closes)):
+        watch_bars.append({"date": d, "open": c, "high": c * 1.01,
+                           "low": c * 0.99, "close": c,
+                           "volume": 5_000_000.0 if j == 195 else 1_000_000.0,
+                           "amount": 0.0})
+
+    kline = {good: bars_for(cal), watch_sym: watch_bars}
+    scan = {}
+    for d in need:
+        rows = []
+        for sym, name in ((good, "好票"), (watch_sym, "观察票")):
+            rows.append({"date": d, "symbol": sym, "name": name,
+                         "close": 10.0, "pct_chg": 0.0})
+        scan[d] = rows
+
+    hub = FakeHub(
+        cal=TradingCalendar(cal, cal[0], cal[-1]), kline=kline, scan=scan,
+        profiles={good: {"symbol": good, "list_date": "2010-01-01",
+                         "industry": "白酒", "is_financial": 0},
+                  watch_sym: {"symbol": watch_sym, "list_date": "2010-01-01",
+                              "industry": "化工", "is_financial": 0}},
+        quotes={good: {"symbol": good, "trade_date": S, "circ_mv": 1e10,
+                       "total_mv": 2e10, "price": 10.5},
+                watch_sym: {"symbol": watch_sym, "trade_date": S,
+                            "circ_mv": 1e10, "total_mv": 2e10, "price": 9.9}})
+    st = {}
+    rc, out = run_quiet(hub, args(), st)
+    check("跑通", rc == 0, str(rc))
+    check("好票进主名单", [x["code"] for x in st["final"]] == [good],
+          str([x["code"] for x in st["final"]]))
+    check("观察票不在主名单", watch_sym not in [x["code"] for x in st["final"]])
+    check("观察票进入扩展观察池",
+          [x["code"] for x in st["watch"]] == [watch_sym],
+          str([x["code"] for x in st["watch"]]))
+    check("观察票被旧规则挡下，原因记在主名单剔除里",
+          "MA20 < MA60" in st["rej_code"][watch_sym][1],
+          str(st["rej_code"].get(watch_sym)))
+    if st["watch"]:
+        w = st["watch"][0]
+        check("观察票 MA120 标签为通过", w.get("ma120_ok") is True, str(w.get("ma120_ok")))
+        check("观察票 MA120 斜率已计算",
+              w.get("ma120_slope") is not None and w["ma120_slope"] < 0,
+              str(w.get("ma120_slope")))
+    check("终端输出出现扩展观察池", "扩展观察池 1 只" in out)
+    check("终端输出主名单独有 MA120 标签",
+          "MA120斜率" in out and "通过" in out)
+    check("终端不再显示 MA20/60 列", "MA20/60" not in out)
+
+
 def main() -> int:
     test_happy_path()
     test_st_excluded()
@@ -563,6 +624,7 @@ def main() -> int:
     test_window_too_short()
     test_turnover_denominator_is_pool()
     test_hard_filter_can_fire()
+    test_ma120_label_and_watchlist()
 
     print("\n" + "=" * 60)
     if FAIL:

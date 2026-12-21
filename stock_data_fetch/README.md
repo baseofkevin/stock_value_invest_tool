@@ -225,12 +225,13 @@ ST 前缀剥掉了（5031 只里带 `ST` 的 0 只），只有这份 `zwjc` 能�
 | 表 | 谁写 | 装什么 |
 |---|---|---|
 | `select_result` / `cycle_result` / `quality_result` / `valuation_result` | 各工具 | 每批每只一行；`payload` 是完整 JSON（质量/估值还压着整份报告） |
+| `select_watch_result` | `stock_kline_screen` | 选股的扩展观察池：旧规则不过、MA120 通过、其余闸门也过的票；与主名单同 `run_id`，但**不参与**下游工具的 `--from-select` 与看板合并 |
 | `run` | 各工具 | 运行台账：`tool` / `target_date` / `kind`（`batch` / `single` / `csv`）/ 起止时间 / 成功 `n_ok` / 失败 `n_fail` / 跳过 `n_skip`（v3 加：跳过是主动不处理，不是失败） |
 | `market_regime` | `stock_market_trend` | A股大势周记，一周一行 |
 | `price_stat` | `stock_extreme_point` | 全市场每日摘要（涨跌家数、涨跌停、PE/PB/PS 中位数） |
 | `excluded` | **看板**（唯一一处） | 人在页面上点的「排除」勾；一次 UPSERT、写完就关，不碰工具写的任何表 |
 
-四个 `*_result` 都挂 `run_id` 外键（`on delete cascade`）：删一次运行，结果跟着走。
+四张主结果表和 `select_watch_result` 都挂 `run_id` 外键（`on delete cascade`）：删一次运行，结果跟着走。
 跨工具联合查询就是普通 JOIN——这是"一张库而不是四个库"的理由：
 
 ```sql

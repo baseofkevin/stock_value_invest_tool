@@ -19,6 +19,9 @@
     距启动不超过 4 个交易日。
     <b style="color:#fff">换手</b>（20 日均成交额 ÷ 流通市值）只做<b style="color:#fff">池内分位排序</b>与星级：
     前 20% 三星、前 40% 两星、前 60% 一星，不剔除任何票。
+    <b style="color:#fff">MA120 趋势</b>（MA120(d*) ≥ MA120(d*−20) × 0.98，即 20 日斜率 ≥ −2%）
+    只做输出标签，<b style="color:#fff">不淘汰主名单</b>；旧规则不过、但通过它的票单列在下方
+    「扩展观察池」，仅作人工研究线索。
   </p>
 </section>
 
@@ -63,6 +66,7 @@
         <th class="n">20日换手%</th><th class="n">启动日</th>
         <th class="n">距启动</th><th class="n">量能倍数</th>
         <th class="n">启动涨幅</th><th class="n">距MA20</th><th class="n">距MA60</th>
+        <th class="n">MA120斜率</th><th class="n">MA120标签</th>
         <th class="n">收盘</th><th class="n">总市值(亿)</th>
       </tr></thead>
       <tbody>
@@ -98,11 +102,13 @@
           <td class="n">{{ r.launch_gain_pct|num(2) }}</td>
           <td class="n">{{ r.ma20_gap_pct|num(2) }}</td>
           <td class="n">{{ r.ma60_gap_pct|num(2) }}</td>
+          <td class="n">{% if r.ma120_slope_pct is defined and r.ma120_slope_pct is not none %}{{ r.ma120_slope_pct|num(2) }}%{% else %}—{% endif %}</td>
+          <td class="n">{% if r.ma120_ok is defined and r.ma120_ok is not none %}<span class="chip {{ 'good' if r.ma120_ok else 'muted' }}">{{ '通过' if r.ma120_ok else '未过' }}</span>{% else %}—{% endif %}</td>
           <td class="n">{{ r.close|num(2) }}</td>
           <td class="n">{{ r.market_cap_yi|num(0) }}</td>
         </tr>
         {% endfor %}
-        <tr id="select-empty" hidden><td colspan="15" class="select-empty">
+        <tr id="select-empty" hidden><td colspan="17" class="select-empty">
           没有匹配的股票，换个区域或点「显示全部」。
         </td></tr>
       </tbody>
@@ -112,6 +118,43 @@
 
 {% else %}
 <div class="empty">还没有选股结果：跑 <code>./run.py select</code>。</div>
+{% endif %}
+
+{% if watch_rows %}
+<section class="panel" id="watch-panel">
+  <h2>扩展观察池（<span id="watch-count">{{ watch_rows|length }} 只</span>）</h2>
+  <p class="sub">这些票<b>不在主名单</b>：它们被旧规则（MA20 ≥ MA60 × 0.95）挡下，
+    但 MA120 20 日斜率 ≥ −2%，并且通过了其余闸门（放量、⑧ 底部位置、ST/次新等）。
+    把它们单列出来，方便你结合基本面判断要不要继续看；它们<b>不进入</b>周期 / 质量 / 估值 /
+    综合评估，也不改变主名单的计数。</p>
+  <p class="sub">扩展观察池的换手只标注、不执行 <code>--turn-pct</code> 硬过滤；主名单仍照旧。</p>
+  <div class="stock-scroll select-scroll">
+    <table class="grid" id="watch-table">
+      <thead><tr>
+        <th>代码</th><th>名称</th><th>行业</th><th class="n">启动日</th>
+        <th class="n">距启动</th><th class="n">量能倍数</th>
+        <th class="n">MA120斜率</th><th class="n">20日换手%</th>
+        <th class="n">收盘</th><th class="n">总市值(亿)</th>
+      </tr></thead>
+      <tbody>
+        {% for r in watch_rows %}
+        <tr data-symbol="{{ r.symbol }}">
+          <td class="code">{{ r.symbol }}</td>
+          <td class="name"><a href="/stock/{{ r.symbol }}">{{ r.name or '—' }}</a></td>
+          <td>{{ r.industry or '—' }}</td>
+          <td class="n date">{{ r.launch_date|date or '—' }}</td>
+          <td class="n">{{ r.days_since_launch }}</td>
+          <td class="n">{{ r.vol_multiple|ratio }}</td>
+          <td class="n">{{ r.ma120_slope_pct|num(2) }}%</td>
+          <td class="n">{{ r.turnover20|num(2) }}</td>
+          <td class="n">{{ r.close|num(2) }}</td>
+          <td class="n">{{ r.market_cap_yi|num(0) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
 {% endif %}
 
 {% endblock %}

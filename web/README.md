@@ -104,7 +104,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 |---|---|---|---|
 | `/` | **首页** | `run` + 四张结果表 + `market_regime` + `shared.db.market_temp_week` | 全流程总览 + 每周五那批票四步齐不齐 + 顶部 A股大势横幅（三路 + 温度共四张卡） |
 | `/batches` | — | — | `redirect` 到 `/`（保留只为旧书签） |
-| `/select` | 选股 | `select_result` | 池内换手分位（排序依据）+ 行业分布（名称可点进 `/stock/<代码>`）；名称后有「排除」开关 |
+| `/select` | 选股 | `select_result` + `select_watch_result` | 池内换手分位（排序依据）+ 行业分布（名称可点进 `/stock/<代码>`）；名称后有「排除」开关；MA120 只做标签，扩展观察池单独列在页面下方 |
 | `/exclude` | — | 写 `results.db` 的 `excluded` | 排除 / 恢复一只票（`?symbol=&on=1&back=`）；JSON 或 302 回原页 |
 | `/batch/note` | — | 写/读 `results.db.batch_note` | 首页批次表「这批显示的行业重点」：POST `{date, body}` 保存；非正式周五批次 404、超 5000 字符 413、`no-store` |
 | `/researched` | — | 写/读 `results.db.researched` | `/growth` 与 `/review` 全表的「研究」标记：POST `{symbol, on}`；`on=0` 取消；代码不在 `shared.db.stock` 时 404 |

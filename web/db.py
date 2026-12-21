@@ -52,7 +52,7 @@ SHARED_DB = Path(os.environ.get("STOCK_SHARED_DB") or ROOT / "data" / "shared.db
 **这个库看板一个字都不写**：它的覆盖表 / 水位 / 同事务不变量一被旁人写，整套覆盖判定就失效。"""
 
 RESULTS_DB = Path(os.environ.get("STOCK_RESULTS_DB") or DEFAULT_DB)
-"""结果库（派生结论层）：四张结果表 + `run` + `market_regime` + `price_stat` + `excluded`。
+"""结果库（派生结论层）：四张主结果表 + 选股观察池 + `run` + `market_regime` + `price_stat` + `excluded`。
 
 `create_app()` 传进来的路径优先。看板在这里唯一会写的是 `excluded`（见上面第 1 条）。"""
 
@@ -83,7 +83,7 @@ def _is_trading_day(day: str, days: set[str]) -> bool:
 
 #: 工具 → (表名, 中文名, 一句话说明, 页面路径)
 TOOLS = {
-    "select": ("select_result", "选股", "全市场有价并集 → 上穿 MA20 + 750 日底部位置 → 池内换手分位", "/select"),
+    "select": ("select_result", "选股", "全市场有价并集 → 上穿 MA20 + 750 日底部位置 → 池内换手分位；MA120 只做标签", "/select"),
     "cycle": ("cycle_result", "周期弹性", "是不是周期股 / 弹性强弱 / 在周期哪个位置", "/cycle"),
     "quality": ("quality_result", "质量初筛", "质量分 Q + 14 条风险检查", "/quality"),
     "valuation": ("valuation_result", "估值", "估值分 V + 历史分位 + 机构预期", "/valuation"),
@@ -1421,6 +1421,22 @@ def rows_of(conn, tool: str, run_id: int) -> list[dict]:
     if tool == "quality":
         rows = [_pure_quality_row(r) for r in rows]
     return rows
+
+
+def select_watch_rows(conn, run_id: int) -> list[dict]:
+    """扩展观察池（`select_watch_result`）。老库没这张表时返回空列表。
+
+    观察池与主名单同 run、不同表；它**不参与** `merged()` / 批次统计，
+    只在选股页单独显示，避免改变下游工具的输入名单。
+    """
+    try:
+        rows = conn.execute(
+            "select * from select_watch_result where run_id=? "
+            "order by pool_turnover_rank is null, pool_turnover_rank, symbol",
+            (run_id,)).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    return [_load(r) for r in rows]
 
 
 def scope(conn, tool: str, date: str | None = None,

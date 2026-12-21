@@ -807,6 +807,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             date, run_id = _pick(c)
             meta, rows = (db.scope(c, tool, date=date, run_id=run_id)
                           if tool else (None, []))
+            watch_rows = (db.select_watch_rows(c, meta["id"])
+                          if tool == "select" and meta else [])
             if meta:
                 date = meta["target_date"]
             date = date or db.batch_date(c)
@@ -823,7 +825,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 rows, _ = _drop_excluded(rows)
                 excl_hidden = 0
             return render_template(
-                template, rows=rows, meta=meta,
+                template, rows=rows, meta=meta, watch_rows=watch_rows,
                 batches=db.batches(c), cur_date=date,
                 summary=db.summary(c, date), counts=db.counts(c, date),
                 # 单只 / CSV 的结论不在批次表里（kind 不同），页面得给个入口，

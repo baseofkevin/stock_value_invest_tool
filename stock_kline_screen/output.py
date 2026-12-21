@@ -66,14 +66,31 @@ def print_summary(st):
         print(f"\n{'代码':10s}{'名称':9s}{'启动日':12s}{'距启动':>6s}"
               f"{'量能':>7s}{'换手%':>7s}{'池内分位':>7s}"
               f"{'距MA20':>8s}{'距MA60':>8s}"
-              f"{'流通市值亿':>11s}")
+              f"{'MA120斜率':>10s}{'标签':>6s}{'流通市值亿':>11s}")
         for x in final:
             t20 = f"{x['turn20']:7.2f}" if x.get("turn20") is not None else "      -"
             tr = (f"{x['turn20_rank']:7.1f}"
                   if x.get("turn20_rank") is not None else "      -")
+            slope = (f"{x['ma120_slope']:10.2f}"
+                     if x.get("ma120_slope") is not None else "         -")
+            tag = ("  通过" if x.get("ma120_ok") else
+                   ("  未过" if x.get("ma120_ok") is not None else "    -"))
             print(f"{x['code']:10s}{(x.get('name') or '')[:8]:9s}"
                   f"{x['d_star']:12s}{x['age']:6d}{x['vcross']:7.2f}"
                   f"{t20}{tr}"
-                  f"{x['r20']:8.2f}{x['r60']:8.2f}"
+                  f"{x['r20']:8.2f}{x['r60']:8.2f}{slope}{tag}"
                   f"{str(x.get('float_cap_yi') or '-'):>11s}")
+    watch = st.get("watch") or []
+    if watch:
+        print(f"\n扩展观察池 {len(watch)} 只（旧规则不过、但 MA120 20日斜率≥-2%；"
+              "已过其余闸门，不进主名单、不参与下游筛选）：")
+        print(f"{'代码':10s}{'名称':9s}{'行业':9s}{'启动日':12s}{'距启动':>6s}"
+              f"{'量能':>7s}{'MA120斜率':>10s}{'换手%':>7s}")
+        for x in watch:
+            slope = (f"{x['ma120_slope']:10.2f}"
+                     if x.get("ma120_slope") is not None else "         -")
+            t20 = f"{x['turn20']:7.2f}" if x.get("turn20") is not None else "      -"
+            print(f"{x['code']:10s}{(x.get('name') or '')[:8]:9s}"
+                  f"{(x.get('sw1') or '未分类')[:8]:9s}{x['d_star']:12s}"
+                  f"{x['age']:6d}{x['vcross']:7.2f}{slope}{t20}")
     print("\n结果已写入 results.db（./run.py runweb 查看）")

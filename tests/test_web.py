@@ -403,6 +403,29 @@ class TestPages(WebCase):
             with self.subTest(url=url):
                 self.assertEqual(client.get(url).status_code, 200)
 
+    def test_select_shows_ma120_label_and_watchlist(self):
+        """MA120 只做标签；扩展观察池单独显示，且不混进主名单。"""
+        results_db.save(
+            "select",
+            [{"symbol": "sh600019", "name": "宝钢股份", "industry": "钢铁",
+              "ma20_gap_pct": 1.8, "ma60_gap_pct": 4.3,
+              "ma20_ma60_ratio": 1.02, "ma120_slope_pct": -1.2,
+              "ma120_ok": True, "pool_size": 5000}],
+            "2026-11-13", argv="test", db=self.db_path,
+            watch_rows=[{"symbol": "sz000001", "name": "平安银行",
+                         "industry": "银行", "ma20_ma60_ratio": 0.91,
+                         "ma120_slope_pct": -0.5, "ma120_ok": True,
+                         "turnover20": 0.4, "close": 12.3,
+                         "pool_size": 5000}])
+        html = self.client(with_data=False).get("/select").get_data(as_text=True)
+        self.assertIn("MA120标签", html)
+        self.assertIn("MA120斜率", html)
+        self.assertNotIn("MA20/60", html)
+        self.assertIn('id="watch-panel"', html)
+        self.assertIn("扩展观察池（<span id=\"watch-count\">1 只</span>）", html)
+        self.assertIn("平安银行", html)
+        self.assertIn("通过", html)
+
     def test_cycle_has_no_standalone_contract_liability_column(self):
         """合同负债**不单独占一列**：它融进「位置」当限定语（2026-11-20 改）。
 
