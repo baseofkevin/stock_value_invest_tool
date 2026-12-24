@@ -2,9 +2,10 @@
 
 把 `results.db` 渲染成一组页面：批次总览、四个工具的结论页、综合评估、超级成长、
 冷热极点、A股大势历史、个股合并页。**只读**——工具照旧把结果写进去，刷新页面即最新；
-唯一的写是五处**人在页面上产生的**东西：`excluded`（排除名单）、`growth_note`
-（读财报的笔记）、`growth_note_image`（笔记里贴的财报截图，BLOB）、`batch_note`
-（每批的行业重点）与 `researched`（已研究标记），都不落盘就白写了。
+唯一的写是**人在页面上产生的**东西：`excluded`（排除名单）与 `excluded_keep`
+（手动取消默认排除的记录）、`growth_note`（读财报的笔记）、`growth_note_image`
+（笔记里贴的财报截图，BLOB）、`batch_note`（每批的行业重点）与 `researched`
+（已研究标记），都不落盘就白写了。
 
 ```bash
 ./run.py runweb                  # 常用入口；默认 127.0.0.1:5000 + debug
@@ -37,11 +38,13 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
   的 `_migrate`）。
 - `tests/test_web.py` 里有 `TestReadOnly` 专门守着这条（2 项）。
 
-**例外只有五处：`/exclude`、`/growth/note`（含附图 `/growth/note/image`）、
-`/batch/note` 与 `/researched`。** 都是"不落地就没了"的人工内容，重跑工具算不出来：
+**例外只有五处入口：`/exclude`、`/growth/note`（含附图 `/growth/note/image`）、
+`/batch/note` 与 `/researched`。** 都是"不落地就没了"的人工内容，重跑工具算不出来
+（`/exclude` 会写 `excluded` / `excluded_keep` 两张表，见下）：
 
-1. **`/exclude`**：选股页的「排除」要把票记下来，`results.db` 里多一张 `excluded`
-   表（`symbol` 主键 + `name` + `created_at`）：
+1. **`/exclude`**：选股页的「排除」要把票记下来，`results.db` 里有 `excluded`
+   （`symbol` 主键 + `name` + `created_at`）和它的反向记录 `excluded_keep`
+   （用户手动取消默认排除的票，同结构）：
 
 - 写只走 `connect_rw()`：一次 UPSERT / DELETE，写完立刻关。WAL 下写不挡读，
   工具那边该写还写。
@@ -49,6 +52,10 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
   也不看这张表——排队/统计口径保持"工具算出多少只就是多少只"。
 - 表不存在（老库、从没排过）时读的一侧按空处理，页面照常开；
   建表发生在第一次点「排除」的时候。
+- **市值 > 300 亿的票默认按排除处理**（阈值复用评估包 `BUY_MCAP_MAX`）：
+  选股页默认勾上「排除」，周期 / 质量 / 估值 / 评估同样不显示它们。用户手动
+  取消勾选时，票会记进 `excluded_keep`——刷新、换浏览器都保持"不排除"；
+  再次勾上则删掉这条记录。
 
 2. **`/growth/note`**（2026-12-11 加）：读财报的笔记。**SQL 不在 `db.py`，
   在 `stock_super_growth/store.py`**——这张表连同 `growth_result`
@@ -104,8 +111,8 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 |---|---|---|---|
 | `/` | **首页** | `run` + 四张结果表 + `market_regime` + `shared.db.market_temp_week` | 全流程总览 + 每周五那批票四步齐不齐 + 顶部 A股大势横幅（三路 + 温度共四张卡） |
 | `/batches` | — | — | `redirect` 到 `/`（保留只为旧书签） |
-| `/select` | 选股 | `select_result` + `select_watch_result` | 池内换手分位（排序依据）+ 行业分布（名称可点进 `/stock/<代码>`）；名称后有「排除」开关；MA120 只做标签，扩展观察池单独列在页面下方 |
-| `/exclude` | — | 写 `results.db` 的 `excluded` | 排除 / 恢复一只票（`?symbol=&on=1&back=`）；JSON 或 302 回原页 |
+| `/select` | 选股 | `select_result` + `select_watch_result` | 池内换手分位（排序依据）+ 行业分布（名称可点进 `/stock/<代码>`）；名称后有「排除」开关（**市值 > 300 亿默认勾上**）；MA120 只做标签，扩展观察池单独列在页面下方 |
+| `/exclude` | — | 写 `results.db` 的 `excluded` / `excluded_keep` | 排除 / 恢复一只票（`?symbol=&on=1&back=`）；JSON 或 302 回原页 |
 | `/batch/note` | — | 写/读 `results.db.batch_note` | 首页批次表「这批显示的行业重点」：POST `{date, body}` 保存；非正式周五批次 404、超 5000 字符 413、`no-store` |
 | `/researched` | — | 写/读 `results.db.researched` | `/growth` 与 `/review` 全表的「研究」标记：POST `{symbol, on}`；`on=0` 取消；代码不在 `shared.db.stock` 时 404 |
 | `/mvcap` | — | cookie `mv_cap` | 市值区间开关（`?on=1&lo=100&hi=200&back=`）；**跨模块生效**，默认上限 300 亿 |
@@ -114,7 +121,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/valuation` | 估值 | `valuation_result` | V 分档分布（点柱子按档筛明细）+ 结论分布 |
 | `/review` | 评估 | `db.merged()`（单只/CSV 时 `db.merged_symbols()`）+ `shared.db` 的 `annotation` / `finance` | **不查新表**，全在 `stock_review_assess.build()` 里现算；「提示」列的订单那条复用 `finance` 里的合同负债 |
 | `/extreme` | 冷热极点 | `shared.db` 的 `price` / `index_price` + `results.db.price_stat` | 按日横截面 + 每日摘要，独立的下拉（不共用批次选择器） |
-| `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302）；页头写明四季的**开始日**（最早可执行 `getfinancial`，`start` 过滤器）与**披露截止日**（`deadline`），并显示本季**已标记「已研究」**的只数；同时注明 4 月年报与一季报窗口重叠、不传 `--period` 时两季一起更新；并给出默认 `./run.py getfinancial` 与显式 `./run.py getfinancial --period 2026Q4` 的执行说明（显式指定只更新那一季）；命中名单上方并排两张柱图：命中只数（`growth_industry_counts()`）、已写笔记只数（`growth_note_industry_counts()`，只列有笔记的行业）；点柱子筛选下方名单、再点或「显示全部」恢复（点笔记柱只留该行业已写笔记的股票）；名单新增**公司上市时间**列（显示上市年限，缺日期为「—」）；股票名在评估历史里出现过时链到 `/review?date=&symbol=#review-all-table` 并定位 |
+| `/growth` | 超级成长 | `results.db.growth_seasons()` | 无数据时渲空状态（带 `getfinancial` 命令块）；有数据**直接在 /growth 渲染最新季**（不再 302）；门槛写明两条同比 ≥40%、市值 ≤300 亿、上市满 5 年（`growth_config` 同源）；页头写明四季的**开始日**（最早可执行 `getfinancial`，`start` 过滤器）与**披露截止日**（`deadline`），并显示本季**已标记「已研究」**的只数；同时注明 4 月年报与一季报窗口重叠、不传 `--period` 时两季一起更新；并给出默认 `./run.py getfinancial` 与显式 `./run.py getfinancial --period 2026Q4` 的执行说明（显式指定只更新那一季）；命中名单上方并排两张柱图：命中只数（`growth_industry_counts()`）、已写笔记只数（`growth_note_industry_counts()`，只列有笔记的行业）；点柱子筛选下方名单、再点或「显示全部」恢复（点笔记柱只留该行业已写笔记的股票）；名单新增**公司上市时间**列（显示上市年限，缺日期为「—」）；股票名在评估历史里出现过时链到 `/review?date=&symbol=#review-all-table` 并定位 |
 | `/growth/<period>` | 同上 | `growth_result` + `growth_note` + `growth_note_image`（只数张数）+ `growth_scan` | 报告期（`2026-09-30`）；不是表里的季就 404，不静默退回最新 |
 | `/growth/note` | — | 写/读 `results.db.growth_note` | `?period=&symbol=` GET 取正文**和附图列表**；POST 存正文；`/growth` 名单内或**该票最新报告期**（`/review` 那列）才可写，其余 404、超 20 万字符 413、`no-store` |
 | `/growth/note/image` | — | 写 `results.db.growth_note_image` | multipart `period` / `symbol` / `image`；只收 PNG/JPEG/GIF/WebP、单张 ≤ 6 MB（413）、每条 ≤ 12 张（400），键的闸与正文共用 |
@@ -402,7 +409,8 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 ### `/select` 的「排除」（唯一会写库的开关）
 
 名称后面那颗小方块。勾上 → `POST /exclude` → 写 `excluded` 表 → 本页灰显、
-其余页面不显示；取消勾选立刻恢复。
+其余页面不显示；取消勾选立刻恢复。**市值 > 300 亿的票默认就是勾上的**，
+手动取消后写 `excluded_keep` 记住，刷新不再自动勾上。
 
 - **选股页必须留着那行**（灰显 + 名称删除线）：勾选框只在这一页，行一藏起来，
   就再也没有"取消"的入口了。其余四处（周期 / 质量 / 估值 / 评估）由
@@ -686,7 +694,7 @@ db.report_html(row) → inner(row)["report_html"] → gzip → base64 → HTML�
 5. **量能曲线不在 `web/db.py` 里算了**（2026-12-04 搬回 `stock_market_trend/series.py`）。
    曾经这里有一份 `rules.py` 常量与四个派生函数的副本，靠一条"两边同值"的断言钉住；
    搬回模块之后那条断言连同副本一起删了——**改阈值只改 `rules.py` 一处**。
-6. **除了「排除」「读财报笔记（含附图）」「批次行业重点」「研究标记」五处，没有别的写操作**；也没有登录和分页。
+6. **除了「排除」（含 `excluded_keep`）「读财报笔记（含附图）」「批次行业重点」「研究标记」，没有别的写操作**；也没有登录和分页。
    `/` 最多 52 批、`/extreme` 一次拉一天的全市场（约 5500 行），
    图表靠前端过滤（`chart-filter.js`）。
 7. **笔记没有版本历史**：`growth_note` 一行一版（`updated_at` 只留最后一次），
@@ -700,7 +708,7 @@ cd /home/kevin/MyData/stock_value_invest_tool
 STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 ```
 
-**207 项，2026-12-15 实跑全绿**（`tests/test_web.py`，不是一个包内的 tests 目录）。
+**216 项，2026-12-24 实跑全绿**（`tests/test_web.py`，不是一个包内的 tests 目录）。
 按类拆开：
 
 | 类 | 项数 | 盯什么 |
@@ -708,7 +716,7 @@ STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 | `TestReviewRules` | 30 | 综合评估规则本身（借 `from web import review` 引，规则在 `stock_review_assess/`） |
 | `TestExtremePage` | 16 | 五种 `shape`、排序白名单、区间筛选、坏值排最后 |
 | `TestStockReports` | 12 | gzip payload 解压、`?run=` 定位、缺失时 404 |
-| `TestPages` | 11 | 四个工具页能开、空库不炸 |
+| `TestPages` | 13 | 四个工具页能开、空库不炸；三条纪律文案与三处红框 |
 | `TestGrowthPage` | 15 | **超级成长**：空状态、选季、名单与门槛、行业/笔记柱图与筛节点、无「当期财报」列、名字按评估历史定位、笔记写读、读页面不建表 |
 | `TestBatchNotes` | 5 | 首页批次表：列替换、按基准日保存/清空、非周五 404、超长 413、读页面不建表 |
 | `TestResearched` | 4 | 两页「研究」标记：渲染、写读、反选删行、非法/未知代码拒绝、读页面不建表 |
@@ -716,6 +724,7 @@ STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 | `TurnoverSeriesTest` | 9 | 三条线逐周重算、窗口不足、`partial_index`、**与 `rules` 常量对齐** |
 | `TestNavAndLinks` | 9 | 9 项导航、高亮、链接不 404 |
 | `TestExclude` | 8 | 「排除」开关（唯一那处写库的边界） |
+| `TestAutoExcludeBigCap` | 5 | 市值 > 300 亿默认勾选、取消后记住、其余页面同规则隐藏、300 亿边界 |
 | `TestBatches` | 8 | 批次分组、缺步提示、`n_tools/4` |
 | `WeekWindowTest` | 6 | 周线区间浏览：四种口子、滚动线向左多取一个窗口 |
 | `TestStockDetail` | 6 | 个股页四边并排、`?focus=` |
@@ -734,6 +743,6 @@ STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 | `TestStockHistorySections` | 1 | 去掉的"历次结果"没有回来 |
 | `TestReviewQvTips` | 1 | Q / V 两格的悬停真的挂上了（渲染层漏 `data-tip` 时页面看着一切正常） |
 
-合计 340（`python3 -m unittest discover -s tests -t .` 跑的是 `tests/` 整个目录）。
+合计 374（`python3 -m unittest discover -s tests -t .` 跑的是 `tests/` 整个目录）。
 每个用例在 `setUp()` 里 `tempfile.mkdtemp()` 造一个临时 `results.db`
 并把 `STOCK_RESULTS_DB` 指过去，不碰仓库里那两份真库；`tearDown()` 复原环境变量。

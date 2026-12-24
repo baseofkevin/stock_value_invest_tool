@@ -15,7 +15,7 @@
 ```
 
 财报季（披露期内可反复跑，法定截止日 4 月底 / 8 月底 / 10 月底；4 月年报与一季报一起更新）另跑 **`./run.py getfinancial`**：算全 A 的营收与扣非同比、
-筛出都 ≥40%、且总市值 ≤300 亿的，看板「超级成长」按季读、逐只写笔记（不再下载财报 PDF）。它不进 `all`——
+筛出都 ≥40%、总市值 ≤300 亿、上市满 5 年的，看板「超级成长」按季读、逐只写笔记（不再下载财报 PDF）。它不进 `all`——
 跑一次共享库只多 150 MB 上下，但依赖「报告期」而非「交易日」，跟行情链不同频。
 
 裸跑 `./run.py` 只打印帮助；屏幕上只有进度条，**逐只失败与报表只进 `logs/run-<时间戳>.log`**。
@@ -34,7 +34,7 @@
 | `stock_quality_screen` | 质量初筛：Q + 14 项风险 + 股本股东 + 纯质量结论 | `quality` |
 | `stock_valuation_screen` | 估值与机构预期：V（历史分位 + 机构预期 + 现金底线综合）+ 目标价 / 预测 / 评级 + Q×V 结论 | `valuation` |
 | `stock_review_assess` | 综合评估：赔率分排序（页面现算，不落库） | `review` |
-| `stock_super_growth` | 超级成长：财报季营收与扣非同比**都** ≥40% **且市值 ≤300 亿** | `getfinancial`（别名 `growth`） |
+| `stock_super_growth` | 超级成长：财报季营收与扣非同比**都** ≥40%、**市值 ≤300 亿**、**上市满 5 年** | `getfinancial`（别名 `growth`） |
 | `stock_extreme_point` | 冷热极点：某日全市场价 / PE / PB / PS | `getextreme` |
 | `stock_market_trend` | A股大势：趋势 / ERP 赔率 / 破净+量能 | `gettrend` |
 
@@ -54,7 +54,7 @@ Python 3.13，只有看板需要 Flask。各包自带离线测试：
 ```bash
 python3 -m stock_data_fetch.tests          # 数据层
 python3 -m stock_kline_screen.tests        # 选股
-python3 -m stock_super_growth.tests        # 超级成长（56 条，不联网）
+python3 -m stock_super_growth.tests        # 超级成长（74 条，不联网）
 python3 -m unittest discover -s tests -t . # 入口 / 看板 / 综合评估 / 大势
 ```
 

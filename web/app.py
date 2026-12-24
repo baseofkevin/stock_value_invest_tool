@@ -451,6 +451,20 @@ def _mv_range() -> dict | None:
     return _parse_range(request.cookies.get(MV_CAP_COOKIE))
 
 
+def _mcap_of(row, caps=None):
+    """这一行的总市值（亿元）：优先用行自带 `market_cap_yi`，否则查 `caps`。
+
+    拿不到 / 不是数字 → None。调用方一律把 None 当成"不知道"而不是 0。
+    """
+    value = row.get("market_cap_yi")
+    if value is None:
+        value = (caps or {}).get(row.get("symbol"))
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _mv_split(rows, rng, caps=None) -> tuple[list[dict], int]:
     """按市值区间把结果行分成「留下」和「藏起来」，返回 `(keep, hidden)`。
 
@@ -471,13 +485,7 @@ def _mv_split(rows, rng, caps=None) -> tuple[list[dict], int]:
     keep: list[dict] = []
     hidden = 0
     for row in rows or []:
-        value = row.get("market_cap_yi")
-        if value is None:
-            value = caps.get(row.get("symbol"))
-        try:
-            mv = float(value) if value is not None else None
-        except (TypeError, ValueError):
-            mv = None
+        mv = _mcap_of(row, caps)
         if mv is None:
             if lo:
                 hidden += 1
@@ -680,6 +688,9 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         在六个页面上都有，`/extreme` 那条路又压根不建连接——统一在入口读一次，
         模板里直接用 `excluded`，路由里用 `g.excluded` 决定滤不滤行。
 
+        `excluded_keep` 也一起读：市值 > 300 亿的票默认按排除处理，取消勾选
+        后会把票记进那张表，这里得知道哪些票被明确"保留"了。
+
         库不存在 / 表不存在 / 打不开一律当"没有排除"：排除是附加功能，
         不能因为它把整个看板拦在 500 上。
         """
@@ -687,8 +698,10 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             return
         try:
             g.excluded = db.excluded_map(app.config["DB_PATH"])
+            g.kept = db.kept_set(app.config["DB_PATH"])
         except Exception:                          # noqa: BLE001 - 读不到就当没排除
             g.excluded = {}
+            g.kept = set()
 
     @app.after_request
     def remember_batch(resp):
@@ -778,26 +791,59 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         """补市值映射：只查那些**自己没带** `market_cap_yi` 的票。
 
         `price` 在原件库，函数自己开连接——这里没有 `conn` 可传（`c` 是结果库的）。
+        市值过滤和「>300 亿默认排除」都要用市值，所以不管过滤开关开没开都得补；
+        行自己带了市值（选股结果）就不查库。
         """
-        if not _mv_range():
-            return {}
-        return db.market_caps([r.get("symbol") for r in rows
-                               if r.get("market_cap_yi") is None])
+        need = [r.get("symbol") for r in rows if r.get("market_cap_yi") is None]
+        return db.market_caps(need) if need else {}
 
-    def _drop_excluded(rows) -> tuple[list[dict], int]:
+    def _auto_excluded(rows, caps=None) -> set[str]:
+        """市值 > 300 亿、且用户没有明确保留的票（默认排除）。
+
+        阈值复用评估包的 `BUY_MCAP_MAX`——这就是评估页「优先研究只收 ≤300 亿」
+        那条线，不在这里另写一个 300。`excluded_keep` 里的票跳过（用户取消过
+        勾选）；查不到市值的票不算大市值，不自动排除。
+        """
+        kept = getattr(g, "kept", None) or set()
+        out: set[str] = set()
+        for r in rows or []:
+            sym = r.get("symbol")
+            if not sym or sym in kept:
+                continue
+            mv = _mcap_of(r, caps)
+            if mv is not None and mv > review_config.BUY_MCAP_MAX:
+                out.add(sym)
+        return out
+
+    def _effective_excluded(rows, caps=None) -> dict:
+        """本页真正按排除处理的票：人工名单 + 市值默认，去掉明确保留的。
+
+        返回 dict（与 `g.excluded` 同形），因为模板里 `excluded|length`
+        和成员判断都要用；自动加入的票没有名字就补行上的 name。
+        """
+        manual = dict(getattr(g, "excluded", None) or {})
+        auto = _auto_excluded(rows, caps)
+        out = dict(manual)
+        for r in rows or []:
+            sym = r.get("symbol")
+            if sym in auto and sym not in out:
+                out[sym] = {"name": r.get("name"),
+                            "created_at": None, "auto": True}
+        return out
+
+    def _drop_excluded(rows, caps=None) -> tuple[list[dict], int]:
         """滤掉被排除的票，返回 `(留下的行, 滤掉几只)`。
 
         **`/select` 不走这里**：那一页要留着灰色的行——勾选框只在选股页上有，
         行没了就再也取消不了（用户要的是"变灰"，不是"消失"）。
         其它页面（周期 / 质量 / 综合评估）直接不显示。
 
-        排除只在这一层生效，不回写任何 `*_result` 表：取消排除后票原样回来，
-        工具算的结论一条都没动过。
+        排除 = 人工勾的（`excluded`）+ 市值 > 300 亿默认排除的（除非在
+        `excluded_keep` 里）。只在这一层生效，不回写任何 `*_result` 表：
+        取消排除后票原样回来，工具算的结论一条都没动过。
         """
         rows = list(rows or [])
-        excl = getattr(g, "excluded", None) or {}
-        if not excl:
-            return rows, 0
+        excl = _effective_excluded(rows, caps)
         keep = [r for r in rows if r.get("symbol") not in excl]
         return keep, len(rows) - len(keep)
 
@@ -812,17 +858,19 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             if meta:
                 date = meta["target_date"]
             date = date or db.batch_date(c)
+            caps = _caps_for(rows)
             mv = _mv_range()
-            rows, hidden = _mv_split(rows, mv, _caps_for(rows))
+            rows, hidden = _mv_split(rows, mv, caps)
             # 选股页留着被排除的票（灰显、可取消），其余工具页直接滤掉。
             # 两边的计数口径要一致：选股页标题里的"N 只"只数在册的，
             # 所以这里先算一份"本名单里被排除了几只"交给模板——
             # 让 JS 加载完再改数字，会先闪一下 35 再变 32。
+            excluded = _effective_excluded(rows, caps)
             if tool == "select":
-                excl = getattr(g, "excluded", None) or {}
-                excl_hidden = sum(1 for r in rows if r.get("symbol") in excl)
+                excl_hidden = sum(1 for r in rows
+                                  if r.get("symbol") in excluded)
             else:
-                rows, _ = _drop_excluded(rows)
+                rows, _ = _drop_excluded(rows, caps)
                 excl_hidden = 0
             return render_template(
                 template, rows=rows, meta=meta, watch_rows=watch_rows,
@@ -831,6 +879,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 # 单只 / CSV 的结论不在批次表里（kind 不同），页面得给个入口，
                 # 否则跑完了也"看不见"（见 `db.recent_singles()` 的注释）。
                 recent=db.recent_singles(c, tool) if tool else [],
+                excluded=excluded,
                 mv=mv, mv_hidden=hidden, excl_hidden=excl_hidden)
 
     @app.errorhandler(404)
@@ -902,12 +951,14 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             # 名单的票那一格是空的，交给 `_mv_split` 用 price 表补。
             for r in rows:
                 r["market_cap_yi"] = (r.get("select") or {}).get("market_cap_yi")
+            caps = _caps_for(rows)
             mv = _mv_range()
-            rows, hidden = _mv_split(rows, mv, _caps_for(rows))
+            rows, hidden = _mv_split(rows, mv, caps)
             # 排除要在 `review.build()` **之前**滤：赔率分、优先研究/待补数据
             # 那几个计数都是按 `rows` 现算的，滤晚了会出现"名单里没有这只票，
             # 标题却把它算进去"的错位。
-            rows, _ = _drop_excluded(rows)
+            excluded = _effective_excluded(rows, caps)
+            rows, _ = _drop_excluded(rows, caps)
             # 「基本面底」不能读估值入库时那份 detail：删观察项、改组状态后它会过期，
             # 悬停里还会出现已经删掉的旧行。这里用 report_src 按当前代码批量重算；
             # 没有 report_src 的老行才退回 detail 里的快照。
@@ -957,6 +1008,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                    summary=db.summary(c, date),
                                    counts=db.counts(c, date),
                                    recent=db.recent_runs(c),
+                                   excluded=excluded,
                                    mv=mv, mv_hidden=hidden,
                                    focus_symbol=focus or None)
 
@@ -998,7 +1050,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                note_industry_counts=note_industry_counts,
                                researched_count=researched_count,
                                note_max=NOTE_MAX,
-                               mv_max=growth_config.MV_YI_MAX)
+                               mv_max=growth_config.MV_YI_MAX,
+                               listing_years_min=growth_config.MIN_LISTED_YEARS)
 
     @app.route("/growth")
     def growth_index():
@@ -1016,7 +1069,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                                    stat=None, rows=[], industry_counts=[],
                                    note_industry_counts=[],
                                    note_max=NOTE_MAX,
-                                   mv_max=growth_config.MV_YI_MAX)
+                                   mv_max=growth_config.MV_YI_MAX,
+                                   listing_years_min=growth_config.MIN_LISTED_YEARS)
         return _growth_page(seasons[0]["period"], seasons)
 
     @app.route("/growth/<period>")
@@ -1270,7 +1324,12 @@ def create_app(db_path: str | Path | None = None) -> Flask:
 
     @app.route("/exclude", methods=["GET", "POST"])
     def exclude():
-        """排除 / 恢复一只票：写 `results.db` 的 `excluded` 表，然后回原页。
+        """排除 / 恢复一只票：写 `results.db` 的 `excluded`（排除）或 `excluded_keep`
+        （明确取消排除），然后回原页。
+
+        市值 > 300 亿的票默认按排除处理（见 `_auto_excluded()`），所以
+        `on=False` 不只是从 `excluded` 删一行，还会记进 `excluded_keep`——
+        否则刷新一下就又被自动勾回来。
 
         两种调用方式，各有各的原因：
           * 选股页那个勾选框走 `fetch` POST + JSON——**不刷新页面**。刷一下
@@ -1389,9 +1448,11 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             if meta:
                 date = meta["target_date"]
             date = date or db.batch_date(c)
+            caps = _caps_for(rows)
             mv = _mv_range()
-            rows, hidden = _mv_split(rows, mv, _caps_for(rows))
-            rows, _ = _drop_excluded(rows)
+            rows, hidden = _mv_split(rows, mv, caps)
+            excluded = _effective_excluded(rows, caps)
+            rows, _ = _drop_excluded(rows, caps)
             cl = review_load.contract_liability([r["symbol"] for r in rows]) if rows else {}
             for r in rows:
                 r["demand"] = _demand_suffix(r.get("position_label"),
@@ -1401,6 +1462,7 @@ def create_app(db_path: str | Path | None = None) -> Flask:
                 batches=db.batches(c), cur_date=date,
                 summary=db.summary(c, date), counts=db.counts(c, date),
                 recent=db.recent_singles(c, "cycle"),
+                excluded=excluded,
                 mv=mv, mv_hidden=hidden)
 
     @app.route("/quality")

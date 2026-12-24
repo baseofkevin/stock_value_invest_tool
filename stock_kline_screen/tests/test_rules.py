@@ -29,7 +29,7 @@ HERE = Path(__file__).resolve()
 PROJECT = HERE.parent.parent.parent          # stock_value_invest_tool/
 sys.path.insert(0, str(PROJECT))
 
-from stock_kline_screen.params import C3_RATIO, MIN_HISTORY  # noqa: E402
+from stock_kline_screen.params import C3_RATIO, MIN_HISTORY, NEW_STOCK_YEARS  # noqa: E402
 from stock_kline_screen.rules import (dd_gate, find_start, judge, ma,  # noqa: E402
                                       reason_cat, reason_label)
 
@@ -195,6 +195,8 @@ def test_judge() -> None:
     new_by_day = {S: {"sh600000"}}
     ok, why = judge(det, bars, S, 4, cross_by_day, {}, new_by_day, 1.5, 0.0, C3_RATIO)
     check("⑤ S 日次新 → 剔除", not ok and "次新" in why, why)
+    check("⑤ 次新年限现在是 5 年",
+          NEW_STOCK_YEARS == 5.0 and "未满5年" in why, f"{NEW_STOCK_YEARS} / {why}")
 
     # ⑥（启动后未跌破 MA20）已于 2026-12-03 删除：d* 的定位方式就保证 [d*, S]
     # 每天在 MA20 上方，那条循环恒不触发。这里留一条回归断言：同样的干净场景
@@ -302,7 +304,7 @@ def test_reason_label() -> None:
     cases = ["⑦ 距启动4日 > N=4", "② 启动日放量不足(1.20<1.75)",
              "④ 启动日 MA20 < MA60×0.97",
              "⑧ 已离250日低35%（需≤30%）",
-             "⑤ 次新（2024-05-06 上市，未满3年）",
+             "⑤ 次新（2024-05-06 上市，未满5年）",
              "④ 启动日 距MA60 ≥ 0.1"]
     for raw in cases:
         label = reason_label(reason_cat(raw))

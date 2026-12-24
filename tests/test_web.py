@@ -140,6 +140,12 @@ def _save_demo(db_path: str, date: str = "2026-11-13", kind: str = "batch") -> N
                           "reason": "估值便宜，但现金流质量待观察"},
          }}},
     ], date, argv="test", db=db_path, kind=kind)
+    # demo 那只市值 1346 亿，本文件大量既有断言按"它在页面上"写。2026-12-24 起
+    # >300 亿的票默认按「排除」处理，这里预置一条「已明确保留」的记录（等价于
+    # 用户在选股页把它的勾去掉过），让既有用例继续测原本要测的东西；自动排除
+    # 本身由 TestAutoExcludeBigCap 专门覆盖。
+    from web import db as _webdb
+    _webdb.set_excluded("sh600019", on=False, name="宝钢股份", db=db_path)
 
 
 class WebCase(unittest.TestCase):
@@ -402,6 +408,19 @@ class TestPages(WebCase):
                     "/", "/trend", "/stock/sh600019"):
             with self.subTest(url=url):
                 self.assertEqual(client.get(url).status_code, 200)
+
+    def test_motto_has_three_red_boxes_and_new_wording(self):
+        """三条纪律：指定三处用红框，禁做空/禁杠杆，现金流口径写清。"""
+        html = self.client(with_data=False).get("/").get_data(as_text=True)
+        for phrase in ("突出企业的护城河和垄断性", "首先考虑本金安全",
+                       "理解企业盈利和行业爆发“双击”对股价的推动"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(f'<b class="motto-box">{phrase}</b>', html)
+        self.assertNotIn("业绩兑现但市场尚未定价", html)
+        for text in ("多研究行业和企业经营", "绝不做空，绝不上杠杆",
+                     "营收、净利、毛利、经营现金流"):
+            with self.subTest(text=text):
+                self.assertIn(text, html)
 
     def test_select_shows_ma120_label_and_watchlist(self):
         """MA120 只做标签；扩展观察池单独显示，且不混进主名单。"""
@@ -2600,7 +2619,7 @@ class TestExclude(WebCase):
     """选股页名称后的「排除」：本页灰显、其余页面不显示、随时能取消。
 
     这一条的语义值得钉死——它是**唯一会写 `results.db` 的入口**：
-      * 写的只有 `excluded` 一张表，工具结果表一行都不能动；
+      * 写的只有 `excluded` / `excluded_keep` 两张人工表，工具结果表一行都不能动；
       * 选股页必须留着那行（否则勾了就再也找不到取消的入口）；
       * 周期 / 质量 / 估值 / 综合评估是"不显示"，不是"变灰"。
     """
@@ -2639,7 +2658,7 @@ class TestExclude(WebCase):
                 self.assertIn("已排除 1 只", html)      # 顶栏得说一声少了几只
 
     def test_restore_brings_it_back(self):
-        """取消排除：五处全部回到原样，`excluded` 表里不留行。"""
+        """取消排除：五处全部回到原样，`excluded` 表里不留行（`excluded_keep` 会记一条）。"""
         client = self.client()
         self._exclude(client)
         self.assertEqual(self._exclude(client, on=False).get_json()["n"], 0)
@@ -2686,6 +2705,138 @@ class TestExclude(WebCase):
         r = client.post("/exclude", json={"on": True})
         self.assertEqual(r.status_code, 400)
         self.assertFalse(r.get_json()["ok"])
+
+
+class TestAutoExcludeBigCap(WebCase):
+    """市值 > 300 亿的票在选股页「自动默认勾选 排除」（2026-12-24 加）。
+
+    语义按用户选的方案：默认勾选、取消后要记住、其它页面也按同一条规则隐藏。
+    """
+
+    DATE = "2026-11-20"
+    BIG = "sh600519"
+    SMALL = "sh600000"
+
+    def _seed(self, extra=None):
+        big = {"symbol": self.BIG, "name": "贵州茅台", "industry": "白酒",
+               "pool_turnover_rank": 1.0, "turnover20": 0.5, "stars": "**",
+               "pool_size": 5000, "close": 1453.9, "market_cap_yi": 1346.0,
+               "launch_date": self.DATE, "days_since_launch": 0,
+               "vol_multiple": 1.2, "launch_gain_pct": 1.0,
+               "ma20_gap_pct": 1.0, "ma60_gap_pct": 2.0}
+        small = {"symbol": self.SMALL, "name": "浦发银行", "industry": "银行",
+                 "pool_turnover_rank": 2.0, "turnover20": 0.6, "stars": "*",
+                 "pool_size": 5000, "close": 10.0, "market_cap_yi": 100.0,
+                 "launch_date": self.DATE, "days_since_launch": 0,
+                 "vol_multiple": 1.1, "launch_gain_pct": 0.5,
+                 "ma20_gap_pct": 0.5, "ma60_gap_pct": 1.0}
+        rows = [big, small] + ([extra] if extra else [])
+        results_db.save("select", rows, self.DATE, argv="test", db=self.db_path)
+        results_db.save("cycle", [
+            {"symbol": self.BIG, "name": "贵州茅台", "is_cycle": False,
+             "elastic_label": "weak", "position_label": "低位"},
+            {"symbol": self.SMALL, "name": "浦发银行", "is_cycle": False,
+             "elastic_label": "weak", "position_label": "低位"},
+        ], self.DATE, argv="test", db=self.db_path)
+        results_db.save("quality", [
+            {"symbol": self.BIG, "name": "贵州茅台", "q": 70.0, "q_grade": "合格",
+             "conclusion": "质量中等", "reason": "测试"},
+            {"symbol": self.SMALL, "name": "浦发银行", "q": 70.0, "q_grade": "合格",
+             "conclusion": "质量中等", "reason": "测试"},
+        ], self.DATE, argv="test", db=self.db_path)
+        results_db.save("valuation", [
+            {"symbol": self.BIG, "name": "贵州茅台", "v": 70.0, "v_grade": "",
+             "conclusion": "观察", "reason": "测试"},
+            {"symbol": self.SMALL, "name": "浦发银行", "v": 70.0, "v_grade": "",
+             "conclusion": "观察", "reason": "测试"},
+        ], self.DATE, argv="test", db=self.db_path)
+        # 其它页面自己的结果表没有 market_cap_yi，市值规则靠 shared.db.price 补
+        # （与现有市值过滤同一份取数）。这里给两只票各写一天 price 原件。
+        import sqlite3
+        conn = sqlite3.connect(self.shared_path)
+        try:
+            conn.execute("create table if not exists price("
+                         "date text, symbol text, name text, close real,"
+                         "total_mv real)")
+            conn.executemany(
+                "insert into price(date, symbol, name, close, total_mv)"
+                " values (?,?,?,?,?)",
+                [(self.DATE, self.BIG, "贵州茅台", 1453.9, 1.346e11),
+                 (self.DATE, self.SMALL, "浦发银行", 10.0, 1.0e10)])
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_select_auto_checks_big_cap_and_counts_it(self):
+        self._seed()
+        html = self.client(with_data=False).get("/select").get_data(as_text=True)
+        self.assertRegex(html, r'data-name="贵州茅台"\s+checked')
+        self.assertRegex(html, r'data-name="浦发银行">\s*<span>排除')
+        self.assertIn('data-excluded="1"', html)      # 大市值那只灰显
+        self.assertIn('data-excluded="0"', html)      # 小市值那只照常
+        self.assertIn('已排除 <span id="select-excl">1</span>', html)
+        self.assertIn('id="select-count">1 只', html)  # 在册只数不含默认排除
+        self.assertIn("已排除 1 只", html)            # 顶栏也同一口径
+
+    def test_big_cap_is_hidden_on_the_other_pages(self):
+        self._seed()
+        client = self.client(with_data=False)
+        for page in ("/cycle", "/quality", "/valuation", "/review"):
+            with self.subTest(page=page):
+                html = client.get(page).get_data(as_text=True)
+                self.assertNotIn("贵州茅台", html)
+                self.assertIn("浦发银行", html)
+                self.assertIn("已排除 1 只", html)
+
+    def test_unchecking_is_remembered(self):
+        """取消勾选写进 excluded_keep：刷新不回来，其它页面也重新显示它。"""
+        self._seed()
+        client = self.client(with_data=False)
+        r = client.post("/exclude", json={"symbol": self.BIG,
+                                          "name": "贵州茅台", "on": False})
+        self.assertTrue(r.get_json()["ok"])
+        from web import db as webdb
+        self.assertIn(self.BIG, webdb.kept_set(self.db_path))
+
+        for _ in range(2):                           # 连续刷新两次都不再自动勾上
+            html = client.get("/select").get_data(as_text=True)
+            self.assertNotIn('data-excluded="1"', html)
+            self.assertRegex(html, r'data-name="贵州茅台">\s*<span>排除')
+        self.assertIn("贵州茅台", client.get("/quality").get_data(as_text=True))
+
+    def test_checking_again_clears_the_keep_record(self):
+        self._seed()
+        client = self.client(with_data=False)
+        client.post("/exclude", json={"symbol": self.BIG,
+                                      "name": "贵州茅台", "on": False})
+        r = client.post("/exclude", json={"symbol": self.BIG,
+                                          "name": "贵州茅台", "on": True})
+        self.assertTrue(r.get_json()["ok"])
+        from web import db as webdb
+        self.assertNotIn(self.BIG, webdb.kept_set(self.db_path))
+        html = client.get("/select").get_data(as_text=True)
+        self.assertIn('data-excluded="1"', html)
+
+    def test_only_over_300_is_excluded(self):
+        """边界 300 亿算「不大于」，不自动排除；缺市值也不自动排除。"""
+        self._seed(extra={
+            "symbol": "sh600001", "name": "边界股", "industry": "测试",
+            "market_cap_yi": 300.0, "pool_size": 5000, "close": 10.0,
+            "pool_turnover_rank": 3.0, "turnover20": 0.7, "stars": "*",
+            "launch_date": self.DATE, "days_since_launch": 0})
+        results_db.save("select", [
+            {"symbol": "sh600002", "name": "缺市值", "industry": "测试",
+             "pool_size": 5000, "close": 10.0, "pool_turnover_rank": 4.0,
+             "turnover20": 0.8, "stars": "*", "launch_date": self.DATE,
+             "days_since_launch": 0},
+        ], "2026-11-27", argv="test", db=self.db_path)
+        html = self.client(with_data=False).get(
+            "/select?date=2026-11-20").get_data(as_text=True)
+        self.assertRegex(html, r'data-symbol="sh600001"[^>]*data-excluded="0"')
+        self.assertIn('已排除 <span id="select-excl">1</span>', html)
+        html = self.client(with_data=False).get(
+            "/select?date=2026-11-27").get_data(as_text=True)
+        self.assertRegex(html, r'data-symbol="sh600002"[^>]*data-excluded="0"')
 
 
 class TestFridayBatches(WebCase):
@@ -2962,6 +3113,7 @@ class TestGrowthPage(WebCase):
         self.assertIn("西藏矿业", html)
         self.assertIn("贵州茅台", html)
         self.assertIn("两条都要 ≥ 40%", html)                 # 与 /review 的「且」同一口径
+        self.assertIn("上市满 5 年", html)                    # 上市年限门槛来自 growth_config
         self.assertIn("128.4", html)                          # 扣非同比
         self.assertNotIn("当期财报", html)
 

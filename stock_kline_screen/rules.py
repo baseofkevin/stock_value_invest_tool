@@ -200,13 +200,13 @@ def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
     if c in st_by_day.get(d0, set()):
         return False, "⑤ ST"
     if c in new_by_day.get(d0, set()):
-        return False, "⑤ 次新（未满3年）"
+        return False, f"⑤ 次新（未满{NEW_STOCK_YEARS:g}年）"
     # d* 当天不是 ST/次新，不代表 S 日也不是。S 一定在 need 里，
     # 这两个集合已取到，复检成本为零；否则「d* 之后被 ST」的股票仍会入选。
     if c in st_by_day.get(S, set()):
         return False, "⑤ S日 ST"
     if c in new_by_day.get(S, set()):
-        return False, "⑤ S日 次新（未满3年）"
+        return False, f"⑤ S日 次新（未满{NEW_STOCK_YEARS:g}年）"
     # ⑥「启动后未跌破 MA20」已于 2026-12-03 删除。它在数学上恒不触发：
     # `find_start` 的 d* 就是「从 S 往回数、连续站在 MA20 上方那一段的起点」，
     # 因此 [ci, i] 每天都必然满足 close > MA20，那个循环永远走不到 return。

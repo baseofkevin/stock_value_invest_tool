@@ -3,8 +3,8 @@
 {% block body %}
 
 {# 这一页与 /review 的关系要写在最前面：两页的增速口径现在**相同**
-   （2026-12-11 起都是「营收且扣非 ≥ 40%」），差别是这里多一条市值线、
-   池子是全市场、坐标按财报季。不说清楚，用户会以为两页还在用「或」/「且」。 #}
+   （2026-12-11 起都是「营收且扣非 ≥ 40%」），差别是这里多两条判定线
+   （市值上限 + 上市满 5 年）、池子是全市场、坐标按财报季。不说清楚，用户会以为两页还在用「或」/「且」。 #}
 <section class="hero">
   <div class="eyebrow">stock_super_growth</div>
   <h1>超级成长 · 两条腿都跑起来的那一季</h1>
@@ -14,7 +14,8 @@
     <b>10 月 31 日</b> 截止；年报 <b>次年 1 月 1 日</b> 开始、<b>次年 4 月 30 日</b> 截止）
     扫全市场：
     <b style="color:#fff">单季营收同比</b>与 <b style="color:#fff">单季扣非同比</b>，
-    <b style="color:#fff">两条都要 ≥ 40%</b>，并且<b style="color:#fff">总市值 ≤ {{ mv_max|num(0) }} 亿</b>。
+    <b style="color:#fff">两条都要 ≥ 40%</b>，并且<b style="color:#fff">总市值 ≤ {{ mv_max|num(0) }} 亿</b>、
+    <b style="color:#fff">上市满 {{ listing_years_min|num(0) }} 年</b>。
     数字取自数据库里现成的财报（与「评估」页同一份解析），
     缺一条就标「未核实」、不进名单——不猜，也不拿另一条顶上。
     4 月年报与一季报披露期重叠：不传 <code>--period</code> 时两季一起更新。
@@ -29,8 +30,8 @@
   <p class="sub" style="color:#cbd5e1">
     与「<a href="{{ url_for('review_page') }}" style="color:#7dd3fc">评估</a>」页是
     <b>同一套增速口径</b>：那边也是「营收<b>且</b>扣非」都 ≥ 40% 才标「超级成长股」，
-    只是不设市值线、只给当批名单里的票打标识；这一页把同一组数字放到全市场、
-    按财报季筛一遍，并多一条市值线。没有「或 / 且」两套关系。
+    只是不设市值线、不限上市年限，只给当批名单里的票打标识；这一页把同一组数字
+    放到全市场、按财报季筛一遍，并多市值与上市年限两条线。没有「或 / 且」两套关系。
   </p>
 </section>
 
@@ -80,14 +81,15 @@
     已标记「已研究」 <b>{{ researched_count }}</b> 只。
     {% if stat.n_scanned is not none %}扫描池 = 全市场 <b>{{ stat.n_market }}</b> 只剔除金融/ST/退市后的 <b>{{ stat.n_scanned }}</b> 只，这 {{ stat.n_scanned }} 只全部判过。{% endif %}
     门槛是<b>财报季口径</b>：单季营收同比 ≥ 40% <b>且</b> 单季扣非同比 ≥ 40%
-    <b>且</b> 总市值 ≤ {{ mv_max|num(0) }} 亿
+    <b>且</b> 总市值 ≤ {{ mv_max|num(0) }} 亿 <b>且</b> 上市满 {{ listing_years_min|num(0) }} 年
     （单季 = 当季三个月，不是年初至今累计；同比 = 与去年同季比；
-    市值取 <code>price</code> 表最新一天的 <code>total_mv</code>，
-    快照缺失的票按「未核实」处理、不进名单）。
+    市值取 <code>price</code> 表最新一天的 <code>total_mv</code>；
+    上市年限按<b>报告期末</b>算，缺上市日的票按「未核实」处理、不进名单；
+    市值快照缺失的票同样按「未核实」处理、不进名单）。
   </p>
 
   {% if not rows %}
-  <p class="sub">这一季没有「两条同比都 ≥ 40%、且市值 ≤ {{ mv_max|num(0) }} 亿」的票。</p>
+  <p class="sub">这一季没有「两条同比都 ≥ 40%、市值 ≤ {{ mv_max|num(0) }} 亿、且上市满 {{ listing_years_min|num(0) }} 年」的票。</p>
   {% else %}
   <div class="growth-chart-grid">
   <div class="growth-industry">

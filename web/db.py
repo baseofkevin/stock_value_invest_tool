@@ -12,9 +12,10 @@
    只读连接不会加写锁，也不会顺手把 -wal 文件 checkpoint 掉。
    连 schema 升级（`results.py` 的 `_migrate`）也不在这里做——老库缺 `kind`
    列时这里退化成"全按批量算"，页面照常开，升级交给下一次跑工具。
-   **唯一的写**是几张人工表（`excluded` 排除名单、`growth_note` 读财报笔记、
-   `growth_note_image` 笔记附图、`batch_note` 每批的行业重点、`researched`
-   已研究标记）：那是人在页面上点的、敲的、贴的，不落盘就白写了。
+   **唯一的写**是几张人工表（`excluded` 排除名单 / `excluded_keep` 手动取消
+   排除的记录、`growth_note` 读财报笔记、`growth_note_image` 笔记附图、
+   `batch_note` 每批的行业重点、`researched` 已研究标记）：那是人在页面上
+   点的、敲的、贴的，不落盘就白写了。
    写只走 `connect_rw()`，一次 UPSERT / DELETE、写完就关，
    而且不碰工具写的任何表——工具在跑的时候点一下排除，也不会卡住它。
    **`shared.db` 一个字都不写**（它是原件库，见 `ARCHITECTURE.md` 原则一/四）。
@@ -54,7 +55,8 @@ SHARED_DB = Path(os.environ.get("STOCK_SHARED_DB") or ROOT / "data" / "shared.db
 RESULTS_DB = Path(os.environ.get("STOCK_RESULTS_DB") or DEFAULT_DB)
 """结果库（派生结论层）：四张主结果表 + 选股观察池 + `run` + `market_regime` + `price_stat` + `excluded`。
 
-`create_app()` 传进来的路径优先。看板在这里唯一会写的是 `excluded`（见上面第 1 条）。"""
+`create_app()` 传进来的路径优先。看板在这里唯一会写的是 `excluded` / `excluded_keep`
+（见上面第 1 条）。"""
 
 TRADE_CALENDAR = Path(os.environ.get("STOCKHUB_CALENDAR")
                       or ROOT / "state" / "trading_calendar.json")
@@ -120,6 +122,22 @@ EXCLUDED_TABLE = "excluded"
 为什么它**不参与裁决**：`summary()` / `counts()` / 工具自己的名单都不看它，
 只在渲染前把行滤掉。所以"取消排除"永远能把票原样看回来——库里一条结论
 都没动过，也没有"排除后重跑一遍"这种副作用。
+
+和它成对的是 `excluded_keep`：市值 > 300 亿的票默认按排除处理，用户把其中
+一只手动取消勾选后记在这里（"这只大市值票我已经决定不排除"）。两件事分开
+存，是因为 `excluded` 表只回答"现在哪些票被排除了"；反向记录塞进同一张表，
+所有读 `excluded` 的地方都得先判断它是哪一类。
+"""
+
+KEPT_TABLE = "excluded_keep"
+"""手动「取消排除」记录：`symbol` 主键。主要针对**默认排除**（市值 > 300 亿）的票。
+
+为什么需要它：默认排除是渲染时按市值现算的，不加一条反向记录，用户取消
+勾选后刷新页面又会自动勾回来。写在 `results.db` 而不是 cookie 里，理由和
+`excluded` 相同——这是"我做过判断"的人工内容，换浏览器也得在。
+
+`set_excluded(on=False)` 对所有票都记一条：非自动排除的票取消勾选时它是
+冗余记录，但无害，也不影响任何显示。
 """
 
 
@@ -170,15 +188,43 @@ def excluded_map(db: str | Path | None = None) -> dict[str, dict]:
         conn.close()
 
 
+def kept(conn) -> set[str]:
+    """手动「取消排除」的票（`excluded_keep` 表）。
+
+    老库 / 从没取消过 → 空集合。这张表只在 `set_excluded(on=False)` 时
+    才建，读的一侧不能因为"少一张表"报错。
+    """
+    if conn is None or not _has(conn, KEPT_TABLE):
+        return set()
+    try:
+        return {r["symbol"] for r in
+                conn.execute(f"select symbol from {KEPT_TABLE}").fetchall()}
+    except sqlite3.Error:
+        return set()
+
+
+def kept_set(db: str | Path | None = None) -> set[str]:
+    """自己开只读连接读一遍再关，给 `before_request` 用（同 `excluded_map()`）。"""
+    try:
+        conn = connect(db)
+    except (FileNotFoundError, sqlite3.Error):
+        return set()
+    try:
+        return kept(conn)
+    finally:
+        conn.close()
+
+
 def set_excluded(symbol: str, on: bool = True, name: str | None = None,
                  db: str | Path | None = None) -> dict[str, dict]:
-    """排除 / 恢复一只票，返回**操作之后**的整份名单。
+    """排除 / 恢复一只票，返回**操作之后**的整份排除名单。
 
-    `on=False` 走 DELETE，不打个 `done=0` 的标记留着：这张表只回答
-    "现在哪些票被排除了"，恢复就是"没有这一行"，留历史只会让下次读的人
-    还要多判断一次。
+    这张表只回答"现在哪些票被排除了"：`on=False` 就是把它从 `excluded`
+    删掉。**但**市值 > 300 亿的票是"默认排除"的（渲染时按市值现算），
+    所以恢复它时必须同时写一条 `excluded_keep`，否则下次打开页面又会被
+    自动勾上——`on=False` 就记成"这只票我明确要留着"。
 
-    返回整份名单是为了让路由直接回给前端（`n` = 现在的排除只数），
+    返回整份排除名单是为了让路由直接回给前端（`n` = 现在的排除只数），
     省一次"写完再读"的额外请求。
     """
     sym = str(symbol or "").strip()
@@ -187,11 +233,7 @@ def set_excluded(symbol: str, on: bool = True, name: str | None = None,
     conn = connect_rw(db)
     try:
         with conn:                                # 只管提交/回滚，不关连接
-            conn.execute(
-                f"create table if not exists {EXCLUDED_TABLE} ("
-                "  symbol     text primary key,"
-                "  name       text,"
-                "  created_at text not null)")
+            _ensure_manual_tables(conn)
             if on:
                 # 重复点排除不该报错，也不该把 created_at 冲掉：那记的是
                 # "我什么时候开始不看它"，比最后一次点击有意义。
@@ -204,11 +246,33 @@ def set_excluded(symbol: str, on: bool = True, name: str | None = None,
                     (sym, (name or "").strip() or None,
                      market_now().strftime("%Y-%m-%d %H:%M:%S"),
                      (name or "").strip() or None))
+                conn.execute(f"delete from {KEPT_TABLE} where symbol=?", (sym,))
             else:
                 conn.execute(f"delete from {EXCLUDED_TABLE} where symbol=?", (sym,))
+                conn.execute(
+                    f"insert into {KEPT_TABLE}(symbol, name, created_at)"
+                    " values(?,?,?)"
+                    " on conflict(symbol) do update set name=coalesce(?, name)",
+                    (sym, (name or "").strip() or None,
+                     market_now().strftime("%Y-%m-%d %H:%M:%S"),
+                     (name or "").strip() or None))
     finally:
         conn.close()
     return excluded_map(db)
+
+
+def _ensure_manual_tables(conn) -> None:
+    """建好 `excluded` / `excluded_keep` 两张人工表（都是第一次写时才建）。"""
+    conn.execute(
+        f"create table if not exists {EXCLUDED_TABLE} ("
+        "  symbol     text primary key,"
+        "  name       text,"
+        "  created_at text not null)")
+    conn.execute(
+        f"create table if not exists {KEPT_TABLE} ("
+        "  symbol     text primary key,"
+        "  name       text,"
+        "  created_at text not null)")
 
 
 # ------------------------------------------------------- 批次行业重点（人工表）

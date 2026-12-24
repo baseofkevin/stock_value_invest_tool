@@ -519,12 +519,14 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 ### 超级成长（命令 `getfinancial`，别名 `growth`，独立包 `stock_super_growth`）
 
 财报季动作，**不在 `all` 里**：判全是**单季营收同比与单季扣非同比两条都 ≥ 40%、
-且总市值 ≤ 300 亿**（`config.MV_YI_MAX`），筛完全市场后在 `/growth` 按季列出名单、
+总市值 ≤ 300 亿**（`config.MV_YI_MAX`）、**上市满 5 年**（`config.MIN_LISTED_YEARS`，
+按报告期末算），筛完全市场后在 `/growth` 按季列出名单、
 逐只写笔记（2026-12-12 起不再下载财报 PDF；2026-12-13 起笔记里可以贴财报截图），
 `/review` 全表的「读财报的笔记」是同一张表，
 挂每只票各自的最新报告期。两页第一列都有「研究」标记（点一下已研究、再点取消），
-按股票存进 `results.db.researched`，不跟财报季走。改了这三个阈值要重跑一次
-`./run.py getfinancial --skip-fetch`，名单才会按新口径重算。
+按股票存进 `results.db.researched`，不跟财报季走。改了这四个阈值要重跑一次
+`./run.py getfinancial`（或 `--skip-fetch`，但后者不读东财备份缓存、也不补
+profile 上市日，名单可能偏小），名单才会按新口径重算。
 
 ```bash
 ./run.py getfinancial                    # 当前财报季（4 月同时更新上年年报与本季一季报；披露期内增量补齐）
@@ -560,17 +562,18 @@ python3 -m stock_data_fetch.results --prune   # 每个工具只留最近 1 次�
 而质量/估值/周期的 `finance.pull()` 看到 `n<=LIGHT_PERIODS` 的浅覆盖时，会删掉
 覆盖记录按 43 期重取（2026-12-11 加：各工具都传 `min_points=1`，光靠
 `coverage.hit()` 判不出"6 期够不够"，浅扫会一直命中，老股于是拿着 1 个年报被
-「本地财报不足 3 期」跳过）。**不再挑"上市满 3 年"**（2026-12-12 改）：上市日
-只在 `profile` 域里，而本包只取 `finance`，拿它当闸会漏掉 4431/5031 只票；
+「本地财报不足 3 期」跳过）。**取财报深度不再挑"上市满 3 年"**（2026-12-12 改）：
+上市日只在 `profile` 域里，而本包只取 `finance`，拿它当闸会漏掉 4431/5031 只票；
 现在的口径是"`getfinancial` 按 6 期存，其它命令要多少期就取多少期"。次新股
 因此会多打一次上游，重取后覆盖按实际深度记（`n=4` / `n=9`…），`n>6` 就不再算
-浅库存。数据层为此只开了一个口子 `finance.warm_market()`，
+浅库存。这是**取数深度**，不是筛选门槛；筛选的上市满 5 年见下。数据层为此只开了一个口子 `finance.warm_market()`，
 `rounds=1`（不重试、不冷却），理由见 `stock_super_growth/README.md` §2。
 
 池子是 `shared.db.stock` 的沪深全 A（约 4900 只），**剔 ST/退市整理**（靠巨潮
 全市场清单的 `zwjc`——库里三个名称来源都把 ST 前缀剥了）、**剔金融**（三路并集）。
-次新不判：`list_date` 只覆盖 568/5031，靠它判会漏九成，"缺去年同期"自然落到
-「未核实」落选。
+上市年限也不在这里判：进名单前由 `screen.listing_gate()` 按 `stock.list_date`
+到报告期末满 5 年（`config.MIN_LISTED_YEARS`）；缺上市日记 `listing_unknown`、
+不入选，`auto` / `westock` 下会先对候选补 `profile`。
 
 **取不到就停，不干等**（2026-12-11 加）：屏幕上每批打一行
 （`[12/123] 财报批：入库 480，未给 0`，run.py 的进度条会跟着走）。上游 `data_finance` 整段限频时，

@@ -101,7 +101,7 @@ class TestAprilRunsBothSeasons(unittest.TestCase):
         raw = [{
             "symbol": "sh600000", "name": "测试股份", "industry": "制造业",
             "is_financial": 0, "price_name": "测试股份",
-            "total_mv": 1.0e10, "close": 10.0,
+            "total_mv": 1.0e10, "close": 10.0, "list_date": "2010-01-01",
             "quote_name": "测试股份", "mv_yi": 100.0,
         }]
         seen_periods: list[str] = []
@@ -210,6 +210,51 @@ class TestFetchAbort(unittest.TestCase):
                            end="2026-09-30", force=False)
 
         self.assertEqual(seen[0].get("end"), "2026-09-30")
+
+
+class TestFillListDates(unittest.TestCase):
+    """缺失上市日的候选才补 profile；拿到 list_date 就回填，失败不抛。"""
+
+    def test_reads_list_date_and_keeps_going_after_failure(self):
+        from unittest import mock
+
+        from stock_data_fetch import api
+        from stock_super_growth import cli
+
+        batch = api.Batch()
+        batch.ok["sh600000"] = api.Range(
+            domain="profile", symbol="sh600000",
+            rows=[{"symbol": "sh600000", "list_date": "2000-01-01"}],
+            n=1, start=None, end=None)
+        batch.failed["sh600001"] = RuntimeError("没给数")
+
+        class _Ctx:
+            def __enter__(self):
+                return object()
+
+            def __exit__(self, *exc):
+                return False
+
+        class _Hub:
+            def ensure_many(self, domain, symbols, need):
+                self.seen = (domain, list(symbols))
+                return batch
+
+        hub = _Hub()
+
+        class _Preflight:
+            def __enter__(self):
+                return hub
+
+            def __exit__(self, *exc):
+                return False
+
+        with mock.patch("stock_data_fetch.preflight", _Preflight), \
+                mock.patch("stock_super_growth.cli._say"):
+            out = cli._fill_list_dates(["sh600000", "sh600001"])
+
+        self.assertEqual(out, {"sh600000": "2000-01-01"})
+        self.assertEqual(hub.seen, ("profile", ["sh600000", "sh600001"]))
 
 
 class TestFillBackup(unittest.TestCase):

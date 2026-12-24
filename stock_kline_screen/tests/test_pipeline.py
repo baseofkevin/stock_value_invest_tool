@@ -613,12 +613,34 @@ def test_ma120_label_and_watchlist() -> None:
     check("终端不再显示 MA20/60 列", "MA20/60" not in out)
 
 
+def test_new_stock_five_year_line() -> None:
+    section("闸 3 次新线：上市满 5 年（2026-12-24 由 3 年改 5 年）")
+    import datetime as dt
+    hub, S, _ = make_market(mkdtemp())
+    four = (dt.date.fromisoformat(S) - dt.timedelta(days=4 * 365 + 2)).isoformat()
+    six = (dt.date.fromisoformat(S) - dt.timedelta(days=6 * 365)).isoformat()
+    young, old = "sh600006", "sh600007"
+    hub._profiles[young] = {"symbol": young, "list_date": four,
+                            "industry": "测试", "is_financial": 0}
+    hub._profiles[old] = {"symbol": old, "list_date": six,
+                          "industry": "测试", "is_financial": 0}
+    st = {"hub": hub, "hit": [{"code": young}, {"code": old}], "watch": [],
+          "S": S, "rej_raw": {}, "rej_code": {}}
+    P._check_new(st)
+    left = {x["code"] for x in st["hit"]}
+    check("上市 4 年 → 次新剔除", young not in left, str(left))
+    check("上市 6 年 → 保留", old in left, str(left))
+    why = st["rej_code"].get(young, ["", ""])[1]
+    check("剔除原因写的是未满 5 年", "未满5年" in why, why)
+
+
 def main() -> int:
     test_happy_path()
     test_st_excluded()
     test_historical_run_skips_current_st_list()
     test_financial_and_delisting_excluded()
     test_pct_no_longer_gates()
+    test_new_stock_five_year_line()
     test_depth_not_fatal()
     test_hard_fail_aborts()
     test_window_too_short()

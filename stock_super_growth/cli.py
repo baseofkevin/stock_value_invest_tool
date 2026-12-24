@@ -157,7 +157,8 @@ def _read_shared(path):
 
 
 def _pool_rows(conn, official_names: dict[str, str] | None = None) -> tuple[list[dict], str | None]:
-    """`(池子行, price 快照日)`。行情名与市值来自最新一天的 `price`。
+    """`(池子行, price 快照日)`。行情名与市值来自最新一天的 `price`；
+    `list_date` 来自 `stock`，交给 `screen.listing_gate()` 判上市年限。
 
     `official_names` 是巨潮清单的 `{6位代码: 简称}`，**它带 ST 前缀**，而库里
     所有名称来源都把前缀剥掉了（`stock.name` / `price.name` / `scan.name`，
@@ -170,7 +171,7 @@ def _pool_rows(conn, official_names: dict[str, str] | None = None) -> tuple[list
     if day_row is None:                     # 老库 / 某天只写了一只（盘中补单只留下的）
         day_row = conn.execute("select max(date) from price").fetchone()
     day = day_row[0] if day_row and day_row[0] else None
-    sql = ("select s.symbol, s.name, s.industry, s.is_financial,"
+    sql = ("select s.symbol, s.name, s.industry, s.is_financial, s.list_date,"
            "       {p_name} as price_name, {p_mv} as total_mv, {p_close} as close"
            "  from stock s")
     if day:
@@ -260,11 +261,45 @@ def _fetch_finance(symbols: list[str], *, target: str, force: bool,
             "limited": limited}
 
 
+def _fill_list_dates(symbols: list[str]) -> dict[str, str]:
+    """给候选补上市日：只对缺 `list_date` 的票走一次数据层 `profile`。
+
+    每只 `profile` 是独立的 `data_profile` 请求（没有批量参数），所以必须
+    **只对"增速、市值都过、只差上市日"的候选**调用，不能对全市场 4900 只调。
+    数据层会把结果写进 `shared.db.stock`，这里只把本次拿到的 `list_date`
+    回填给当前这轮的内存池子；失败走 `batch.failed`，不抛栈、不影响财报判定。
+    """
+    if not symbols:
+        return {}
+    try:
+        from stock_data_fetch import preflight
+        from stock_data_fetch.need import want
+    except Exception as exc:                    # noqa: BLE001
+        _say(f"  ⚠️ 数据层不可用（{exc}），上市日补不了")
+        return {}
+    try:
+        with preflight() as hub:
+            batch = hub.ensure_many("profile", list(symbols), want.profile())
+    except Exception as exc:                    # noqa: BLE001 - 补不到不影响主流程
+        _say(f"  ⚠️ 补上市日失败（{exc}），缺的仍按「未核实」处理")
+        return {}
+    out: dict[str, str] = {}
+    for sym, rng in batch.ok.items():
+        rows = getattr(rng, "rows", None) or []
+        listed = rows[0].get("list_date") if rows else None
+        if listed:
+            out[sym] = listed
+    if batch.failed:
+        _say(f"  ⚠️ 上市日有 {len(batch.failed)} 只没补到"
+             f"（{', '.join(sorted(batch.failed)[:8])}），按「未核实」处理")
+    return out
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="python -m stock_super_growth",
         description="按财报季扫全市场：单季营收与扣非同比**都** ≥ 40%、"
-                    "且总市值 ≤ 300 亿的票。",
+                    "总市值 ≤ 300 亿、上市满 5 年的票。",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""示例：
   python -m stock_super_growth                    # 当前财报季（4 月同时更新年报与一季报），全市场
@@ -412,17 +447,40 @@ def main(argv: list[str] | None = None) -> int:
                  + (f"（备用源补 {len(filled)} 只）" if filled else "")
                  + f"，{len(misses)} 只没有")
 
+            # 上市日缺失的候选才补 profile：先挑出"增速、市值都过、只差上市日"
+            # 的票（`eastmoney` / `none` 不碰腾讯，保持未核实）。
+            missing_listing = screen.listing_candidates(syms, fins, pool_map, p)
+            if missing_listing:
+                if source in ("auto", "westock"):
+                    got = _fill_list_dates(missing_listing)
+                    for sym, listed in got.items():
+                        pool_map[sym]["list_date"] = listed
+                    if got:
+                        _say(f"  · 上市日：候选缺 {len(missing_listing)} 只，"
+                             f"补到 {len(got)} 只")
+                    else:
+                        _say(f"  · 上市日：候选缺 {len(missing_listing)} 只，"
+                             "这次一只也没补到")
+                else:
+                    _say(f"  · 上市日：候选缺 {len(missing_listing)} 只"
+                         f"（当前源 {source} 不补 profile）")
+
             hits, judged = screen.screen(syms, fins, pool_map, p)
             _say(f"▸ 判定（两条同比都要 ≥ {config.REV_YOY_MIN:.0f}%，"
-                 f"且总市值 ≤ {config.MV_YI_MAX:.0f} 亿）："
-                 f"命中 {judged['hit']}｜超市值 {judged['mv_over']}｜不过 {judged['miss']}"
-                 f"｜未核实 {judged['unknown']}")
+                 f"总市值 ≤ {config.MV_YI_MAX:.0f} 亿，"
+                 f"上市满 {config.MIN_LISTED_YEARS:g} 年）："
+                 f"命中 {judged['hit']}｜超市值 {judged['mv_over']}｜"
+                 f"上市不满 {config.MIN_LISTED_YEARS:g} 年 {judged['listing_young']}｜"
+                 f"不过 {judged['miss']}｜未核实 {judged['unknown']}")
             if filled:
                 _say(f"  · 其中 {len(filled)} 只的同比来自东财 F10（口径是「营业总收入」"
                      "单季同比，与腾讯「营业收入」略有差异，名单可能差几只）")
             if judged.get("mv_unknown"):
                 _say(f"  ⚠️ 有 {judged['mv_unknown']} 只两条同比都过、但库里没有它的市值，"
                      "按「未核实」处理、不进名单；跑 ./run.py getextreme 补上 price 后重跑即可")
+            if judged.get("listing_unknown"):
+                _say(f"  ⚠️ 有 {judged['listing_unknown']} 只增速和市值都过、但库里没有"
+                     "上市日，按「未核实」处理、不进名单；用腾讯源重跑本命令会先补 profile")
 
             if not args.dry_run:
                 n = store.replace_season(conn, p, hits,
