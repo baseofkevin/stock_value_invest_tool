@@ -2671,6 +2671,34 @@ class TestExclude(WebCase):
         self.assertIn("stock-row excluded", html)
         self.assertRegex(html, r'data-name="宝钢股份"\s+checked')
         self.assertIn("已排除 <span id=\"select-excl\">1</span>", html)
+        # 就在选股页上，勾选框已经能取消，不再给"去选股页取消"这个自链接
+        self.assertNotIn("去选股页取消", html)
+
+    def test_historical_exclusion_is_not_shown_in_this_batch(self):
+        """历史批次的排除不在本批时：本页一只都不显示，也不算进已排除数。
+
+        真实场景：excluded 表里留着 12-18 那批的票，12-25 的名单里没有它，
+        顶栏却显示“已排除 1 只”、下面一只灰的都没有。不能把全局表的总数
+        冒充成“本页少了几只”，也不该在本批多列一只——它属于别的批次。
+        回到它所在的那批，仍能看到灰显的行并在那里取消。
+        """
+        client = self.client()
+        results_db.save("select", [{"symbol": "sz002920", "name": "德赛西威"}],
+                        "2026-11-06", argv="test", db=self.db_path)
+        r = client.post("/exclude", json={"symbol": "sz002920",
+                                          "name": "德赛西威", "on": True})
+        self.assertTrue(r.get_json()["ok"])
+        html = client.get("/select").get_data(as_text=True)
+        # 本页名单里没有这只票：不算进本页的已排除数
+        self.assertNotIn("已排除 1 只", html)
+        self.assertIn('id="select-excl-wrap" hidden', html)
+        # 也不该在本批页面里多提一只
+        self.assertNotIn("sz002920", html)
+        # 它仍然存在；切到它所在的批次就能看到灰显的勾选框并取消
+        html_hist = client.get("/select?date=2026-11-06").get_data(as_text=True)
+        self.assertIn("已排除 1 只", html_hist)
+        self.assertIn('data-symbol="sz002920"', html_hist)
+        self.assertIn('data-excluded="1"', html_hist)
 
     def test_other_pages_drop_the_stock(self):
         """其余工具页 + 综合评估：这只票直接不出现（不是灰显）。"""

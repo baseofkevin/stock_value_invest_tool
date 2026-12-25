@@ -818,13 +818,22 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     def _effective_excluded(rows, caps=None) -> dict:
         """本页真正按排除处理的票：人工名单 + 市值默认，去掉明确保留的。
 
+        只保留**当前 rows 里真有**的人工排除。顶栏的「已排除 N 只」说的是
+        "本页少了几只"，不是 `excluded` 表的总数——历史批次里勾过、但不在
+        当前名单的票不能算进来（它们属于别的批次，不在这页显示），否则
+        顶栏显示 1 只、下面列表里却没有一行可取消。
+
         返回 dict（与 `g.excluded` 同形），因为模板里 `excluded|length`
         和成员判断都要用；自动加入的票没有名字就补行上的 name。
         """
-        manual = dict(getattr(g, "excluded", None) or {})
+        rows = list(rows or [])
+        present = {r.get("symbol") for r in rows if r.get("symbol")}
+        manual = {sym: info for sym, info in
+                  (getattr(g, "excluded", None) or {}).items()
+                  if sym in present}
         auto = _auto_excluded(rows, caps)
         out = dict(manual)
-        for r in rows or []:
+        for r in rows:
             sym = r.get("symbol")
             if sym in auto and sym not in out:
                 out[sym] = {"name": r.get("name"),
