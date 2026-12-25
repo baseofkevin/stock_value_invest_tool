@@ -494,6 +494,13 @@ V 里不出现 Q、不出现 Q×V 买卖结论，与个股估值页同一个口�
 同一张按 `(period, symbol)` 挂的表），`/review` 看到的图和 `/growth` 的同一篇
 笔记是同一批。按钮徽标变成「已写 N 字 · M 图」（只有图时是「M 张图」）。
 
+两页的笔记格另有**悬停提示**（`static/note-tip.js`，2026-12-25 加）：鼠标停在
+「读财报的笔记」格上，按 `(period, symbol)` 现取 `GET /growth/note`，把正文、
+附图张数与上次保存时间弹出来；长文可在气泡里滚动，点击仍打开抽屉。气泡优先
+放在笔记列外侧（与整列按钮横向隔开），不会遮住任何一行的笔记按钮。
+保存正文或增删附图后 `growth-note.js` 发 `sng:note-changed`，提示丢掉对应缓存，
+下次悬停读到最新内容。
+
 同一版全表（以及 `/growth` 名单）第一列加了 **「研究」标记**：点一下 = 已研究，
 再点 = 取消。按**股票**存在 `results.db.researched`，不跟财报季/批次走；
 两页共用 `db.researched()` 与 `static/researched.js`，刷新、换季、换批都还在。
@@ -596,7 +603,8 @@ web/
   review.py          14 行：兼容层，规则已搬到 stock_review_assess/
   templates/        20 个 Jinja 模板（1 个壳 + 19 个整页/片段）
   static/           style.css / chart.umd.min.js / chart-filter.js /
-                    stock-jump.js / price-history.js / growth-note.js
+                    stock-jump.js / price-history.js / growth-note.js /
+                    note-tip.js / tip.js
 ```
 
 模板分两类：`base.html` 是所有页面的壳（顶栏 + 导航 + 《股市真规则》五条规则 +

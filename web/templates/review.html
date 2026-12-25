@@ -372,6 +372,7 @@
 {% block scripts %}
 {% if review.rows %}
 <script src="{{ url_for('static', filename='growth-note.js') }}" defer></script>
+<script src="{{ url_for('static', filename='note-tip.js') }}" defer></script>
 <script src="{{ url_for('static', filename='researched.js') }}" defer></script>
 <script>
 const rows = {{ review.rows|map(attribute='symbol')|list|tojson }};

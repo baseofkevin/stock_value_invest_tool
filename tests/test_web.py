@@ -3101,6 +3101,8 @@ class TestGrowthPage(WebCase):
         html = resp.get_data(as_text=True)
         self.assertIn("2026年三季报", html)
         self.assertIn("西藏矿业", html)
+        self.assertIn("note-tip.js", html)
+        self.assertIn('class="note-cell"', html)
         # 命中数旁边要给出分母（2026-12-13 加）：药丸与标题同时写全市场总数
         # 和实际扫描池，避免把"剔除金融/ST 后的池子"误读成"没扫完"。
         self.assertIn("全市场 5031 · 扫描 4908", html)
@@ -3619,6 +3621,8 @@ class TestReviewNotes(WebCase):
         self.assertIn("<th>读财报的笔记</th>", html)
         self.assertIn(f'<small class="note-period">{self.PERIOD}</small>', html)
         self.assertIn("写笔记", html)
+        # 笔记正文由悬停提示现取（note-tip.js），模板漏了这句就只剩原生 title。
+        self.assertIn("note-tip.js", html)
 
     def test_note_roundtrip_on_stock_latest_period(self):
         self._seed_finance()

@@ -1038,6 +1038,23 @@ td[data-tip]:hover .num-tip{border-bottom-color:#0f766e}
 .sv-tip::-webkit-scrollbar-thumb{background:rgba(148,163,184,.45);border-radius:3px}
 @media print{.sv-tip{display:none!important}}
 
+/* 读财报笔记的悬停气泡：正文可能很长，要能滚动着读完，因此单独允许鼠标进入。
+   离开笔记格后 JS 会留一小段宽限，鼠标跨过缝挪到气泡上不会闪掉。 */
+.note-tip{
+  pointer-events:auto;
+  max-width:min(540px,calc(100vw - 24px));
+  max-height:min(64vh,560px);
+}
+.note-tip-head{
+  margin-bottom:4px;font-weight:600;color:#f8fafc;
+  white-space:normal;
+}
+.note-tip-body{white-space:pre-wrap}
+.note-tip-foot{
+  margin-top:6px;font-size:11px;color:#94a3b8;
+  white-space:normal;
+}
+
 /* 质量页的「理由」列：整句进胶囊，过宽用省略号收尾，悬停看全文＋命中明细 */
 .chip.reason{
   max-width:360px;overflow:hidden;text-overflow:ellipsis;

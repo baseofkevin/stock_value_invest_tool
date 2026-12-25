@@ -197,7 +197,7 @@
           <td class="n">{{ r.rev_q|yi }}</td>
           <td class="n">{{ r.cut_q|yi }}{% if r.cut_q is not none %} <small>亿</small>{% endif %}</td>
           <td class="n">{{ r.mv_yi|num(0) }}{% if r.mv_yi %} <small>亿</small>{% endif %}</td>
-          <td>
+          <td class="note-cell">
             {# 笔记按钮只带"这本书叫什么"，正文与附图由抽屉打开时现取（一期几百行，
                正文全塞进首屏就是几 MB 的 HTML；附图更重，只带张数）。
                按钮上的字与 /review 共用 `note_badge()`，换说法只改 app.py 那一处。 #}
@@ -228,6 +228,7 @@
 
 {% block scripts %}
 {% if seasons %}<script src="{{ url_for('static', filename='growth-note.js') }}" defer></script>
+<script src="{{ url_for('static', filename='note-tip.js') }}" defer></script>
 <script src="{{ url_for('static', filename='researched.js') }}" defer></script>{% endif %}
 {% if seasons and rows %}
 <script>

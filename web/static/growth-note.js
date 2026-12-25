@@ -179,6 +179,13 @@
   /* 表格里那颗按钮的字（"写笔记" ↔ "已写 N 字 · M 图"），保存/传图后立刻跟上，
      不用刷页面。`m` 不传时保留按钮上原来的图片数（正文保存不该把图数抹成 0）。 */
   function syncRowBadge(period, symbol, n, m) {
+    /* 悬停提示（note-tip.js）按 (period, symbol) 缓存正文与附图数；
+       这里刚改过就通知它丢掉旧缓存，下次悬停取到的是最新内容。 */
+    if (typeof CustomEvent === 'function') {
+      document.dispatchEvent(new CustomEvent('sng:note-changed', {
+        detail: { period: period, symbol: symbol }
+      }));
+    }
     var row = document.querySelector(
       'tr[data-period="' + period + '"][data-symbol="' + symbol + '"]');
     if (!row) { return; }
