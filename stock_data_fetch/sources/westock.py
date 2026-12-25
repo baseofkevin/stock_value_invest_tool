@@ -435,18 +435,30 @@ def _kline(codes: list[str], need: Need) -> Got:
             if d is None:
                 raise _exhausted("data_kline")
             blocks = (d.get("data") or []) if isinstance(d, dict) else []
-            # 上游自报的**逐只**失败必须进 `got.errors`。
+            # 上游自报的**组级**失败必须进 `got.errors`。
             # 不写的话 `router._fetch_with_retry` 永远看不到"哪几只缺"（它的重试起点是
             # `got.failed_symbols`，由 `errors[]` 派生），组级重试成了死代码；
             # `_pull` 的 `if got.errors: raise PartialData` 也永远不成立。
+            #
+            # `errors[].symbol` 不是一只，而是上游按 10 只一组自报的**逗号拼接清单**
+            # （README §5.3 的示例：`"sh600179,sh600182,...,sh600192"`）。必须拆回逐只再
+            # 放进 `BatchError`：整串当一只会让 router 的重取把这一组当成单码再发一次
+            # （`_kline` 见 `len(chunk) == 1` 会走 `code=` 通道，带逗号必然取不到），
+            # 日志也会把"一个失败组"报成"一只失败"。
             for err in (d.get("errors") or []):
                 sym = err.get("symbol")
                 if not sym:
                     continue
+                if isinstance(sym, (list, tuple)):
+                    syms = [str(s).strip() for s in sym if str(s).strip()]
+                else:
+                    syms = [s.strip() for s in str(sym).split(",") if s.strip()]
+                if not syms:
+                    continue
                 code = str(err.get("code") or "BATCH_ERROR")
                 msg = str(err.get("message") or err)
-                log.info("westock data_kline %s: %s", sym, msg)
-                got.errors.append(BatchError([sym], code=code, message=msg))
+                log.info("westock data_kline %s: %s", ",".join(syms), msg)
+                got.errors.append(BatchError(syms, code=code, message=msg))
 
         seen = set()
         for blk in blocks:

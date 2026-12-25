@@ -962,7 +962,9 @@ REGIME_HEAD_TIPS = {
     "volume": "沪深300 周换手率 · 一个水位派生出四条线\n"
               "水位 = 近 52 周换手中位数\n"
               "地量 ≤1%（固定）· 缩量 <0.9× · 平稳 · 放量 ≥1.1× · 天量 ≥1.5×\n"
-              "三条线逐周现算，跟着市场水位走，不用人工校准",
+              "三条线逐周现算，跟着市场水位走，不用人工校准\n"
+              "档位只看近 52 周中位；近 5 年分位只作参考，不参与分档\n"
+              "表格每行是当时落库的快照；上方图按当前周线重绘，数据修订后可能不同",
 }
 
 
@@ -1022,6 +1024,7 @@ def regime(conn, limit: int | None = 8, *, start: str | None = None,
         payload_text = d.pop("payload", None)
         sent = _payload_sentiment(payload_text)
         d["volume_state"] = sent.get("volume_state")
+        d["turnover_date"] = sent.get("turnover_date")
         d["turnover_pct"] = sent.get("turnover_pct")
         d["turnover_q90"] = sent.get("turnover_q90")
         d["dry_line"] = sent.get("dry_line")
@@ -1129,7 +1132,18 @@ def _regime_tips(w: dict) -> dict[str, str]:
     if vs is None:
         volume = ["量能：—", "缺周换手数据"]
     else:
-        volume = [f"量能：{vs}", f"沪深300 周换手 {n(w.get('turnover'), '%')}"]
+        part = w.get("partial_week")
+        # 量能实际按哪根周线判：新行直接用 payload 里的 turnover_date；老行
+        # 没有这个字段时，周中跑退回 partial_week.prev_date，普通行退回基准日，
+        # stale 行不猜（下面单独写"沿用上次"）。
+        wd = w.get("turnover_date")
+        if not wd:
+            wd = (part.get("prev_date") if part else
+                  (None if w.get("stale") else w.get("date")))
+        line = f"沪深300 周换手 {n(w.get('turnover'), '%')}"
+        if wd:
+            line += f"（按 {wd} 周线）"
+        volume = [f"量能：{vs}", line]
         dry = w.get("dry_line")
         low = w.get("low_line")
         high = w.get("high_line")
@@ -1139,12 +1153,16 @@ def _regime_tips(w: dict) -> dict[str, str]:
                           f"（近一年中位 ×0.9）")
             volume.append(f"放量 ≥{n(high, '%')}（×1.1）· 天量 ≥{heavy}%（×1.5）")
         if w.get("turnover_pct") is not None:
-            volume.append(f"参考：近 5 年 {w['turnover_pct']}% 分位")
-        part = w.get("partial_week")
+            volume.append(f"参考：近 5 年 {w['turnover_pct']}% 分位（只作参考，不参与分档）")
+        if w.get("stale"):
+            asof = w.get("data_asof")
+            volume.append("⚠ 当时周K未取到，沿用上次"
+                          + (f"（数据截至 {asof}）" if asof else ""))
         if part:
             volume.insert(1, f"⚠ 本周未走完：{part.get('date')} 至今只累计了"
                              f" {n(part.get('turnover'), '%')}，档位按上一完整周"
                              f"（{part.get('prev_date') or '—'}）判")
+        volume.append("本表是当时快照；上方图按当前周线重绘，数据修订后两者可能不同")
 
     return {"trend": "\n".join(trend), "erp": "\n".join(erp),
             "pe": "\n".join(pe), "bond": "\n".join(bond),

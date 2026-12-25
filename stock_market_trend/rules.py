@@ -353,6 +353,9 @@ def sentiment(below: list[dict], weeks: list[dict],
         "below_count": last.get("below"),
         "total_count": last.get("total"),
         "turnover": None,
+        # 量能档位实际用的是哪一根周线（`partial_week` 时是上一完整周；
+        # 抓取失败沿用时是库里最后可得的那一周）。看板悬停靠它说明"按哪周判"。
+        "turnover_date": None,
         "turnover_pct": None,
         "turnover_q10": None,
         "turnover_q90": None,
@@ -377,6 +380,7 @@ def sentiment(below: list[dict], weeks: list[dict],
         volume_state = _volume_state(latest, lines)
         out.update({
             "turnover": _r(latest),
+            "turnover_date": str(turns[-1]["date"]),
             # 分位只当参考值（"这周在近 5 年里排第几"），不参与分档
             "turnover_pct": _pct(window, latest),
             "turnover_q10": _r(quantile(window, 10)),

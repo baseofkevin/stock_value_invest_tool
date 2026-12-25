@@ -546,6 +546,24 @@ def test_kline_adapter() -> None:
         check("kline errors 里的股票不产出", "sh605499" not in got.rows)
         check("kline exchange 字段不落行", "exchange" not in rows[-1], str(rows[-1]))
 
+    # 组级失败的 symbol 是上游按 10 只一组自报的逗号拼接清单（README §5.3），
+    # 适配器必须拆回逐只。不拆的后果：router 把一整组当成一只重取，单组时还会
+    # 走 `code=` 单码通道（带逗号必失败），日志也会把"一个失败组"报成"一只失败"。
+    payload_groups = {"data": [], "errors": [
+        {"symbol": "sh605499,sh605500,sh605501", "code": "BATCH_ERROR",
+         "message": "服务限频"},
+        {"symbol": "sz000001", "message": "no data"},
+    ]}
+    calls = FakeWestock({"data_kline": lambda a: payload_groups})
+    with patch(W, "call", calls):
+        got = W.fetch("kline", ["sh605499", "sh605500", "sh605501", "sz000001"], need)
+        check("kline 组级失败按逗号拆回逐只",
+              got.failed_symbols == ["sh605499", "sh605500", "sh605501", "sz000001"],
+              str(got.failed_symbols))
+        check("kline BatchError.symbols 是逐只代码",
+              got.errors[0].symbols == ["sh605499", "sh605500", "sh605501"],
+              str(got.errors[0].symbols))
+
     # 单码走 code 参数（与 CLI cmd_kline 同款分支）
     payload_one = {"nodes": [node("2026-11-13", 1, 2, 3, 0.5, 10, 100)]}
     calls = FakeWestock({"data_kline": lambda a: payload_one})

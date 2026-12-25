@@ -224,6 +224,8 @@ class PartialWeekTest(unittest.TestCase):
         out = self._out("2026-11-23", today="2026-11-23")
         self.assertEqual(out["volume_state"], "平稳")
         self.assertEqual(out["turnover"], 2.0)
+        # 档位实际按上一完整周判，payload 里要能回答"按哪周"
+        self.assertEqual(out["turnover_date"], "2026-11-16")
         self.assertEqual(out["partial_week"]["date"], "2026-11-23")
         self.assertEqual(out["partial_week"]["turnover"], 0.5)
         # 档位实际是按这一周判的
@@ -233,6 +235,7 @@ class PartialWeekTest(unittest.TestCase):
         """周五盘后跑：同一根就是完整周，该判地量就判地量。"""
         out = self._out("2026-11-27", today="2026-11-27")
         self.assertEqual(out["volume_state"], "地量")
+        self.assertEqual(out["turnover_date"], "2026-11-27")
         self.assertIsNone(out["partial_week"])
 
     def test_weekend_bar_counts(self):

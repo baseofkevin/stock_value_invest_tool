@@ -368,6 +368,31 @@ class TestRegimeHistory(WebCase):
         self.assertRegex(table, r'<td class="n tip" title="10 年期国债收益率')
         self.assertNotIn('title="">', table, "不许出现空 title（渲染成空格也没提示）")
 
+    def test_volume_tip_names_the_week_used_and_snapshot(self):
+        """量能悬停要写清：按哪根周线、是否沿用旧数、表是快照而图是当前数据。"""
+        from web import db as webdb
+        w = {"turnover": 2.08, "turnover_date": "2026-12-25",
+             "volume_state": "缩量", "volume_dry": False,
+             "dry_line": 1.0, "low_line": 2.7, "high_line": 3.4,
+             "heavy_line": 5.0, "turnover_pct": 46, "date": "2026-12-25"}
+        tip = webdb._regime_tips(w)["volume"]
+        self.assertIn("按 2026-12-25 周线", tip)
+        self.assertIn("只作参考", tip)
+        self.assertIn("当时快照", tip)
+
+        # 老行没有 turnover_date：周中跑从 partial_week.prev_date 取实际判定的周
+        part = dict(w, date="2026-11-23", turnover_date=None, partial_week={
+            "date": "2026-11-23", "turnover": 0.61, "prev_date": "2026-11-20"})
+        tip = webdb._regime_tips(part)["volume"]
+        self.assertIn("按 2026-11-20 周线", tip)
+
+        # 抓取失败沿用的行：说清数据截至哪天，而不是假装是本基准日的周线
+        stale = dict(w, date="2026-12-18", turnover_date=None,
+                     stale=True, data_asof="2026-12-11")
+        tip = webdb._regime_tips(stale)["volume"]
+        self.assertIn("沿用上次", tip)
+        self.assertIn("数据截至 2026-12-11", tip)
+
     def test_partial_week_badge_sits_on_the_base_date(self):
         """「周内跑」挂在**基准日**，不挂量能格。
 

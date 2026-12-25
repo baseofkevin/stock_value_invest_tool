@@ -386,7 +386,8 @@ python3 -m stock_market_trend --date 2026-06-22
 
 `weeks_below_ma60`、`valuation.mean` / `n`、`sentiment.turnover_pct` /
 `turnover_q90` / `q95` / `low_line` / `high_line` / `heavy_line` / `median52` /
-`volume_state` / `partial_week`、`summary`、`below_count` / `total_count`。
+`volume_state` / `turnover_date`（量能实际按哪根周线）/ `partial_week`、
+`summary`、`below_count` / `total_count`。
 
 `volume_dry` 之所以是旧字段还留着：看板与 payload 里都有人读它，让它**跟着分档走**
 （`bool(volume_state == "地量")`），免得同一个换手率在"地量"和"未地量"之间出现两套说法。
