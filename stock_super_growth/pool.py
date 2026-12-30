@@ -16,7 +16,7 @@
 **3. 行业排除**
 `config.EXCLUDE_INDUSTRIES` 与 `stock_kline_screen` 共用同一份数据层名单
 （`universe.EXCLUDE_INDUSTRIES`），只按 `stock.industry` 精确名/包含匹配；
-行业字段缺失不臆测。默认排除医药生物、休闲生活及专业服务、商贸零售、房地产。
+行业字段缺失不臆测。默认排除休闲生活及专业服务、商贸零售、房地产。
 
 **4. 上市年限不在这里判**
 `stock.list_date` 到报告期末是否满 5 年，由 `screen.listing_gate()` 在判定层做；
