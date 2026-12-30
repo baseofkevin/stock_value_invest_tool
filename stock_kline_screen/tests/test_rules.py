@@ -62,6 +62,19 @@ def mkbars(closes, vols):
     return out
 
 
+def mkmonthly(closes):
+    """每个元素一根月 K（日期取每月 15 日，只用于 `dd_gate` 的月份分组）。"""
+    out = []
+    y, m = 2020, 1
+    for c in closes:
+        out.append({"date": f"{y:04d}-{m:02d}-15", "open": c, "high": c,
+                    "low": c, "close": c, "volume": 100.0, "amount": c * 100})
+        m += 1
+        if m > 12:
+            y, m = y + 1, 1
+    return out
+
+
 def launch(total=120, n_up=30, flat=10.0, brk=11.0, vflat=1000.0, vbrk=3000.0):
     """横盘 `total-n_up` 根后放量上穿，再连涨 `n_up` 根（含 S）。
 
@@ -236,50 +249,51 @@ def test_ma20_slope_removed() -> None:
 
 
 def test_dd_gate() -> None:
-    print("\n⑧ 底部位置（r = 距窗口高 / lr = 距窗口低）")
-    # 260 根从 20 阴跌到 10（-50%），最后 5 根从 10 抬到 10.6
-    down = [20.0 - i * (10.0 / 259) for i in range(260)]
-    base = down + [10.05, 10.15, 10.30, 10.45, 10.60]
-    bars = mkbars(base, [100.0] * len(base))
+    print("\n⑧ 底部位置（月线：r = 距窗口高 / lr = 距窗口低）")
+    # 36 个完整月从 20 阴跌到 10（-50%），当前月（最后一根）抬到 10.6
+    down = [20.0 - i * (10.0 / 35) for i in range(36)]
+    bars = mkmonthly(down + [10.60])
     det = {"code": "sh600000", "_i": len(bars) - 1}
-    ok, why = dd_gate(det, bars, 0.70, 1.30, 250, -0.21)
+    ok, why = dd_gate(det, bars, 0.70, 1.30, 36, -0.21)
     check("跌 47%、离底 6% → 通过", ok and why == "", why)
 
-    # r 不达标：从 10 一口气弹到 15（跌 25%，离底 50%）
-    hi = down + [11.0, 12.0, 13.0, 14.0, 15.0]
-    b2 = mkbars(hi, [100.0] * len(hi))
-    ok, why = dd_gate({"code": "sh600000", "_i": len(b2) - 1}, b2, 0.70, 1.30, 250, -0.21)
-    check("r 不达标 → 剔除（距高仅跌 2x%）", not ok and "距250日高仅跌" in why
+    # r 不达标：当前月从 10 弹到 15（跌 25%，离底 50%）
+    b2 = mkmonthly(down + [15.0])
+    ok, why = dd_gate({"code": "sh600000", "_i": len(b2) - 1}, b2, 0.70, 1.30, 36, -0.21)
+    check("r 不达标 → 剔除（距高仅跌 25%）", not ok and "距36个月高仅跌" in why
           and "需≥30%" in why, why)
 
     # r 达标（13.5/20=0.675）但 lr 不达标（13.5/10=1.35）
-    mid = down + [10.5, 11.0, 12.0, 13.0, 13.5]
-    b3 = mkbars(mid, [100.0] * len(mid))
-    ok, why = dd_gate({"code": "sh600000", "_i": len(b3) - 1}, b3, 0.70, 1.30, 250, -0.21)
-    check("lr 不达标 → 剔除（已离底 35%）", not ok and "已离250日低35" in why, why)
+    b3 = mkmonthly(down + [13.5])
+    ok, why = dd_gate({"code": "sh600000", "_i": len(b3) - 1}, b3, 0.70, 1.30, 36, -0.21)
+    check("lr 不达标 → 剔除（已离底 35%）", not ok and "已离36个月低35" in why, why)
 
-    ok, why = dd_gate({"code": "sh600000", "_i": len(b3) - 1}, b3, 0.70, 0, 250, -0.21)
+    ok, why = dd_gate({"code": "sh600000", "_i": len(b3) - 1}, b3, 0.70, 0, 36, -0.21)
     check("--dd-lr 0 → 只查 r，同一只放行", ok is True, why)
 
     # 窗口不足
-    short = mkbars(base[-200:], [100.0] * 200)
-    ok, why = dd_gate({"code": "sh600000", "_i": 199}, short, 0.70, 1.30, 250, -0.21)
-    check("K 线不足窗口 → 剔除（不猜）", not ok and "K线不足" in why, why)
+    short = mkmonthly(down[:30] + [10.60])
+    ok, why = dd_gate({"code": "sh600000", "_i": len(short) - 1}, short,
+                      0.70, 1.30, 36, -0.21)
+    check("完整月不足窗口 → 剔除（不猜）", not ok and "月线不足" in why, why)
 
-    # 疑似除权：窗口内单日 -30%
-    ex = list(down)
-    ex[200] = ex[199] * 0.70
-    for j in range(201, 260):                 # 除权后价格在新标尺上继续走
-        ex[j] = ex[j - 1] * 1.001
-    bex = mkbars(ex + [ex[-1] * 1.01] * 5, [100.0] * len(ex))
-    ok, why = dd_gate({"code": "sh600000", "_i": len(bex) - 1}, bex, 0.70, 1.30, 250, -0.21)
+    # 疑似除权：在月线窗口内插一根单日 -30% 的日 K
+    bex = mkmonthly(down + [10.60])
+    prev = bex[19]["close"]
+    bex[20] = {"date": bex[20]["date"][:8] + "10", "open": prev, "high": prev,
+               "low": prev, "close": prev, "volume": 100.0, "amount": prev * 100}
+    bex.insert(21, {"date": bex[20]["date"][:8] + "15", "open": prev * 0.7,
+                    "high": prev * 0.7, "low": prev * 0.7,
+                    "close": prev * 0.7, "volume": 100.0,
+                    "amount": prev * 0.7 * 100})
+    ok, why = dd_gate({"code": "sh600000", "_i": len(bex) - 1}, bex, 0.70, 1.30, 36, -0.21)
     check("窗口内单日 -30% → 判除权、剔除", not ok and "疑似除权" in why, why)
 
-    ok, why = dd_gate({"code": "bj430047", "_i": len(bex) - 1}, bex, 0.70, 1.30, 250, -0.21)
+    ok, why = dd_gate({"code": "bj430047", "_i": len(bex) - 1}, bex, 0.70, 1.30, 36, -0.21)
     check("北交所 → 跳过除权检测（30% 跌停是正常行情）",
           "疑似除权" not in why, why)
 
-    ok, why = dd_gate({"code": "sh600000", "_i": len(bex) - 1}, bex, 0, 0, 250, -0.21)
+    ok, why = dd_gate({"code": "sh600000", "_i": len(bex) - 1}, bex, 0, 0, 36, -0.21)
     check("--dd-max 0 → ⑧ 整体关闭", ok is True and why == "", why)
 
 
@@ -289,15 +303,15 @@ def test_reason_cat() -> None:
           reason_cat("⑦ 距启动4日 > N=4") == "⑦ 距启动#日 > N=#")
     check("MA20/MA60 周期保留",
           reason_cat("未站上 MA20") == "未站上 MA20")
-    check("百分比归一", reason_cat("⑧ 距250日高仅跌22.8%（需≥30%）")
-          == "⑧ 距#日高仅跌#%（需≥#%）")
+    check("百分比归一", reason_cat("⑧ 距36个月高仅跌22.8%（需≥30%）")
+          == "⑧ 距#个月高仅跌#%（需≥#%）")
 
 
 def test_reason_label() -> None:
     """聚合键是给程序分组的，印给用户看必须是人话：`#` 不能出现在屏幕上。"""
     print("\nreason_label")
     cases = ["⑦ 距启动4日 > N=4", "④ 启动日 MA20 < MA60×0.97",
-             "⑧ 已离250日低35%（需≤30%）",
+             "⑧ 已离36个月低35%（需≤30%）",
              "⑤ 次新（2024-05-06 上市，未满5年）",
              "④ 启动日 距MA60 ≥ 0.1"]
     for raw in cases:

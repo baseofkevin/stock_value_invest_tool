@@ -254,8 +254,6 @@ def _select(row) -> dict:
     return {
         "in_select": bool(s),
         "mcap": _num(s.get("market_cap_yi")),
-        "turn_rank": _num(s.get("pool_turnover_rank")),
-        "stars": s.get("stars") or "",
         "industry": s.get("industry") or "",
         "vol_multiple": _num(s.get("vol_multiple")),
     }
@@ -428,8 +426,6 @@ def _highlights(qua: dict, cyc: dict, sel: dict, moat: str) -> list[dict]:
                             + ("" if cyc["is_cycle"] else "·存疑")})
     if "第二节" in qua["conclusion"]:
         out.append({"key": "sec2", "tone": "info", "text": "第二节有信号"})
-    if sel.get("stars"):
-        out.append({"key": "stars", "tone": "muted", "text": f"选股 {sel['stars']}"})
     return out[:6]
 
 

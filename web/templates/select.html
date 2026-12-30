@@ -8,17 +8,15 @@
   <h1>选股名单</h1>
   <p>
     <b style="color:#fff">池</b>：全市场——最近 5 个交易日里有成交价的股票都进池，
-    <b style="color:#fff">不做涨幅预筛</b>，涨幅不参与任何取舍。
+    <b style="color:#fff">不做涨幅预筛</b>，涨幅不参与任何取舍；池前剔除金融、ST/退市和
+    指定行业（医药生物、休闲、生活及专业服务、商贸零售、房地产）。
     <b style="color:#fff">形态</b>：启动日 = 从基准日往回数「连续站上 MA20」那一段的第一天
-    （前一天必须真的在 MA20 之下）；启动日放量 ≥ 1.0 倍（对前 5 日均量）、
-    MA20 ≥ MA60 × 0.95。
-    <b style="color:#fff">位置</b>：现价 ÷ <b style="color:#fff">近 750 日（约 3 年）最高收盘</b> ≤ 0.55，
-    且 现价 ÷ 同窗口最低收盘 ≤ 1.50——跌得够深，又还没从底部弹起来；
-    窗口内单日跌幅 &lt; −21% 判疑似除权即剔，K 线不够深（不足 750 根）同样剔。
+    （前一天必须真的在 MA20 之下）；MA20 ≥ MA60 × 0.90。
+    <b style="color:#fff">位置</b>：现价 ÷ <b style="color:#fff">近 36 个完整月最高月收盘</b> ≤ 0.55，
+    且 现价 ÷ 同窗口最低月收盘 ≤ 1.50——跌得够深，又还没从底部弹起来；
+    当前月不计入高低点，窗口内单日跌幅 &lt; −21% 判疑似除权即剔，完整月不足 36 个同样剔。
     <b style="color:#fff">风控</b>：非 ST、上市满 5 年（启动日与基准日各查一次），
     距启动不超过 4 个交易日。
-    <b style="color:#fff">换手</b>（20 日均成交额 ÷ 流通市值）只做<b style="color:#fff">池内分位排序</b>与星级：
-    前 20% 三星、前 40% 两星、前 60% 一星，不剔除任何票。
     <b style="color:#fff">MA120 趋势</b>（MA120(d*) ≥ MA120(d*−20) × 0.98，即 20 日斜率 ≥ −2%）
     只做输出标签，<b style="color:#fff">不淘汰主名单</b>；旧规则不过、但通过它的票单列在下方
     「扩展观察池」，仅作人工研究线索。
@@ -30,17 +28,11 @@
 {% if rows %}
 <div class="charts">
   <div class="chart-box tall">
-    <h3>换手分位 × 20 日换手</h3>
-    <p class="sub">横轴是这只票在全池里的换手分位（0 = 最冷），越靠左上说明本来就冷、成交也少。
-      按住鼠标在图上拖出矩形，可筛选下方名单。</p>
-    <div class="canvas-wrap"><canvas id="scatter"></canvas></div>
-  </div>
-  <div class="chart-box tall">
     <h3>一级行业分布</h3>
     <p class="sub">入选名单的行业集中度；单一行业过多时，名单更容易被板块行情带偏。</p>
     <div class="canvas-wrap scroll-y"><div class="canvas-inner"><canvas id="industry"></canvas></div></div>
   </div>
-  <div class="chart-box wide">
+  <div class="chart-box tall">
     <h3>股票市值分布</h3>
     <p class="sub">按总市值（亿元）分档；点击任意柱子，只看该市值区间的股票。</p>
     <div class="canvas-wrap mcap-wrap"><canvas id="mcap"></canvas></div>
@@ -49,9 +41,8 @@
 
 <section class="panel">
   <h2>名单（<span id="select-count">{{ rows|length - excl_hidden }} 只</span>，池内 {{ rows[0].pool_size or '—' }} 只<span id="select-excl-wrap"{% if not excl_hidden %} hidden{% endif %}>，已排除 <span id="select-excl">{{ excl_hidden }}</span> 只</span>）</h2>
-  <p class="sub">星级 = 池内换手分位的档位。
-    图表上框选散点，或点击行业横条、市值柱子，可只看对应的股票。</p>
-  <p class="sub">名称后面勾<b>「排除」</b>＝ 这只票在本页变灰、三张图和计数都不再算它，
+  <p class="sub">点击行业横条或市值柱子，可只看对应的股票。</p>
+  <p class="sub">名称后面勾<b>「排除」</b>＝ 这只票在本页变灰、图表和计数都不再算它，
     同时周期 / 质量 / 估值 / 评估四个页面也不再显示它；取消勾选即刻恢复。
     <b>市值 &gt; 300 亿</b>的票默认就勾上「排除」；手动取消后会记住（刷新不再自动勾上）。</p>
   <div class="select-filter" id="select-filter" hidden>
@@ -63,8 +54,7 @@
     <table class="grid" id="select-table">
       <thead><tr>
         <th>代码</th><th>名称</th><th>东财</th><th>行业</th>
-        <th class="n">换手分位</th><th class="n">星级</th>
-        <th class="n">20日换手%</th><th class="n">启动日</th>
+        <th class="n">启动日</th>
         <th class="n">距启动</th><th class="n">量能倍数</th>
         <th class="n">启动涨幅</th><th class="n">距MA20</th><th class="n">距MA60</th>
         <th class="n">MA120斜率</th><th class="n">MA120标签</th>
@@ -80,8 +70,6 @@
             data-name="{{ r.name or r.symbol }}"
             data-excluded="{{ '1' if is_ex else '0' }}"
             data-industry="{{ r.industry or '未分类' }}"
-            data-x="{{ r.pool_turnover_rank if r.pool_turnover_rank is not none else '' }}"
-            data-y="{{ r.turnover20 if r.turnover20 is not none else '' }}"
             data-mcap="{{ r.market_cap_yi if r.market_cap_yi is not none else '' }}">
           <td class="code">{{ r.symbol }}</td>
           <td class="name"><a href="/stock/{{ r.symbol }}">{{ r.name or '—' }}</a>
@@ -94,9 +82,6 @@
           </td>
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
           <td>{{ r.industry or '—' }}</td>
-          <td class="n">{{ r.pool_turnover_rank|num(1) }}</td>
-          <td class="n">{{ r.stars or '—' }}</td>
-          <td class="n">{{ r.turnover20|num(2) }}</td>
           <td class="n date">{{ r.launch_date|date or '—' }}</td>
           <td class="n">{{ r.days_since_launch }}</td>
           <td class="n">{{ r.vol_multiple|ratio }}</td>
@@ -109,7 +94,7 @@
           <td class="n">{{ r.market_cap_yi|num(0) }}</td>
         </tr>
         {% endfor %}
-        <tr id="select-empty" hidden><td colspan="17" class="select-empty">
+        <tr id="select-empty" hidden><td colspan="14" class="select-empty">
           没有匹配的股票，换个区域或点「显示全部」。
         </td></tr>
       </tbody>
@@ -124,17 +109,16 @@
 {% if watch_rows %}
 <section class="panel" id="watch-panel">
   <h2>扩展观察池（<span id="watch-count">{{ watch_rows|length }} 只</span>）</h2>
-  <p class="sub">这些票<b>不在主名单</b>：它们被旧规则（MA20 ≥ MA60 × 0.95）挡下，
-    但 MA120 20 日斜率 ≥ −2%，并且通过了其余闸门（放量、⑧ 底部位置、ST/次新等）。
+  <p class="sub">这些票<b>不在主名单</b>：它们被旧规则（MA20 ≥ MA60 × 0.90）挡下，
+    但 MA120 20 日斜率 ≥ −2%，并且通过了其余闸门（⑧ 底部位置、ST/次新等）。
     把它们单列出来，方便你结合基本面判断要不要继续看；它们<b>不进入</b>周期 / 质量 / 估值 /
     综合评估，也不改变主名单的计数。</p>
-  <p class="sub">扩展观察池的换手只标注、不执行 <code>--turn-pct</code> 硬过滤；主名单仍照旧。</p>
   <div class="stock-scroll select-scroll">
     <table class="grid" id="watch-table">
       <thead><tr>
         <th>代码</th><th>名称</th><th>行业</th><th class="n">启动日</th>
         <th class="n">距启动</th><th class="n">量能倍数</th>
-        <th class="n">MA120斜率</th><th class="n">20日换手%</th>
+        <th class="n">MA120斜率</th>
         <th class="n">收盘</th><th class="n">总市值(亿)</th>
       </tr></thead>
       <tbody>
@@ -147,7 +131,6 @@
           <td class="n">{{ r.days_since_launch }}</td>
           <td class="n">{{ r.vol_multiple|ratio }}</td>
           <td class="n">{{ r.ma120_slope_pct|num(2) }}%</td>
-          <td class="n">{{ r.turnover20|num(2) }}</td>
           <td class="n">{{ r.close|num(2) }}</td>
           <td class="n">{{ r.market_cap_yi|num(0) }}</td>
         </tr>
@@ -164,10 +147,7 @@
 {% if rows %}
 <script>
 /* 名单的"当前状态"全挂在 <tr> 的 data-* 上：勾「排除」只改 data-excluded，
-   图和计数统一由 computeData() 从 DOM 重读一遍再画。
-   为什么不再用 Jinja 传进来的数组：勾选后要就地重算，DOM 是刷新之外
-   唯一还在的"现场"，而这一页最不该做的就是为了勾一只票整页刷新
-   （框选、行业/市值筛选、滚动位置全会丢）。 */
+   图和计数统一由 computeData() 从 DOM 重读一遍再画。 */
 
 const tableRows = Array.from(document.querySelectorAll('#select-table tbody tr.stock-row'));
 const countEl = document.getElementById('select-count');
@@ -179,10 +159,7 @@ const emptyRow = document.getElementById('select-empty');
 const scrollBox = document.querySelector('.select-scroll');
 const hintEl = document.getElementById('excl-hint');
 
-//: 当前筛选（框选 / 行业 / 市值 三选一）。存的是**数值**不是像素：
-//: 勾一次排除，图会按剩下的票重算坐标轴，原来那个像素矩形就对不上了。
 let filter = null;
-let brushDrag = null;
 
 function rowNum(tr, key) {
   const raw = tr.dataset[key];
@@ -197,13 +174,6 @@ function isExcluded(tr) {
 
 function activeRows() {
   return tableRows.filter(tr => !isExcluded(tr));
-}
-
-function rowPoint(tr) {
-  const x = rowNum(tr, 'x'), y = rowNum(tr, 'y');
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-  return {x, y, name: tr.dataset.name, code: tr.dataset.symbol,
-          industry: tr.dataset.industry || '未分类'};
 }
 
 const mcapBins = [
@@ -221,16 +191,12 @@ function rowInMcap(tr, bin) {
   return Number.isFinite(v) && v >= bin.min && v < bin.max;
 }
 
-//: 图上的三份数据。被排除的票不进任何一份——散点、行业柱、市值柱和
-//: 「名单 N 只」都是同一个口径：只描述**还在册**的票。
-let points = [];
 let indLabels = [];
 let indCounts = [];
 let mcapCounts = [];
 
 function computeData() {
   const rows = activeRows();
-  points = rows.map(rowPoint).filter(Boolean);
   const counts = {};
   rows.forEach(tr => {
     const k = tr.dataset.industry || '未分类';
@@ -247,7 +213,6 @@ function showFilter(text) {
   filterBar.hidden = false;
 }
 
-//: 标题里那句"已排除 k 只"。k=0 时整句都不出现，免得 "已排除 0 只" 占地方。
 function countNote() {
   const k = tableRows.length - activeRows().length;
   exclCountEl.textContent = k;
@@ -257,21 +222,13 @@ function countNote() {
 function filterLabelText() {
   if (!filter) return '';
   if (filter.type === 'industry') return `行业：${filter.label}`;
-  if (filter.type === 'mcap') return `市值：${filter.bin.label}`;
-  return `散点框选：换手分位 ${filter.minX.toFixed(1)}–${filter.maxX.toFixed(1)}，`
-    + `20 日换手 ${filter.minY.toFixed(2)}%–${filter.maxY.toFixed(2)}%`;
+  return `市值：${filter.bin.label}`;
 }
 
 function rowPredicate() {
   if (!filter) return null;
   if (filter.type === 'industry') return tr => tr.dataset.industry === filter.label;
-  if (filter.type === 'mcap') return tr => rowInMcap(tr, filter.bin);
-  return tr => {
-    const x = rowNum(tr, 'x'), y = rowNum(tr, 'y');
-    return Number.isFinite(x) && Number.isFinite(y)
-      && x >= filter.minX && x <= filter.maxX
-      && y >= filter.minY && y <= filter.maxY;
-  };
+  return tr => rowInMcap(tr, filter.bin);
 }
 
 function applyFilter() {
@@ -279,9 +236,6 @@ function applyFilter() {
   let n = 0;
   for (const tr of tableRows) {
     const ex = isExcluded(tr);
-    // 被排除的票永远留在这一页（灰显）：勾选框就在这一行里，行一藏起来
-    // 就再也没有"取消"的入口了。筛选只决定"在册"那些行显不显示，
-    // 命中的只数也只数在册的——跟图上的点同一口径。
     const hit = !ex && (!pred || pred(tr));
     tr.hidden = ex ? false : !hit;
     if (hit) n += 1;
@@ -291,30 +245,6 @@ function applyFilter() {
   if (scrollBox) scrollBox.scrollTop = 0;
   countNote();
   return n;
-}
-
-function setScatterHighlight(predicate) {
-  const ds = scatter.data.datasets[0];
-  if (predicate) {
-    ds.pointBackgroundColor = points.map(p => predicate(p) ? '#c2410c' : 'rgba(15,118,110,.22)');
-    ds.pointBorderColor = points.map(p => predicate(p) ? '#9a3412' : 'rgba(15,118,110,.35)');
-    ds.pointRadius = points.map(p => predicate(p) ? 6 : 4);
-  } else {
-    ds.pointBackgroundColor = 'rgba(15,118,110,.65)';
-    ds.pointBorderColor = '#0f766e';
-    ds.pointRadius = 5;
-  }
-  scatter.update('none');
-}
-
-//: 三种高亮各画各的：散点只认框选，两根柱状图只认自己那个"正在看的档"。
-function highlightScatter() {
-  if (filter && filter.type === 'brush') {
-    setScatterHighlight(p => p.x >= filter.minX && p.x <= filter.maxX
-                          && p.y >= filter.minY && p.y <= filter.maxY);
-  } else {
-    setScatterHighlight(null);
-  }
 }
 
 function paintIndustry() {
@@ -333,90 +263,20 @@ function paintMcap() {
 
 function resetAll() {
   filter = null;
-  brushDrag = null;
   filterBar.hidden = true;
   applyFilter();
-  highlightScatter();
   paintIndustry();
   paintMcap();
-  scatter.draw();
 }
 
-function normRect(a, b) {
-  return {
-    left: Math.min(a.x, b.x), top: Math.min(a.y, b.y),
-    width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y),
-  };
-}
-
-//: 框选的矩形从**数值**反算像素，所以重画一遍图（坐标轴可能变了）也不会跑位。
-function brushPixels() {
-  if (!filter || filter.type !== 'brush' || !scatter) return null;
-  const x1 = scatter.scales.x.getPixelForValue(filter.minX);
-  const x2 = scatter.scales.x.getPixelForValue(filter.maxX);
-  const y1 = scatter.scales.y.getPixelForValue(filter.maxY);
-  const y2 = scatter.scales.y.getPixelForValue(filter.minY);
-  return {left: Math.min(x1, x2), top: Math.min(y1, y2),
-          width: Math.abs(x2 - x1), height: Math.abs(y2 - y1)};
-}
-
-const brushPlugin = {
-  id: 'brushRect',
-  afterDraw(chart) {
-    const rect = brushDrag ? normRect(brushDrag.start, brushDrag.current) : brushPixels();
-    if (!rect || rect.width < 1 || rect.height < 1) return;
-    const ctx = chart.ctx;
-    ctx.save();
-    ctx.fillStyle = 'rgba(15,118,110,.10)';
-    ctx.strokeStyle = '#0f766e';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 3]);
-    ctx.fillRect(rect.left, rect.top, rect.width, rect.height);
-    ctx.strokeRect(rect.left, rect.top, rect.width, rect.height);
-    ctx.restore();
-  },
-};
-
-//: 三张图都是"先销毁再重建"：勾一次排除，行业标签/市值分档的计数都可能变，
-//: 就地 update 数据要处理标签增删、wrapper 高度、高亮数组三件事，
-//: 风险比直接重画高——这点数据量重画一遍连一帧都不到。
-let scatter = null;
 let industryChart = null;
 let mcapChart = null;
 
 function buildCharts() {
-  for (const chart of [scatter, industryChart, mcapChart]) {
+  for (const chart of [industryChart, mcapChart]) {
     if (chart) chart.destroy();
   }
 
-  scatter = new Chart(document.getElementById('scatter'), {
-    type: 'scatter',
-    plugins: [brushPlugin],
-    data: {datasets: [{
-      label: '入选股',
-      data: points,
-      pointRadius: 5, pointHoverRadius: 8,
-      backgroundColor: 'rgba(15,118,110,.65)', borderColor: '#0f766e',
-    }]},
-    options: {
-      maintainAspectRatio: false,
-      animation: false,
-      plugins: {
-        legend: {display: false},
-        tooltip: {callbacks: {label: c => `${c.raw.name} ${c.raw.code}｜分位 ${c.raw.x}｜换手 ${c.raw.y}%`}},
-      },
-      scales: {
-        x: {title: {display: true, text: '池内换手分位（0=最冷）'}, grid: {color: '#eef2f7'}},
-        y: {title: {display: true, text: '20 日换手 %'}, grid: {color: '#eef2f7'}},
-      },
-    },
-  });
-
-  scatterCanvas.style.touchAction = 'none';
-
-  // 行业个数跟着名单走（申万一级 20 来个），全挤在 330px 里 Chart.js 会自动
-  // 丢掉一半标签（autoSkip），看着就是"字只剩一半"。做法同周期页：框固定
-  // 330px 不动（与左边散点图同高），画布按「行数 × 20px」撑高，超出就在框里滚。
   const ROW_H = 20;
   const indWrap = document.getElementById('industry').closest('.canvas-wrap');
   indWrap.firstElementChild.style.height =
@@ -441,19 +301,15 @@ function buildCharts() {
           return;
         }
         filter = {type: 'industry', label};
-        brushDrag = null;
         const n = applyFilter();
-        highlightScatter();
         paintIndustry();
         paintMcap();
         showFilter(`${filterLabelText()}；命中 ${n} / ${activeRows().length} 只`);
-        scatter.draw();
       },
       onHover: (evt, elements) => {
         const target = evt.native && evt.native.target;
         if (target) target.style.cursor = elements.length ? 'pointer' : 'default';
       },
-      // 横轴放顶上：画布被撑高后底部要滚出来才看得到，放顶上它就一直在。
       scales: {x: {position: 'top', ticks: {precision: 0}, grid: {color: '#eef2f7'}},
                y: {grid: {display: false},
                    ticks: {font: {size: 11}, padding: 3, autoSkip: false}}},
@@ -483,13 +339,10 @@ function buildCharts() {
           return;
         }
         filter = {type: 'mcap', bin};
-        brushDrag = null;
         const n = applyFilter();
-        highlightScatter();
         paintIndustry();
         paintMcap();
         showFilter(`${filterLabelText()}；命中 ${n} / ${activeRows().length} 只`);
-        scatter.draw();
       },
       onHover: (evt, elements) => {
         const target = evt.native && evt.native.target;
@@ -503,87 +356,7 @@ function buildCharts() {
   });
 }
 
-const scatterCanvas = document.getElementById('scatter');
-
-function eventPoint(evt) {
-  const rect = scatterCanvas.getBoundingClientRect();
-  return {x: evt.clientX - rect.left, y: evt.clientY - rect.top};
-}
-
-function inChartArea(p) {
-  const a = scatter.chartArea;
-  return !!a && p.x >= a.left && p.x <= a.right && p.y >= a.top && p.y <= a.bottom;
-}
-
-function clampToChart(p) {
-  const a = scatter.chartArea;
-  return {
-    x: Math.max(a.left, Math.min(a.right, p.x)),
-    y: Math.max(a.top, Math.min(a.bottom, p.y)),
-  };
-}
-
-scatterCanvas.addEventListener('pointerdown', evt => {
-  if (evt.button !== 0) return;
-  const p = eventPoint(evt);
-  if (!inChartArea(p)) return;
-  brushDrag = {start: p, current: p};
-  try { scatterCanvas.setPointerCapture(evt.pointerId); } catch (_) { /* 老浏览器忽略 */ }
-  scatterCanvas.style.cursor = 'crosshair';
-  evt.preventDefault();
-});
-
-scatterCanvas.addEventListener('pointermove', evt => {
-  if (!brushDrag) return;
-  brushDrag.current = clampToChart(eventPoint(evt));
-  scatter.draw();
-  evt.preventDefault();
-});
-
-function finishBrush(evt) {
-  if (!brushDrag) return;
-  const rect = normRect(brushDrag.start, brushDrag.current);
-  brushDrag = null;
-  scatterCanvas.style.cursor = 'crosshair';
-  try { scatterCanvas.releasePointerCapture(evt.pointerId); } catch (_) { /* 同上 */ }
-
-  if (rect.width < 8 || rect.height < 8) {
-    scatter.draw();
-    return;
-  }
-
-  const x1 = scatter.scales.x.getValueForPixel(rect.left);
-  const x2 = scatter.scales.x.getValueForPixel(rect.left + rect.width);
-  const y1 = scatter.scales.y.getValueForPixel(rect.top + rect.height);
-  const y2 = scatter.scales.y.getValueForPixel(rect.top);
-
-  filter = {
-    type: 'brush',
-    minX: Math.min(x1, x2), maxX: Math.max(x1, x2),
-    minY: Math.min(y1, y2), maxY: Math.max(y1, y2),
-  };
-  const n = applyFilter();
-  highlightScatter();
-  paintIndustry();
-  paintMcap();
-  showFilter(`${filterLabelText()}；命中 ${n} / ${activeRows().length} 只`);
-  scatter.draw();
-}
-
-scatterCanvas.addEventListener('pointerup', finishBrush);
-scatterCanvas.addEventListener('pointercancel', evt => {
-  brushDrag = null;
-  scatterCanvas.style.cursor = 'crosshair';
-  scatter.draw();
-  try { scatterCanvas.releasePointerCapture(evt.pointerId); } catch (_) { /* 同上 */ }
-});
-
 document.getElementById('select-filter-clear').addEventListener('click', resetAll);
-
-/* ---------------------------------------------------------------- 排除开关
-   勾上 → POST /exclude（看板唯一的写操作，写 `excluded` 表）→ 就地变灰、
-   重算三张图和计数。全程不刷新页面：为了勾一只票把当前的筛选丢掉，
-   比"少一次请求"难受得多。 */
 
 async function toggleExclude(box) {
   const tr = box.closest('tr');
@@ -604,13 +377,10 @@ async function toggleExclude(box) {
     computeData();
     buildCharts();
     const n = applyFilter();
-    highlightScatter();
     paintIndustry();
     paintMcap();
     if (filter) showFilter(`${filterLabelText()}；命中 ${n} / ${activeRows().length} 只`);
-    scatter.draw();
   } catch (err) {
-    // 服务端没记住，界面也不能装作记住了：勾选框退回去，再明说一句。
     box.checked = !on;
     hintEl.textContent = `「排除」没保存成功：${err.message || err}。刷新后可以重试。`;
     hintEl.hidden = false;
@@ -626,7 +396,6 @@ for (const box of document.querySelectorAll('.excl-box')) {
 computeData();
 buildCharts();
 applyFilter();
-highlightScatter();
 paintIndustry();
 paintMcap();
 </script>

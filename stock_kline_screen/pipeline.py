@@ -32,12 +32,10 @@ from stock_data_fetch.need import want
 
 from . import stage_gap
 from .params import (C3_RATIO, DD_GAP, DEEPEN_WINDOW, EXCLUDE_INDUSTRIES, KLINE_BARS,
-                     KLINE_MIN_BARS, NEW_STOCK_YEARS,
-                     TURN_WINDOW)
+                     KLINE_MIN_BARS, NEW_STOCK_YEARS)
 from .deepen import deepen
 from .rules import find_start, judge, old_rule_failed, reason_cat
-from .turnover import apply_turnover
-from .output import print_summary, turn_star
+from .output import print_summary
 
 
 STAGE_GAP_S = stage_gap.DEFAULT
@@ -114,24 +112,12 @@ def _prepare(st) -> None:
     if a.n < 0:
         raise CliError(
             f"错误：--n 必须 ≥ 0（当前 {a.n}）；每周用 4、每 3 日用 2、每日用 0")
-    if not (0 <= a.turn_pct < 1):
-        raise CliError(
-            "错误：--turn-pct 必须在 [0,1)（0=关闭；0.2/0.4/0.6=保留池内最低比例）")
-    if a.turn_min < 0 or a.turn_max < a.turn_min:
-        raise CliError(
-            f"错误：--turn-min/--turn-max 不合法（{a.turn_min}/{a.turn_max}）")
     if not (0 <= a.dd_max < 1):
         raise CliError(f"错误：--dd-max 必须在 [0,1)（0=关闭 ⑧；0.7=至少跌 30%）")
     if a.dd_lr and a.dd_lr < 1:
         raise CliError(f"错误：--dd-lr 必须 ≥1（1.0 = 只能紧贴窗口最低点）或 0=关闭")
-    if a.dd_window < 60:
-        raise CliError(f"错误：--dd-window 至少 60 个交易日（当前 {a.dd_window}）")
-    if a.dd_window > KLINE_BARS:
-        # 窗口比向 hub 要的根数还深，等于「每只都 K 线不足」，会把名单清空。
-        # 这是配置错误，不该伪装成"没有股票符合条件"。
-        raise CliError(
-            f"错误：--dd-window({a.dd_window}) 大于本次取的 K 线深度 "
-            f"KLINE_BARS({KLINE_BARS})；先扩数据深度再放窗口")
+    if a.dd_months < 12:
+        raise CliError(f"错误：--dd-months 至少 12 个月（当前 {a.dd_months}）")
 
     days = hub.cal.days
     S = a.date or hub.target
@@ -178,9 +164,7 @@ def _load_cross(st) -> None:
     恒真，删 ③ 是因为它误杀微涨启动。删完之后这里更不该有任何涨幅过滤。）
 
     留着它的代价不是性能，是**口径伪装**：流程图上像个「涨幅达标的股票池」，
-    实际不筛掉任何最终会入选的票；同时它让换手分位的分母（§9.1）随市场宽度漂移
-    ——连续下跌的窗口缩到 2267 只、普涨的窗口涨到 4989 只，同一个换手值在两期里
-    能差两三个档位。删掉后分母恒为「全市场有价的股票数」，`--turn-pct` 的剔除线稳定。
+    实际不筛掉任何最终会入选的票。删掉后候选池就是「全市场有价的股票数」。
 
     代价只有一处：下跌周要取 K 线/行情的股票从 2267 只变成 5030 只，请求数约 2.2 倍
     （普涨周几乎无差）。11-27 那次本来就是 4989 只，说明全市场跑得动，只是慢一些。
@@ -233,8 +217,7 @@ def _exclude_ineligible(st) -> None:
       金融要 profile 的 `industry` / `is_financial`，行业排除也读同一份
       `stock.industry`，不联网；
     * 一旦剔除，K 线、行情都不再为它们发请求——少了这几百只的取数量；
-    * 候选池、换手分位的分母也不再含它们，页面上的"全市场扫描"才是真的
-      "能参与比较的股票数"。
+    * 候选池不再包含它们，页面上的"全市场扫描"才是真的"能参与比较的股票数"。
 
     口径与 `stock_super_growth/pool.py` 共用 `stock_data_fetch.universe`，不再各写一份。
 
@@ -432,7 +415,7 @@ def _select(st) -> None:
         # ⑧ 的参数从这里一次性传进去，judge 内部不再读全局常量。
         ok, why = judge(det, km[c], S, a.n, cross_by_day, st_by_day, {},
                         a.ma60_gap, C3_RATIO,
-                        (a.dd_max, a.dd_lr, a.dd_window, DD_GAP))
+                        (a.dd_max, a.dd_lr, a.dd_months, DD_GAP))
         if ok:
             hit.append(det)
         else:
@@ -443,7 +426,7 @@ def _select(st) -> None:
                 okw, _why_w = judge(
                     det, km[c], S, a.n, cross_by_day, st_by_day, {},
                     a.ma60_gap, C3_RATIO,
-                    (a.dd_max, a.dd_lr, a.dd_window, DD_GAP),
+                    (a.dd_max, a.dd_lr, a.dd_months, DD_GAP),
                     old_rule=False, new_rule=True)
                 if okw:
                     watch.append(det)
@@ -504,7 +487,7 @@ def _check_new(st) -> None:
         print(f"      扩展观察池次新剔除 {len(drop_watch)} 只")
 
 
-# ---------------------------------------------------------------- 6 行情/换手
+# ---------------------------------------------------------------- 6 行情
 
 def _learn_stage_gap(st, batch) -> None:
     """把行情首轮的结果换算成「下次该等多久」，并落盘。
@@ -529,104 +512,44 @@ def _learn_stage_gap(st, batch) -> None:
 
 
 def _enrich_market(st) -> None:
-    a, hub, S, hist = st["a"], st["hub"], st["S"], st["hist"]
-    cross_by_day, km = st["cross_by_day"], st["km"]
+    """只给最终名单 / 观察池取行情，补市值和收盘价；2026-12-30 起不再有换手阶段。"""
+    hub, S = st["hub"], st["S"]
+    cross_by_day = st["cross_by_day"]
     hit, watch = st["hit"], st.get("watch", [])
-    print("[6/6] 取行情 / 计算换手 / 写结果 ...", flush=True)
-    turn_meta = {"启用": False, "原因": "无候选"}
-    final, watch_final, rej2 = [], [], {}
+    print("[6/6] 取行情 / 写结果 ...", flush=True)
+    final, watch_final = [], []
     q: dict = {}
-    turn_pool_n = 0
 
     if hit or watch:
-        # **整个候选池**都要流通市值，不只是入选股。换手分位是「池内分位」——
-        # 只有池里每只都算得出换手，分位才有意义。原先只给入选股取 quote、
-        # 却拿 pool 建 cap_snapshot，池内非入选股的 circ_mv 恒为 None、
-        # 换手恒为 (None,0)，于是分母缩成了「入选名单」：
-        # 池内样本 ≈ 入选数，`--turn-pct` 在名单 <20 只时永远不触发硬过滤。
-        # 2026-11-14 与原版对照（11-13 一期池 4302 只）才暴露出来。
-        #
-        # 2026-12-03 起池子 = 全市场有价股票（闸 1 已删），所以这里的分母就是
-        # 「全市场」——同一个换手值不会因为当周涨跌家数多少而换档，正是删闸 1 的收益。
-        #
-        # 代价是请求数从「入选数/40」变成「池内股票数/40」（5030 只 ≈ 126 批）；
-        # quote 的批次已经由 hub 的适配器一次 40 只聚合，不是每股一个请求。
-        # **必须走 ensure_bulk，不能 ensure_many**（2026-11-15 修）：
-        # `ensure_many` 是"逐只 ensure"的循环，而 quote 的适配器本身支持 40 只/请求
-        # （`westock._quote` 里有 `for i in range(0, len(codes), BATCH)`）——逐只
-        # 调用等于把这个能力整个丢掉：4304 只 = 4304 次单码请求，必然把服务端打成
-        # 限频（真跑实测："quote sh603130 失败：data_quote 上游多次未返回数据"连刷）。
-        # `ensure_bulk` 把整批交给适配器，请求数降到 ⌈4304/40⌉ ≈ 83 次。
-        pool_codes = list(st["pool"])
+        # 换手模块删除后，只需要给最终名单与观察池取行情；不再为了全池换手分位
+        # 反复请求几千只 quote。市场市值 / 收盘价仍从这里补。
+        codes = list(dict.fromkeys([x["code"] for x in hit + watch]))
         need_q = want.quote(S)
-        pre_q = hub.ensure_bulk("quote", pool_codes, need_q)   # 只负责"把缺的补进库"
-
-        # ---- 用这一轮的结果校准下次的配额等待（见 `stage_gap`）----
-        #
-        # 首轮失败只数就是「上一阶段是不是把窗口挤爆了」最直接的证据：失败多说明
-        # 等得不够，一只没挂说明等多了。命中缓存的不计入样本（它们没发请求）。
+        pre_q = hub.ensure_bulk("quote", codes, need_q)
         _learn_stage_gap(st, pre_q)
-
-        # 再从库里统一读一遍：`ensure_bulk` 的 `Batch.ok` **只含本次真去抓的那些**，
-        # 命中的一只也不返回（它没有 `ensure` 那种"从库里读出来"的语义）。
-        # 直接拿 `ok` 当结果，会让"库里已有 1035 只"这批凭空消失——
-        # 实测症状是"入选股流通市值缺失 38/38 只"，而库里明明存着。
-        q = {}
-        for sym in pool_codes:
+        for sym in codes:
             rows = hub.read("quote", sym, need_q).rows
             if rows:
                 q[sym] = rows[0]
 
-        # 入选股缺市值 → 中止（名单里的换手列会错）。
-        # 池内非入选股缺市值 → 只让它退出分位分母，不中止：它不影响任何入选股
-        # 的换手值，只影响分位的分母规模，而分母规模已经打印出来了。
         missing_cap = [x["code"] for x in hit
                        if not (q.get(x["code"]) or {}).get("circ_mv")]
         if missing_cap:
             raise RuntimeError(
                 f"入选股流通市值缺失 {len(missing_cap)}/{len(hit)} 只（如 "
-                f"{missing_cap[:5]}）。换手率无法计算，"
+                f"{missing_cap[:5]}）。流通市值无法计算，"
                 f"终止以免产出不可信名单。")
         missing_watch = [x["code"] for x in watch
                          if not (q.get(x["code"]) or {}).get("circ_mv")]
         if missing_watch:
             sys.stderr.write(
                 f"      ⚠️ 扩展观察池 {len(missing_watch)} 只缺行情，"
-                f"仍保留在观察池但换手显示为空：{missing_watch[:5]}\n")
-        pool_missing = len(pool_codes) - len(q)
-        if pool_missing:
-            sys.stderr.write(
-                f"      ⚠️ 池内 {pool_missing}/{len(pool_codes)} 只取不到行情，"
-                f"退出换手分位分母（分位基于剩余 {len(q)} 只计算）\n")
+                f"仍保留在观察池但市值显示为空：{missing_watch[:5]}\n")
 
         # 展示用「最新收盘价」直接取 S 日横截面的 close——口径精确对齐基准日，
         # 不受 quote 是「当期一份」的影响（补跑历史日时 quote 里存的其实是
         # 最新交易日的市值，close 用 scan 的更准）。
         scan_s = {r["symbol"]: r for r in hub.scan_cached(S)}
-
-        cap_snapshot = {c: (q.get(c) or {}).get("circ_mv") for c in pool_codes}
-        cal20 = hist[-TURN_WINDOW:]
-        kept, turn_meta, dropped = apply_turnover(
-            hit, st["pool"], km, cap_snapshot, cal20,
-            a.turn_pct, a.turn_min, a.turn_max)
-        if turn_meta.get("启用"):
-            for code, why in dropped:
-                rej2[why] = rej2.get(why, 0) + 1
-                st["rej_code"][code] = ["TN", why]
-            hit = kept
-            print(f"      换手过滤：{turn_meta['保留档位']}，剔除线 "
-                  f"{turn_meta['剔除线%']}%（池内 {turn_meta['池内样本']} 只），"
-                  f"剔除 {len(dropped)} 只、保留 {len(kept)} 只；"
-                  f"{turn_meta['自适应']}")
-            if len(kept) < a.turn_min:
-                sys.stderr.write(
-                    f"      ⚠️ 换手过滤后仅 {len(kept)} 只（<{a.turn_min}）："
-                    f"可加 --turn-pct 0.6 再放宽，或接受本期名单偏少\n")
-        else:
-            hit = kept
-            print(f"      换手标注：池内 {turn_meta.get('池内样本', 0)} 只，"
-                  f"{turn_meta['原因']}；名单按换手分位升序排列")
-        turn_pool_n = turn_meta.get("池内样本", 0)
 
         def enrich(x):
             r = q.get(x["code"], {})
@@ -640,27 +563,15 @@ def _enrich_market(st) -> None:
                 "m20_m60": round(x["ma20"] / x["ma60"], 4),
                 "float_cap_yi": round(cap / 1e8, 2) if cap else None,
                 "total_cap_yi": round(tmv / 1e8, 2) if tmv else None,
-                # S 日横截面的收盘价：与基准日严格同日（quote 的 price 在补跑
-                # 历史日时会是最新交易日的价，不能用）。
                 "price": (scan_s.get(x["code"]) or {}).get("close"),
             })
             return x
 
         for x in hit:
             final.append(enrich(x))
-
-        # 扩展观察池只标注换手，不参与 `--turn-pct` 硬过滤：它是给人工做
-        # 基本面复查的宽口径线索，不应因为主名单的换手档位而消失。主名单
-        # 仍然照旧执行换手硬过滤。
-        if watch:
-            watch, _watch_meta, _watch_dropped = apply_turnover(
-                watch, st["pool"], km, cap_snapshot, cal20,
-                0.0, a.turn_min, a.turn_max)
         for x in watch:
             watch_final.append(enrich(x))
 
-    for k, v in rej2.items():
-        st["rej_raw"][k] = st["rej_raw"].get(k, 0) + v
     for why, n in st["rej_raw"].items():
         k = reason_cat(why)
         st["rej"][k] = st["rej"].get(k, 0) + n
@@ -680,8 +591,7 @@ def _enrich_market(st) -> None:
         extra = sorted((set(st["rej_code"]) | final_codes) - set(pool))
         raise RuntimeError(
             f"逐股去向不完整：池中无去向 {miss[:5]}；池外多出 {extra[:5]}")
-    st.update({"q": q, "turn_meta": turn_meta, "final": final,
-               "watch": watch_final, "turn_pool_n": turn_pool_n})
+    st.update({"q": q, "final": final, "watch": watch_final})
 
 
 # ---------------------------------------------------------------- 7 行业标注
@@ -709,10 +619,9 @@ def _write(st) -> None:
     于是这里只保留三件事：排好顺序、计数、写库。
     """
     final, watch = st["final"], st.get("watch", [])
-    # 展示顺序：池内换手分位升序（最冷在前）；分位 None 的排最后。
+    # 2026-12-30 起不再按换手分位排序；按代码稳定排序。
     for rows in (final, watch):
-        rows.sort(key=lambda x: (x.get("turn20_rank") is None,
-                                 x.get("turn20_rank") or 0.0, x["code"]))
+        rows.sort(key=lambda x: x["code"])
     st.update({"n_csv": len(final), "n_watch": len(watch)})
     _save_results(st, final, st["S"])
 
@@ -739,8 +648,7 @@ def _save_results(st, final, S) -> None:
             "ma20_ma60_ratio": x.get("m20_m60"),
             "ma120_slope_pct": round(slope, 2) if slope is not None else None,
             "ma120_ok": x.get("ma120_ok"),
-            "turnover20": x.get("turn20"), "pool_turnover_rank": x.get("turn20_rank"),
-            "pool_size": st.get("pool_n"), "stars": turn_star(x.get("turn20_rank")),
+            "pool_size": st.get("pool_n"),
             "close": x.get("price"), "market_cap_yi": x.get("total_cap_yi"),
             "payload": x,
         }

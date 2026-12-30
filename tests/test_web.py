@@ -1673,11 +1673,12 @@ class TestNavAndLinks(WebCase):
         self.assertIn('id="select-filter-clear"', html)
         self.assertIn('id="select-empty"', html)
         self.assertIn('id="mcap"', html)
+        self.assertIn('id="industry"', html)
         self.assertIn('data-industry="钢铁"', html)
-        self.assertIn('data-x="1.6"', html)
-        self.assertIn('data-y="0.4"', html)
         self.assertIn("data-mcap=", html)
-        self.assertIn("pointerdown", html)
+        self.assertNotIn('id="scatter"', html)
+        self.assertNotIn('data-x=', html)
+        self.assertNotIn('data-y=', html)
         # 与周期/质量/估值页一致：代码旁给东财行情页。
         self.assertIn('href="https://quote.eastmoney.com/sh600019.html#fullScreenChart"', html)
 

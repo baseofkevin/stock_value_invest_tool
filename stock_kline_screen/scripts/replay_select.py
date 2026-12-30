@@ -12,7 +12,7 @@ profile / 行情，还要写 `results.db`。而调阈值时真正要做的是—
 | 候选池 | need 窗口（`--n`+1 天）横截面的并集，`pct_chg` 为空的不进池；再剔金融/ST | 同，但 ST 来源是巨潮清单（本脚本离线，见下） |
 | 启动日 | `rules.find_start()`（直接复用真函数） | 同 |
 | 闸门 | `rules.judge()`（直接复用真函数） | 同 |
-| ⑧ 四元组 | 命令行给 `(r_max, lr_max, window, gap)`，**不读全局常量** | CLI 参数 → 同一组 |
+| ⑧ 四元组 | 命令行给 `(r_max, lr_max, months, gap)`，**不读全局常量** | CLI 参数 → 同一组 |
 | 次新复检 | `stock.list_date`，取不到按"未知不剔" | `profile.list_date`，取数失败同样按"未知不剔" |
 
 **已知偏差（两个）**：
@@ -33,11 +33,11 @@ profile / 行情，还要写 `results.db`。而调阈值时真正要做的是—
 
 跑法：
 
-    # 默认六档（含现行默认 0.55/1.50/750）
+    # 默认四档（含现行默认 0.55/1.50/36 个月）
     python3 -m stock_kline_screen.scripts.replay_select --date 2026-12-02
     # 自定义阈值组合
     python3 -m stock_kline_screen.scripts.replay_select --date 2026-12-02 \\
-        --configs "0.55/1.50/750,0.55/1.80/750,0.50/1.50/750"
+        --configs "0.55/1.50/36,0.60/1.50/36,0.55/1.80/36"
     # 导出名单
     python3 -m stock_kline_screen.scripts.replay_select --date 2026-12-02 --json out.json
 """
@@ -60,12 +60,12 @@ from ..params import (C3_RATIO, DD_GAP, EXCLUDE_INDUSTRIES, KLINE_BARS,
                       MA60_GAP, MIN_HISTORY, NEW_STOCK_YEARS)
 from ..rules import find_start, judge
 
-DEFAULT_CONFIGS = "0.70/1.30/250,0.55/1.80/250,0.60/1.80/250," \
-                  "0.55/1.50/750,0.55/1.80/750,0.60/1.80/750"
+DEFAULT_CONFIGS = "0.60/1.50/24,0.55/1.50/36,0.55/1.80/36," \
+                  "0.60/1.80/36"
 
 
 def parse_configs(text: str) -> list[tuple[float, float, int]]:
-    """`"r_max/lr_max/window,r_max/lr_max/window"` → `[(r, lr, window), ...]`。"""
+    """`"r_max/lr_max/months,r_max/lr_max/months"` → `[(r, lr, months), ...]`。"""
     out: list[tuple[float, float, int]] = []
     for part in text.split(","):
         part = part.strip()
@@ -73,10 +73,10 @@ def parse_configs(text: str) -> list[tuple[float, float, int]]:
             continue
         bits = part.split("/")
         if len(bits) != 3:
-            raise ValueError(f"配置格式应为 r_max/lr_max/window：{part!r}")
+            raise ValueError(f"配置格式应为 r_max/lr_max/months：{part!r}")
         r, lr, w = float(bits[0]), float(bits[1]), int(bits[2])
         if w <= 0:
-            raise ValueError(f"窗口必须是正整数：{part!r}")
+            raise ValueError(f"月份必须是正整数：{part!r}")
         out.append((r, lr, w))
     return out
 
@@ -135,7 +135,7 @@ def _load_bars(con: sqlite3.Connection, S: str, max_bars: int,
 
     窗口与真实 pipeline 的 `want.kline` 对齐：起点由交易日历决定（`start`），
     不是"最近 max_bars 根"——停牌股在窗口内根数会少，⑧ 要据此判
-    「近 750 日 K 线不足」，按行数截取会把它误放行。
+    「近 36 个完整月线不足」，按行数截取会把它误放行。
     """
     km: dict[str, list[dict]] = {}
     cur = None
@@ -183,12 +183,12 @@ def _baseline_run(S: str, db: str | None) -> tuple[list[str], int | None]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
-        description="离线重放选股漏斗，算任意 ⑧ 阈值/窗口下的最终名单（不联网）")
+        description="离线重放选股漏斗，算任意 ⑧ 阈值/月线窗口下的最终名单（不联网）")
     ap.add_argument("--date", help="基准交易日（默认库里横截面最新的一天）")
     ap.add_argument("--n", type=int, default=4,
                     help="新鲜度窗口，与 CLI 的 --n 同义（默认 4，候选池 = 5 天并集）")
     ap.add_argument("--configs", default=DEFAULT_CONFIGS,
-                    help="阈值组合，格式 r_max/lr_max/window，逗号分隔")
+                    help="阈值组合，格式 r_max/lr_max/months，逗号分隔")
     ap.add_argument("--profile-refresh", action="store_true",
                     help="联网补幸存者的 profile（消掉次新判定偏差，会发网络请求）")
     ap.add_argument("--exclude-industry", action="append", default=None,
@@ -244,12 +244,12 @@ def main(argv=None) -> int:
           + (f"（剔 {'、'.join(detail)}）" if detail else "")
           + f" → {len(pool)} 只", flush=True)
 
-    max_bars = max(KLINE_BARS, max(w for _, _, w in configs))
+    max_bars = KLINE_BARS
     bars_start = cal[max(0, i - max_bars + 1)]
     km = _load_bars(con, S, max_bars, bars_start)
     cnt = Counter(len(v) for v in km.values())
     print(f"K 线 {len(km)} 只｜满 {max_bars} 根 {cnt.get(max_bars, 0)} 只"
-          f"｜≥750 根 {sum(n for k, n in cnt.items() if k >= 750)} 只", flush=True)
+          f"｜≥{max_bars} 根 {sum(n for k, n in cnt.items() if k >= max_bars)} 只", flush=True)
 
     dets: dict[str, tuple[dict, list[dict]]] = {}
     for c in pool:
@@ -281,12 +281,12 @@ def main(argv=None) -> int:
 
     print()
     print("=" * 104)
-    print(f"{'配置 (r/lr/窗)':<20}{'进⑧前':>8}{'⑧剔':>7}{'⑧过':>7}"
+    print(f"{'配置 (r/lr/月)':<20}{'进⑧前':>8}{'⑧剔':>7}{'⑧过':>7}"
           f"{'次新剔':>8}{'最终名单':>9}{'与基线交集':>11}{'新增':>7}{'流失':>7}")
     print("=" * 104)
     out: dict[str, list[str]] = {}
-    for r_max, lr_max, window in configs:
-        label = f"{r_max:g}/{lr_max:g}/{window}"
+    for r_max, lr_max, months in configs:
+        label = f"{r_max:g}/{lr_max:g}/{months}"
         pre = 0
         hit: list[str] = []
         rej: Counter = Counter()
@@ -297,7 +297,7 @@ def main(argv=None) -> int:
                 continue
             pre += 1
             ok, why = judge(det, bars, S, a.n, cross_by_day, st_by_day, {},
-                            MA60_GAP, C3_RATIO, (r_max, lr_max, window, DD_GAP))
+                            MA60_GAP, C3_RATIO, (r_max, lr_max, months, DD_GAP))
             if ok:
                 hit.append(c)
             else:

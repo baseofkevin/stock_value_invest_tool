@@ -22,7 +22,7 @@
   <a class="card" href="/select{% if r_sel %}?run={{ r_sel.run_id }}{% endif %}">
     <div class="k">选股</div>
     <div class="v">{{ '入选' if r_sel else '不在名单' }}</div>
-    <div class="s">{% if r_sel %}池内换手分位 {{ r_sel.pool_turnover_rank|num(1) }} · {{ r_sel.stars or '' }}<br>{{ r_sel.kind_label }} {{ r_sel.started_at|clock }}{% else %}—{% endif %}</div>
+    <div class="s">{% if r_sel %}启动日 {{ r_sel.launch_date|date or '—' }}<br>{{ r_sel.kind_label }} {{ r_sel.started_at|clock }}{% else %}—{% endif %}</div>
   </a>
   <a class="card" href="/cycle{% if r_cyc %}?run={{ r_cyc.run_id }}{% endif %}">
     <div class="k">周期</div>

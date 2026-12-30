@@ -5,8 +5,8 @@
     cd /home/kevin/MyData/stock_value_invest_tool
     python3 -m stock_kline_screen.tests.test_pipeline
 
-`test_rules` / `test_turnover` 各自测一层；这个文件测的是
-**它们串起来之后**的那条链：横截面 → 排除集 → K 线 → 裁决 → 次新复检 → 换手 → 标注 → 写盘。
+`test_rules` 测规则层；这个文件测的是规则串起来之后的那条链：
+横截面 → 排除集 → K 线 → 裁决 → 次新复检 → 标注 → 写盘。
 
 三类断言，每类都对应一次真实故障：
 
@@ -220,11 +220,10 @@ def make_market(tmp: Path, *, drop: str | None = None, deep: str | None = None):
 
 def args(n: int = 4) -> argparse.Namespace:
     # dd_max=0 → ⑧ 关闭。夹具只有 80 来根 K 线，开着 ⑧ 会把所有用例卡在
-    # 「K线不足」，而这里要验的是别的闸门。⑧ 另有用例（test_dd_gate_*）。
+    # 「月线不足」，而这里要验的是别的闸门。⑧ 另有用例（test_dd_gate_*）。
     return argparse.Namespace(
-        date=None, n=n, turn_pct=0.0,
-        turn_min=5, turn_max=30, ma60_gap=0.0, db=None,
-        dd_max=0.0, dd_lr=1.30, dd_window=250)
+        date=None, n=n, ma60_gap=0.0, db=None,
+        dd_max=0.0, dd_lr=1.30, dd_months=36)
 
 
 def run_quiet(hub, a, st=None):
@@ -479,130 +478,14 @@ def test_window_too_short() -> None:
     except P.CliError as e:
         check("窗口长于可用历史 → CliError", "交易日不足" in str(e), str(e))
 
-    # --chg-lo / --chg-hi 已于 2026-12-03 下线，参数校验换成 --turn-pct 的边界。
+    # --turn-pct / --turn-min / --turn-max 已随换手模块删除；改用 ⑧ 的月线窗口校验。
     bad = args()
-    bad.turn_pct = 1.5
+    bad.dd_months = 6
     try:
         run_quiet(hub, bad)
-        check("--turn-pct ≥ 1 → 报错", False)
+        check("--dd-months < 12 → 报错", False)
     except P.CliError as e:
-        check("--turn-pct ≥ 1 → CliError", "turn-pct" in str(e), str(e))
-
-
-# ---------------------------------------------------------------- 换手分位口径
-
-def make_wide_market(tmp: Path, pool_n: int, *, good_hot: bool = False):
-    """`pool_n` 只票全在有价横截面里（2026-12-03 起没有涨幅预筛），其中只有 1~2 只是「好票」结构（能入选）。
-
-    其余的票最后一根收盘 9.0 < MA20，`find_start` 判「未站上 MA20」被剔。
-    它们的 K 线 + 流通市值都在，只是入选不了 —— 这正是换手分位该有的分母成员。
-
-    换手值由成交量决定：第 i 只的日均量 = (i+1) × 1e6，换手严格单调递增。
-    `good_hot=True` 时把好票的量抬到 3e7（= 第 29 只的水平），它就成了名单里
-    最热的那只，硬过滤下必被 TN 剔除；同时补一只「冷好票」保证名单不为空，
-    否则 `--turn-min` 会把档位放宽到 60% 把谁都不剔（自适应逻辑本身是对的）。
-    """
-    cal = days()
-    S, need = cal[-1], cal[-5:]
-    good = "sh600001"
-    good_bars = bars_for(cal)
-    # 放量根压到 1.6e6：仍 ≥1.5× 前 5 日均量（1e6）过 ②，20 日均值只多 0.002e6。
-    good_bars[-5]["volume"] = 1_600_000.0
-    if good_hot:
-        for b in good_bars:
-            b["volume"] = 30_000_000.0
-        good_bars[-5]["volume"] = 48_000_000.0
-    others = [f"sh61{i:04d}" for i in range(pool_n - 1)]
-    cold_friend = "sh600099" if good_hot else None
-    kline, scan, quotes = {good: good_bars}, {}, {}
-
-    def flat(sym: str, vol: float) -> list[dict]:
-        """前面平在 10、最后一根跌到 9 —— 持仓够 71 根，但 S 日跌破 MA20。"""
-        closes = [10.0] * (len(cal) - 1) + [9.0]
-        return [{"date": d, "open": c, "high": c, "low": c, "close": c,
-                 "volume": vol, "amount": 0.0} for d, c in zip(cal, closes)]
-
-    if cold_friend:
-        kline[cold_friend] = bars_for(cal)          # 同样结构，量的基准 1e6（很冷）
-        quotes[cold_friend] = {"symbol": cold_friend, "trade_date": S, "circ_mv": 1e10,
-                               "total_mv": 2e10, "price": 10.5}
-
-    for d in need:
-        rows = [{"date": d, "symbol": good, "name": "好票", "close": 10.0,
-                 "pct_chg": 3.0 if d == cal[-5] else (1.0 if d == S else 0.0)}]
-        if cold_friend:
-            rows.append({"date": d, "symbol": cold_friend, "name": "冷好票",
-                         "close": 10.0,
-                         "pct_chg": 1.5 if d == cal[-5] else (1.0 if d == S else 0.0)})
-        for i, sym in enumerate(others):
-            rows.append({"date": d, "symbol": sym, "name": f"平票{i}",
-                         "close": 9.0, "pct_chg": 2.0})
-        scan[d] = rows
-
-    quotes[good] = {"symbol": good, "trade_date": S, "circ_mv": 1e10,
-                    "total_mv": 2e10, "price": 10.5}
-    for i, sym in enumerate(others):
-        kline[sym] = flat(sym, (i + 1) * 1_000_000.0)
-        quotes[sym] = {"symbol": sym, "trade_date": S, "circ_mv": 1e10,
-                       "total_mv": 2e10, "price": 9.0}
-
-    prof = {good: {"symbol": good, "list_date": "2010-01-01",
-                   "industry": "白酒", "is_financial": 0}}
-    if cold_friend:
-        prof[cold_friend] = {"symbol": cold_friend, "list_date": "2010-01-01",
-                             "industry": "白酒", "is_financial": 0}
-    hub = FakeHub(cal=TradingCalendar(cal, cal[0], cal[-1]), kline=kline, scan=scan,
-                  profiles=prof, quotes=quotes)
-    return hub, S, good
-
-
-def test_turnover_denominator_is_pool() -> None:
-    section("换手分位：分母是整个候选池，不是入选名单")
-    hub, S, good = make_wide_market(mkdtemp(), pool_n=25)
-    st = {}
-    rc, out = run_quiet(hub, args(), st)
-    check("跑通", rc == 0, str(rc))
-
-    n = st["turn_meta"]["池内样本"]
-    check("池内样本 = 25（候选池全体），不是入选数 1", n == 25,
-          f"池内样本={n}，入选={len(st['final'])}")
-    qcalls = [c for c in hub.calls if c[0] == "quote"]
-    check("quote 是对整个池取的，不只是入选股",
-          any(n_ >= 20 for _, n_ in qcalls), str(qcalls))
-
-    row = st["final"][0] if st["final"] else {}
-    # 好票 20 日均量 ≈ 1.04e6（含一根 1.6e6），换手 0.104%；池内第 0 只 0.10% 比它更低，
-    # 所以分位 = 1/25 = 4.0。关键是它**不再是 0 或空**：分母里真有别的票在比。
-    rank = row.get("turn20_rank")
-    check("好票分位是个小值（池内只有 1 只比它更冷）", rank is not None and rank <= 5.0,
-          f"rank={rank}，turn20={row.get('turn20')}")
-    check("分位星级 = ***（Q1）", rank is not None and rank < 20, str(rank))
-
-
-def test_hard_filter_can_fire() -> None:
-    section("池内样本 ≥20 时 --turn-pct 真的能触发硬过滤")
-    # good_hot：好票换手 0.3%，池内 25 只中排最热，--turn-pct 0.02 下必被 TN。
-    # 另有一只「冷好票」（换手 0.1%）保证名单不为空，从而不触发 --turn-min 的放宽。
-    hub, S, good = make_wide_market(mkdtemp(), pool_n=25, good_hot=True)
-    a = args()
-    a.turn_pct = 0.02
-    st = {}
-    rc, out = run_quiet(hub, a, st)
-    check("跑通", rc == 0, str(rc))
-
-    meta = st["turn_meta"]
-    check("换手过滤标记为启用", meta.get("启用") is True, str(meta))
-    # 2% 档只留 0~1 只、少于 --turn-min=5，规则按设计放宽到 60%。
-    # 这也是修复前的盲区所在：`池内样本 < 20 → 直接退化为只标注`，
-    # 硬过滤连「放宽」这一步都走不到。这里是「放宽了但仍然剔了人」——
-    # 只有分母真是整个池，60% 这条线才会落在好票身上。
-    check("自适应逻辑照常工作（2% 档不足 → 放宽到 60%）",
-          "放宽" in (meta.get("自适应") or ""), str(meta))
-    tn = {k: v for k, v in st["rej_code"].items() if v[0] == "TN"}
-    check("有人被 TN 剔除（不再「永不触发」）", bool(tn), str(tn))
-    check("被 TN 剔的正是最热的那只好票", good in tn, str(list(tn)[:5]))
-    check("计数仍自洽", st["pool_n"] == len(st["final"]) + sum(st["rej_raw"].values()),
-          str(st["pool_n"]))
+        check("--dd-months < 12 → CliError", "dd-months" in str(e), str(e))
 
 
 def test_ma120_label_and_watchlist() -> None:
@@ -612,10 +495,12 @@ def test_ma120_label_and_watchlist() -> None:
     need = cal[-5:]
     good, watch_sym = "sh600001", "sh600005"
 
-    # 观察票：前 187 天 10.00 → 8 天跌到 7.50 → 连续 5 天反弹到 9.40。
-    # 启动日(第 1 根反弹) MA20/MA60 ≈ 0.927 < 0.95（旧规则不过），
-    # 但 MA120 近 20 日斜率 ≈ -1.75%（新规则过）；量能 5 倍、距启动 4 日。
-    closes = [10.0] * 187 + [7.5] * 8 + [9.0, 9.1, 9.2, 9.3, 9.4]
+    # 观察票：前 133 天 5.00 → 50 天涨到 10.00 → 12 天跌到 7.50 →
+    # 连续 5 天反弹到 9.40。启动日(第 1 根反弹) MA20/MA60 ≈ 0.891 < 0.90
+    # （旧规则不过），但 MA120 近 20 日斜率 ≈ +8.5%（新规则过）；
+    # 量能 5 倍、距启动 4 日。
+    closes = ([5.0] * 133 + [10.0] * 50 + [7.5] * 12
+              + [9.0, 9.1, 9.2, 9.3, 9.4])
     watch_bars = []
     for j, (d, c) in enumerate(zip(cal, closes)):
         watch_bars.append({"date": d, "open": c, "high": c * 1.01,
@@ -658,7 +543,7 @@ def test_ma120_label_and_watchlist() -> None:
         w = st["watch"][0]
         check("观察票 MA120 标签为通过", w.get("ma120_ok") is True, str(w.get("ma120_ok")))
         check("观察票 MA120 斜率已计算",
-              w.get("ma120_slope") is not None and w["ma120_slope"] < 0,
+              w.get("ma120_slope") is not None,
               str(w.get("ma120_slope")))
     check("终端输出出现扩展观察池", "扩展观察池 1 只" in out)
     check("终端输出主名单独有 MA120 标签",
@@ -698,8 +583,6 @@ def main() -> int:
     test_depth_not_fatal()
     test_hard_fail_aborts()
     test_window_too_short()
-    test_turnover_denominator_is_pool()
-    test_hard_filter_can_fire()
     test_ma120_label_and_watchlist()
 
     print("\n" + "=" * 60)

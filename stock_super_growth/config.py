@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 
 from stock_data_fetch.finance import LIGHT_PERIODS
+from stock_data_fetch import universe
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -153,8 +154,12 @@ EXCLUDE_ST = True
 EXCLUDE_FINANCIAL = True
 """剔金融。银行/保险/券商的"营业收入"与"扣非"跟实业的量价含义不可比。"""
 
+EXCLUDE_INDUSTRIES = universe.EXCLUDE_INDUSTRIES
+"""按行业排除。与 `stock_kline_screen` 共用 `universe.EXCLUDE_INDUSTRIES`，
+名单只在数据层维护一份，避免两个模块的候选池漂移。"""
+
 # 判定词表与三路取并集的实现放在 `stock_data_fetch/universe.py`（2026-12-13 起
-# 与 `stock_kline_screen` 的候选池共用），这里只留两个开关，避免第二份口径。
+# 与 `stock_kline_screen` 的候选池共用），这里只留开关，避免第二份口径。
 
 # ---------------------------------------------------------------- 路径
 

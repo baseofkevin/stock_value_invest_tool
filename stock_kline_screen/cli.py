@@ -16,8 +16,8 @@ import sys
 from stock_data_fetch.errors import StockfetchError as HubError
 from stock_data_fetch.hub import preflight
 
-from .params import (DD_LR_MAX, DD_R_MAX, DD_WINDOW, EXCLUDE_INDUSTRIES,
-                     MA60_GAP, TURN_MAX_N, TURN_MIN_N, TURN_PCT)
+from .params import (DD_LR_MAX, DD_MONTHS, DD_R_MAX, EXCLUDE_INDUSTRIES,
+                     MA60_GAP)
 from .pipeline import CliError, run
 
 
@@ -32,23 +32,17 @@ def build_parser():
     # 传了就有效，因此一并移除（与 2026-12-03 删 --chg-lo/--chg-hi 同一原则）。
     # 2026-12-03 删除 --chg-lo / --chg-hi：③ 的涨幅区间判定已下线（见 README §3.6）。
     # 参数留在 CLI 上只会让人以为「传了就有效」，实际不产生任何影响，因此一并移除。
-    ap.add_argument("--turn-pct", type=float, default=TURN_PCT,
-                    help="换手硬过滤保留池内最低比例：默认 0（只排序标注）；"
-                         "0.4=只留 Q1–Q2")
-    ap.add_argument("--turn-min", type=int, default=TURN_MIN_N,
-                    help="名单少于该数时自动放宽一档（默认 5）")
-    ap.add_argument("--turn-max", type=int, default=TURN_MAX_N,
-                    help="名单多于该数时自动收紧一档（默认 30）")
+    # 2026-12-30 删除整套换手模块：--turn-pct / --turn-min / --turn-max 一并移除。
     ap.add_argument("--ma60-gap", type=float, default=MA60_GAP)
     ap.add_argument("--dd-max", type=float, default=DD_R_MAX,
-                    help="⑧ 距窗口最高收盘的最大比值（0.55 = 至少跌 45%%）；"
+                    help="⑧ 距近 N 个完整月最高月收盘的最大比值（0.55 = 至少跌 45%%）；"
                          "0 = 关闭 ⑧")
     ap.add_argument("--dd-lr", type=float, default=DD_LR_MAX,
-                    help="⑧ 距窗口最低收盘的最大比值（1.50 = 从底起来不超过 50%%）；"
+                    help="⑧ 距近 N 个完整月最低月收盘的最大比值（1.50 = 从底起来不超过 50%%）；"
                          "0 = 不查这一半")
-    ap.add_argument("--dd-window", type=int, default=DD_WINDOW,
-                    help="⑧ 的窗口（交易日）。默认 750（约 3 年）= KLINE_BARS；"
-                         "不能超过它（超过就是要求库里没有的历史）")
+    ap.add_argument("--dd-months", type=int, default=DD_MONTHS,
+                    help="⑧ 的月线窗口（完整月）。默认 36（约 3 年）；"
+                         "当前 KLINE_BARS=750 约覆盖 37 个完整月")
     ap.add_argument("--deepen", action="store_true",
                     help="本次顺带把 K 线回补到 KLINE_BARS(750) 根（幂等；"
                          "全量首补约 40 分钟，日常请用 scripts/deepen_kline.py）")

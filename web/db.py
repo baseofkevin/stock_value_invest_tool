@@ -85,7 +85,7 @@ def _is_trading_day(day: str, days: set[str]) -> bool:
 
 #: 工具 → (表名, 中文名, 一句话说明, 页面路径)
 TOOLS = {
-    "select": ("select_result", "选股", "全市场有价并集 → 上穿 MA20 + 750 日底部位置 → 池内换手分位；MA120 只做标签", "/select"),
+    "select": ("select_result", "选股", "全市场有价并集 → 上穿 MA20 + 36 个完整月月线底部；MA120 只做标签", "/select"),
     "cycle": ("cycle_result", "周期弹性", "是不是周期股 / 弹性强弱 / 在周期哪个位置", "/cycle"),
     "quality": ("quality_result", "质量初筛", "质量分 Q + 14 条风险检查", "/quality"),
     "valuation": ("valuation_result", "估值", "估值分 V + 历史分位 + 机构预期", "/valuation"),
@@ -1514,7 +1514,7 @@ def select_watch_rows(conn, run_id: int) -> list[dict]:
     try:
         rows = conn.execute(
             "select * from select_watch_result where run_id=? "
-            "order by pool_turnover_rank is null, pool_turnover_rank, symbol",
+            "order by symbol",
             (run_id,)).fetchall()
     except sqlite3.OperationalError:
         return []

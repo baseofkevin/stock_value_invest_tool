@@ -374,8 +374,8 @@ def _to_shares(vol: float | None, close: float | None, amount: float | None) -> 
 
     科创板（688/689）给的是股，其余是手。原来一律 ×100，于是 **466 只科创板**
     的成交量在库里放大 100 倍 —— `启动日量能倍数` 因为是比值不受影响，
-    但 `20日换手` = 均成交额 ÷ 流通市值 直接错 100 倍（实测 sh688016 记成 110%，
-    真值 1.1%），`--turn-pct` 一开就会把这些票全错杀或全错留。
+    但任何按 `volume` 算的换手率指标都会直接错 100 倍（实测 sh688016 记成 110%，
+    真值 1.1%）。
 
     判据用 `amount / (close × volume)`：这是唯一不依赖"板块→单位"硬编码的办法
     （上游哪天统一了单位，这里自动跟上）。拿不到 amount 时退回 ×100（历史行为）：
@@ -405,8 +405,7 @@ def _kline(codes: list[str], need: Need) -> Got:
       不作废任何旧数据；
     - **volume 单位按板块不一致**（主板/创业板是手，科创板 688/689 是股），
       这里按 `amount/(close×volume)` 逐行判、统一成股，见 `_to_shares`；
-    - **amount 有值**（tencent 通道没有、落库恒 0），正好补上这一列——
-      kline_screen 的 turnover20 吃 amount；
+    - **amount 有值**（tencent 通道没有、落库恒 0），正好补上这一列；
     - **`last` 是收盘**（westock 列名），落库前改名 `close`；
     - 返回**倒序**（新→旧），这里排回升序。
 

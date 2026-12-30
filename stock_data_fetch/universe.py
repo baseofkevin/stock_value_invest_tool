@@ -1,4 +1,4 @@
-"""股票池资格判断：金融股 / ST / 退市整理。**纯函数，不连库、不发请求。**
+"""股票池资格判断：金融股 / ST / 退市整理 / 指定行业。**纯函数，不连库、不发请求。**
 
 这些判断原先只在 `stock_super_growth/pool.py` 里（按财报季扫全市场时用）。
 2026-12-13 起 `stock_kline_screen` 的候选池也要过同一道闸（用户要求：
@@ -9,6 +9,8 @@
 * 依赖方向固定为 `工具包 → stock_data_fetch`，选股不该反过来依赖超级成长；
 * 两处读的字段完全一样（`stock.is_financial` / `stock.industry` / 行情名），
   放一份才不会出现"超级成长说它是金融股、选股说它不是"。
+* 2026-12-30 起行业排除名单也放在这里（`EXCLUDE_INDUSTRIES`），选股与超级成长
+  共用同一份，避免两边各存一个元组后慢慢漂移。
 
 **已知局限**（与超级成长 README 同一条）：`stock.is_financial` 标注不全，
 `stock.industry` 是通达信口径。东方财富这类"名字里没有金融字样、行业又标成
@@ -18,8 +20,9 @@
 
 from __future__ import annotations
 
-__all__ = ["FIN_INDUSTRIES", "FIN_NAME_WORDS", "is_st", "is_financial",
-           "is_excluded_industry", "reason_of", "filter_rows"]
+__all__ = ["FIN_INDUSTRIES", "FIN_NAME_WORDS", "EXCLUDE_INDUSTRIES",
+           "is_st", "is_financial", "is_excluded_industry",
+           "reason_of", "filter_rows"]
 
 FIN_INDUSTRIES = ("银行", "非银金融", "金融", "保险", "证券", "多元金融", "信托")
 """行业词表。库里 `industry` 是通达信口径，同一个意思有三种写法。"""
@@ -27,6 +30,16 @@ FIN_INDUSTRIES = ("银行", "非银金融", "金融", "保险", "证券", "多�
 FIN_NAME_WORDS = ("银行", "证券", "保险", "信托", "期货", "金控", "金融")
 """名称兜底：`is_financial` 标注不全（招商银行、中国平安都标过 0），
 所以按名称再过一遍。"""
+
+#: 选股与超级成长共用的默认行业排除名单。只按 `stock.industry` 精确名/包含匹配，
+#: 不看名称；改这一处，两个模块的候选池同时生效。
+#: `休闲、生活及专业服务` 的顿号是数据库 `stock.industry` 的原文。
+EXCLUDE_INDUSTRIES = (
+    "医药生物",
+    "休闲、生活及专业服务",
+    "商贸零售",
+    "房地产",
+)
 
 
 def is_st(quote_name: str | None, stock_name: str | None = None) -> bool:

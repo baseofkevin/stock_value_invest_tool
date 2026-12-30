@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import unittest
 
+from stock_data_fetch import universe
 from stock_super_growth import config, pool
 
 
@@ -70,6 +71,21 @@ class TestFilter(unittest.TestCase):
 
     def test_empty(self):
         self.assertEqual(pool.filter_rows(None), ([], {}))
+
+    def test_industry_exclusions(self):
+        """与选股共用行业排除名单，四种默认行业都要剔掉。"""
+        self.assertEqual(config.EXCLUDE_INDUSTRIES, universe.EXCLUDE_INDUSTRIES)
+        rows = [
+            {"symbol": "sh600519", "name": "贵州茅台", "industry": "白酒"},
+            {"symbol": "sh000001", "name": "医药好票", "industry": "医药生物"},
+            {"symbol": "sh000002", "name": "休闲好票",
+             "industry": "休闲、生活及专业服务"},
+            {"symbol": "sh000003", "name": "商贸好票", "industry": "商贸零售"},
+            {"symbol": "sh000004", "name": "地产好票", "industry": "房地产"},
+        ]
+        kept, dropped = pool.filter_rows(rows)
+        self.assertEqual([r["symbol"] for r in kept], ["sh600519"])
+        self.assertEqual(dropped, {"industry": 4})
 
     def test_switch_off(self):
         """关掉开关就该原样放行——配置文件说话，函数不偷偷坚持。"""

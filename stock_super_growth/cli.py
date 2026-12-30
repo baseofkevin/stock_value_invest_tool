@@ -572,7 +572,7 @@ def _fill_backup(conn, syms: list[str], period: str, fins: dict[str, dict], *,
 
 
 def store_label(why: str) -> str:
-    return {"st": "ST/退", "financial": "金融"}.get(why, why)
+    return {"st": "ST/退", "financial": "金融", "industry": "行业"}.get(why, why)
 
 
 def _show_hits(hits, *, limit: int = 10) -> None:

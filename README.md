@@ -29,7 +29,7 @@
 
 | 模块 | 干什么 | 入口 |
 |---|---|---|
-| `stock_kline_screen` | 选股：上穿 MA20 + 不缩量 + 均线结构 + 750 日底部 | `select` |
+| `stock_kline_screen` | 选股：上穿 MA20 + 均线结构 + 36 个完整月月线底部 | `select` |
 | `stock_cycle_elastic` | 周期弹性：是否周期股 / 弹性强弱 / 位置 | `cycle` |
 | `stock_quality_screen` | 质量初筛：Q + 14 项风险 + 股本股东 + 纯质量结论 | `quality` |
 | `stock_valuation_screen` | 估值与机构预期：V（历史分位 + 机构预期 + 现金底线综合）+ 目标价 / 预测 / 评级 + Q×V 结论 | `valuation` |
@@ -43,6 +43,16 @@
 备份/搬家/换机器只搬这一个目录。
 表结构、命中判定、节流与六道闸见 [`stock_data_fetch/README.md`](stock_data_fetch/README.md)，
 看板路由与页面要点见 [`web/README.md`](web/README.md)。
+
+## 选股规则图解
+
+当前 ⑧ 已改为**近 36 个完整月的月线底部**：高低点取完整月的月末收盘，S 所在月不计入，
+当前价仍用 S 日收盘。下图以中国软件（sh600536）为例：
+
+![中国软件 月线 ⑧ 底部位置示意](stock_kline_screen/charts/monthly_8_gate_sh600536.png)
+
+图中横虚线是 36 个月最高/最低月收盘，橙色虚线是 `r` 的 0.55 上限。更完整的说明见
+[`stock_kline_screen/README.md`](stock_kline_screen/README.md) 的 §3.7；④b 的图解见同一文件的 §3.5。
 
 ## 文档与测试
 

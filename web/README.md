@@ -111,7 +111,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 |---|---|---|---|
 | `/` | **首页** | `run` + 四张结果表 + `market_regime` + `shared.db.market_temp_week` | 全流程总览 + 每周五那批票四步齐不齐 + 顶部 A股大势横幅（三路 + 温度共四张卡） |
 | `/batches` | — | — | `redirect` 到 `/`（保留只为旧书签） |
-| `/select` | 选股 | `select_result` + `select_watch_result` | 池内换手分位（排序依据）+ 行业分布（名称可点进 `/stock/<代码>`）；名称后有「排除」开关（**市值 > 300 亿默认勾上**）；MA120 只做标签，扩展观察池单独列在页面下方 |
+| `/select` | 选股 | `select_result` + `select_watch_result` | 名单 + 行业分布 + 市值分布（名称可点进 `/stock/<代码>`）；名称后有「排除」开关（**市值 > 300 亿默认勾上**）；MA120 只做标签，扩展观察池单独列在页面下方 |
 | `/exclude` | — | 写 `results.db` 的 `excluded` / `excluded_keep` | 排除 / 恢复一只票（`?symbol=&on=1&back=`）；JSON 或 302 回原页 |
 | `/batch/note` | — | 写/读 `results.db.batch_note` | 首页批次表「这批显示的行业重点」：POST `{date, body}` 保存；非正式周五批次 404、超 5000 字符 413、`no-store` |
 | `/researched` | — | 写/读 `results.db.researched` | `/growth` 与 `/review` 全表的「研究」标记：POST `{symbol, on}`；`on=0` 取消；代码不在 `shared.db.stock` 时 404 |
@@ -415,11 +415,9 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 - **选股页必须留着那行**（灰显 + 名称删除线）：勾选框只在这一页，行一藏起来，
   就再也没有"取消"的入口了。其余四处（周期 / 质量 / 估值 / 评估）由
   `app.py` 的 `_drop_excluded()` 直接滤掉，是"不显示"，不是"变灰"。
-- **图和计数只算在册的**：散点、行业柱、市值柱、「名单 N 只」都按未排除的票重算。
-  勾/取消时整页**不刷新**（`buildCharts()` 重画三张图），当前的框选 / 行业 /
-  市值筛选状态原样保住——为勾一只票丢掉筛选，比多一次请求难受得多。
-- **筛选值存数值不存像素**：重画后坐标轴会变，框选的矩形由
-  `brushPixels()` 从 `filter.minX…maxY` 反算回来，不会跑位。
+- **图和计数只算在册的**：行业柱、市值柱、「名单 N 只」都按未排除的票重算。
+  勾/取消时整页**不刷新**（`buildCharts()` 重画两张图），当前的行业 / 市值筛选
+  状态原样保住——为勾一只票丢掉筛选，比多一次请求难受得多。
 - **不改任何结论**：四张结果表一行不动，取消排除后票原样回来；赔率分那几个
   计数是过滤之后再算的，所以"名单里没有、标题却算进去"的错位不会出现。
 - 顶栏 `_bar.html` 的「已排除 N 只」只数**本页名单里**被排除的票。历史批次里

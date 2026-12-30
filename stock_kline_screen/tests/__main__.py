@@ -9,8 +9,8 @@ from __future__ import annotations
 import importlib
 import sys
 
-MODULES = ("test_rules", "test_turnover", "test_stage_gap",
-           "test_deepen", "test_pipeline", "test_cli")
+MODULES = ("test_rules", "test_stage_gap", "test_deepen",
+           "test_pipeline", "test_cli")
 
 
 def main() -> int:

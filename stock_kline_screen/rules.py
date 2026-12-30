@@ -23,7 +23,7 @@
 5. **⑥ 「启动后未跌破 MA20」**（恒不触发，见 `judge` 末尾的说明与 README §3.6）。
 
 2026-12-21 起 `find_start` 额外计算 MA120 趋势标签（`ma120_slope` / `ma120_ok`），
-`judge` 默认主名单行为不变；它只用于输出标签和扩展观察池（README §3.12）。
+`judge` 默认主名单行为不变；它只用于输出标签和扩展观察池（README §7）。
 """
 
 from __future__ import annotations
@@ -93,19 +93,21 @@ def find_start(code, name, bars, S):
             "_ci": ci, "_i": i}, ""
 
 
-def dd_gate(det, bars, r_max, lr_max, window, gap):
+def dd_gate(det, bars, r_max, lr_max, months, gap):
     """⑧ 底部位置：**跌得够深**（r）且**离底够近**（lr）。返回 (是否通过, 原因)。
 
-    两个比值都只用**收盘价**，分子分母同性质，不吃单根上影线：
-      r  = close(S) / max(close, 近 window 日)   —— 距窗口最高点还有多少
-      lr = close(S) / min(close, 近 window 日)   —— 从窗口最低点涨了多少
+    2026-12-30 起按**月线**口径：高低点取最近 `months` 个**完整月**的月末收盘，
+    S 所在月不参与高低点（避免月中半根周/月线），S 当天收盘仍作为当前价：
+      r  = close(S) / max(月收盘, 近 months 个完整月)   —— 距窗口最高点还有多少
+      lr = close(S) / min(月收盘, 近 months 个完整月)   —— 从窗口最低点涨了多少
 
     `r ≤ 0.70` 保证「确实跌下来了一轮」，`lr ≤ 1.30` 保证「刚起来、不是反弹
     了一大截」。只有 r 是不够的：2026-11-27 实测 r=0.50 时仍留下 sz002931
     锋龙股份（距 250 日低点 3.06×，从底部反弹两倍），同时砍掉贴底的华电新能
     (lr=1.07)、特变电工 (1.09)、久立特材 (1.10)；补上 lr 才把这两头都拨正。
 
-    除权票（raw 价格不可比）在这里**剔除**而不是放行：窗口内出现单日
+    除权票（raw 价格不可比）在这里**剔除**而不是放行：月线窗口覆盖的日线中
+    出现单日
     ≤ -21% 的跌幅，说明有送转/拆分把价格序列打断了，`r`/`lr` 算出来的是
     两个不同标尺的比值，放行等于用假数据做判断。北交所涨跌幅 30%，正常的
     一天就能跌 21%，所以 bj 跳过这段检测。
@@ -116,29 +118,47 @@ def dd_gate(det, bars, r_max, lr_max, window, gap):
         # 只想查 lr 的话把 dd_max 设成 0.99，不要靠 dd_lr 单独开。
         return True, ""
     i = det["_i"]
-    seg = bars[max(0, i - window + 1): i + 1]
-    if len(seg) < window:
-        return False, (f"⑧ 近{window}日K线不足（仅{len(seg)}根，"
+    if i < 0 or i >= len(bars):
+        return False, "⑧ 缺少 S 日 K 线，无法判定底部位置"
+    s_date = str(bars[i].get("date") or "")
+    cur_month = s_date[:7]
+    month_close: dict[str, float] = {}
+    for b in bars[:i + 1]:
+        d = str(b.get("date") or "")
+        if len(d) < 7 or d[:7] >= cur_month:
+            continue
+        c = fnum(b.get("close"))
+        if c is not None:
+            month_close[d[:7]] = c          # bars 升序：每月最后一根收盘
+    if len(month_close) < months:
+        return False, (f"⑧ 近{months}个完整月线不足（仅{len(month_close)}个，"
                        f"无法判定底部位置）")
+    seg_months = sorted(month_close)[-months:]
+    first_month = seg_months[0]
+    # 日线除权检测仍用日线（月收盘会掩盖单日 -21% 的断点）；只查月线窗口覆盖的日线
+    seg_daily = [b for b in bars[:i + 1]
+                 if str(b.get("date") or "")[:7] >= first_month]
     if gap and not str(det["code"]).startswith("bj"):
-        for j in range(1, len(seg)):
-            a, b = fnum(seg[j - 1].get("close")), fnum(seg[j].get("close"))
+        for j in range(1, len(seg_daily)):
+            a, b = (fnum(seg_daily[j - 1].get("close")),
+                    fnum(seg_daily[j].get("close")))
             if a and b is not None and b / a - 1 < gap:
-                return False, (f"⑧ 疑似除权（{seg[j]['date']} 单日"
+                return False, (f"⑧ 疑似除权（{seg_daily[j]['date']} 单日"
                                f"{(b / a - 1) * 100:+.1f}%），raw 价格不可比")
-    cl = [x for x in (fnum(y.get("close")) for y in seg) if x]
-    if len(cl) < window:
-        return False, f"⑧ 近{window}日有效收盘价不足（{len(cl)}/{window}）"
-    last, hi, lo = cl[-1], max(cl), min(cl)
+    cl = [month_close[m] for m in seg_months]
+    last = fnum(bars[i].get("close"))
+    if last is None:
+        return False, "⑧ 缺少 S 日收盘价，无法判定底部位置"
+    hi, lo = max(cl), min(cl)
     if hi <= 0 or lo <= 0:
-        return False, f"⑧ 近{window}日收盘价异常（含 0）"
+        return False, f"⑧ 近{months}个月收盘价异常（含 0）"
     r = last / hi
     if r_max and r > r_max:
-        return False, (f"⑧ 距{window}日高仅跌{(1 - r) * 100:.1f}%"
+        return False, (f"⑧ 距{months}个月高仅跌{(1 - r) * 100:.1f}%"
                        f"（需≥{(1 - r_max) * 100:.0f}%）")
     lr = last / lo
     if lr_max and lr > lr_max:
-        return False, (f"⑧ 已离{window}日低{(lr - 1) * 100:.0f}%"
+        return False, (f"⑧ 已离{months}个月低{(lr - 1) * 100:.0f}%"
                        f"（需≤{(lr_max - 1) * 100:.0f}%）")
     return True, ""
 
@@ -155,7 +175,7 @@ def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
     ① 毛利率改善已于 2026-12-04 连同 `finance` 取数一起删除（只做标注、从不淘汰票，
     见 README §1.5）。
 
-    `dd` 是 ⑧ 的参数四元组 `(r_max, lr_max, window, gap)`；`None` = 关闭 ⑧
+    `dd` 是 ⑧ 的参数四元组 `(r_max, lr_max, months, gap)`；`None` = 关闭 ⑧
     （旧调用点、单测里不传就保持原行为）。
 
     `old_rule` / `new_rule` 是 2026-12-21 加的可选开关，只给「扩展观察池」用：
@@ -228,8 +248,7 @@ def old_rule_failed(reason):
 
 
 REJ_STAGE = {"FS": "find_start 定位启动日",
-             "JD": "judge 逐条裁决",
-             "TN": "20日换手分位过滤"}
+             "JD": "judge 逐条裁决"}
 
 
 def reason_cat(why):

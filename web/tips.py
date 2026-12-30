@@ -600,7 +600,6 @@ _HIGHLIGHT_HEAD = {
     "cycle": "周期低位",
     "elastic": "盈利弹性",
     "sec2": "第二节有信号",
-    "stars": "选股星级",
 }
 
 
@@ -650,12 +649,4 @@ def highlight(key: str, item: dict) -> str:
         return _join([f"{head}",
                       "质量工具第二节（风险检查）里有命中项，结论因此降了一档",
                       "它是研究入口不是判决：去个股页看命中项原文，再决定"])
-    if key == "stars":
-        stars = str(sel.get("stars") or "")
-        bits = [f"{head}：{stars or '—'}",
-                "池内换手分位排序的档位：前 20% 三星、前 40% 两星、前 60% 一星",
-                "只做排序，不剔除任何票"]
-        if sel.get("turn_rank") is not None:
-            bits.append(f"本池换手分位 {_num(sel['turn_rank'], 1)}")
-        return _join(bits)
     return _join([head, _txt(item.get("name"))])

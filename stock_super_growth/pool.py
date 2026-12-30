@@ -1,6 +1,6 @@
 """股票池的准入判断。**纯函数、不连库**——入参是行，出参是"留还是不留 + 为什么"。
 
-池子里只判两个资格，每个都踩过一个坑（上市年限在 `screen.listing_gate()` 判，不在这里）：
+池子里只判三个资格，每个都踩过一个坑（上市年限在 `screen.listing_gate()` 判，不在这里）：
 
 **1. ST / 退市整理**
 `shared.db.stock.name` 里**没有 ST 前缀**（2026-12-11 核实：5031 只里带 `ST` 的
@@ -13,7 +13,12 @@
 所以三路取并集：`is_financial=1` ∪ `industry ∈ 词表` ∪ `name` 含行业词。
 宁可错剔一只"XX金控"，不可放一家银行进来和实业拼扣非增速——那个比较本身没意义。
 
-**3. 上市年限不在这里判**
+**3. 行业排除**
+`config.EXCLUDE_INDUSTRIES` 与 `stock_kline_screen` 共用同一份数据层名单
+（`universe.EXCLUDE_INDUSTRIES`），只按 `stock.industry` 精确名/包含匹配；
+行业字段缺失不臆测。默认排除医药生物、休闲生活及专业服务、商贸零售、房地产。
+
+**4. 上市年限不在这里判**
 `stock.list_date` 到报告期末是否满 5 年，由 `screen.listing_gate()` 在判定层做；
 池子只负责 ST / 金融这类"算不算可比"的资格。`list_date` 缺失的候选在那边记
 `listing_unknown`（不入选），腾讯源下会先补 `profile`，不靠"缺去年同期"顺手挡住。
@@ -39,12 +44,14 @@ def is_financial(row: dict) -> bool:
 
 
 def reason_of(row: dict) -> str | None:
-    """`None` = 留在池里；否则是剔除原因（`st` / `financial`），给汇总用。"""
+    """`None` = 留在池里；否则是剔除原因（`st` / `financial` / `industry`）。"""
     return universe.reason_of(row, exclude_st=config.EXCLUDE_ST,
-                              exclude_financial=config.EXCLUDE_FINANCIAL)
+                              exclude_financial=config.EXCLUDE_FINANCIAL,
+                              exclude_industries=config.EXCLUDE_INDUSTRIES)
 
 
 def filter_rows(rows) -> tuple[list[dict], dict[str, int]]:
     """`(留下的行, {原因: 只数})`；剔掉的不静默消失，计数回给 CLI 打印。"""
     return universe.filter_rows(rows, exclude_st=config.EXCLUDE_ST,
-                                exclude_financial=config.EXCLUDE_FINANCIAL)
+                                exclude_financial=config.EXCLUDE_FINANCIAL,
+                                exclude_industries=config.EXCLUDE_INDUSTRIES)

@@ -236,7 +236,7 @@ ST 前缀剥掉了（5031 只里带 `ST` 的 0 只），只有这份 `zwjc` 能�
 
 ```sql
 select q.symbol, q.name, q.conclusion as q_conclusion, v.conclusion as qv_conclusion,
-       s.pool_turnover_rank
+       s.industry
 from (select * from quality_result   where run_id=(select max(id) from run where tool='quality')) q
 left join (select * from select_result  where run_id=(select max(id) from run where tool='select')) s on s.symbol=q.symbol
 left join (select * from valuation_result where run_id=(select max(id) from run where tool='valuation')) v on v.symbol=q.symbol;
@@ -1731,7 +1731,7 @@ STOCKHUB_LIVE=1 python3 -m stock_data_fetch.tests.test_westock   # 只跑 westoc
 | **baostock 不可用** | `bs.login()` 返回 `10001011 黑名单用户`（网络侧被拒）。因子金标准与估值独立校验两条暂时落不了地 | 换网络/换机器再试 |
 | **`factor` 的探针跑不了自动化** | 因子校验基准是 tdx qfq 价格，而 tdx 在 CLI 进程 401。`纪要` 那次是手工调的宿主 MCP | 手工季度跑，或等 baostock |
 | **东财封禁时长未知** | 密集取数后 `push2his` 会整段拒连（0.2s 内关闭），2026-11-14 实测**持续 20 分钟以上未恢复**，而"静默几十秒恢复"是稀疏取数时的表现 | 长跑测出恢复曲线，再决定 `cooldown_*` 要不要按次数而非时间退避 |
-| **`amount = 0` 有两种含义** | `tencent` 通道没有成交额字段，而 `kline.amount` 是 `NOT NULL DEFAULT 0`，只能落 0。于是 0 既可能是"上游明确给了 0"，也可能是"这一行来自腾讯通道"。区分只能看 `kline.src`。而 `kline_screen` 的 `turnover20` **读 `amount`** | 换过源的股票在那段拼接期里 `amount` 会从 0 变有值，指标会跳一下。要干净就按 `probe` 对账后整段重取；或让指标显式跳过 `amount = 0` 的行 |
+| **`amount = 0` 有两种含义** | `tencent` 通道没有成交额字段，而 `kline.amount` 是 `NOT NULL DEFAULT 0`，只能落 0。于是 0 既可能是"上游明确给了 0"，也可能是"这一行来自腾讯通道"。区分只能看 `kline.src`。旧版 `kline_screen` 的 `turnover20`（2026-12-30 已随换手模块删除）**读 `amount`** | 换过源的股票在那段拼接期里 `amount` 会从 0 变有值，指标会跳一下。要干净就按 `probe` 对账后整段重取；或让指标显式跳过 `amount = 0` 的行 |
 | **估值只能到 8.9 年** | 东财 `RPT_VALUEANALYSIS_DET` 最早 2018-01-02（454 周），门槛已按此定 430 | 要"十年分位"必须换源（理杏仁/tdx），先验口径再定 |
 | **长日历是生成物，不会自己变长** | `state/trading_calendar.json` 的末日停在生成那一天（当前 2026-11-23），往后不再长。闸 5 会在"末日距今天 > 30 天"时报 `HubNotReady`，`doctor` 另有 `cal.short` 告警 | 写进季度维护清单：`python3 -m stock_data_fetch.build_calendar` 重跑一次（13 次请求，取并集，不会变短） |
 | **股票级 GC 没有实现** | `stock.last_access_at` 一直在写（`touch_access`），但**没有任何代码按它回收数据**——`grep "DELETE FROM stock"` 零命中。原设计里那句"`last_access_at` 早于 90 天 → 删该股 `kline`/`valuation`"只是设想，相关注释已于 2026-11-17 改成"只写不读" | 真要做时注意：删 `kline` 必须同事务重算 coverage，否则 `hit()` 会拿一条指向空表的覆盖去放行 |
