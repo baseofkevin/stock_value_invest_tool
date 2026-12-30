@@ -56,7 +56,8 @@ from stock_data_fetch import config as CFG
 from stock_data_fetch import results as results_db
 from stock_data_fetch import universe as U
 
-from ..params import C3_RATIO, DD_GAP, KLINE_BARS, MA60_GAP, MIN_HISTORY, NEW_STOCK_YEARS, K_VOL
+from ..params import (C3_RATIO, DD_GAP, EXCLUDE_INDUSTRIES, KLINE_BARS,
+                      MA60_GAP, MIN_HISTORY, NEW_STOCK_YEARS)
 from ..rules import find_start, judge
 
 DEFAULT_CONFIGS = "0.70/1.30/250,0.55/1.80/250,0.60/1.80/250," \
@@ -80,8 +81,9 @@ def parse_configs(text: str) -> list[tuple[float, float, int]]:
     return out
 
 
-def _load_scan(con: sqlite3.Connection, need: list[str]):
-    """候选池 = need 窗口各天横截面的并集，再剔金融 / ST / 退市整理。
+def _load_scan(con: sqlite3.Connection, need: list[str],
+               exclude_industries=EXCLUDE_INDUSTRIES):
+    """候选池 = need 窗口各天横截面的并集，再剔金融 / ST / 退市整理 / 排除行业。
 
     2026-12-13 起与真实 pipeline 同一道池前闸（共用 `stock_data_fetch.universe`），
     否则重放出来的名单会比线上多出银行、券商和 ST 票。任一天缺失就抛——
@@ -119,7 +121,7 @@ def _load_scan(con: sqlite3.Connection, need: list[str]):
         row = dict(p)
         row["quote_name"] = names.get(c) or p.get("name")
         row["name"] = p.get("name") or row["quote_name"]
-        why = U.reason_of(row)
+        why = U.reason_of(row, exclude_industries=exclude_industries)
         if why:
             dropped[why] = dropped.get(why, 0) + 1
         else:
@@ -127,14 +129,25 @@ def _load_scan(con: sqlite3.Connection, need: list[str]):
     return cross_by_day, st_by_day, kept, dropped, len(pool)
 
 
-def _load_bars(con: sqlite3.Connection, S: str, max_bars: int) -> dict[str, list[dict]]:
-    """每只票截止 S 的最后 `max_bars` 根 K 线（升序）。"""
+def _load_bars(con: sqlite3.Connection, S: str, max_bars: int,
+               start: str | None = None) -> dict[str, list[dict]]:
+    """每只票截止 S 的 K 线（升序）。
+
+    窗口与真实 pipeline 的 `want.kline` 对齐：起点由交易日历决定（`start`），
+    不是"最近 max_bars 根"——停牌股在窗口内根数会少，⑧ 要据此判
+    「近 750 日 K 线不足」，按行数截取会把它误放行。
+    """
     km: dict[str, list[dict]] = {}
     cur = None
     buf: list[dict] = []
-    for sym, date, o, h, l, c, v, amt in con.execute(
-            "SELECT symbol,date,open,high,low,close,volume,amount FROM kline "
-            "WHERE date<=? ORDER BY symbol,date", (S,)):
+    sql = ("SELECT symbol,date,open,high,low,close,volume,amount FROM kline "
+           "WHERE date<=?")
+    args: list[str] = [S]
+    if start:
+        sql += " AND date>=?"
+        args.append(start)
+    sql += " ORDER BY symbol,date"
+    for sym, date, o, h, l, c, v, amt in con.execute(sql, args):
         if sym != cur:
             if cur is not None:
                 km[cur] = buf[-max_bars:]
@@ -178,6 +191,10 @@ def main(argv=None) -> int:
                     help="阈值组合，格式 r_max/lr_max/window，逗号分隔")
     ap.add_argument("--profile-refresh", action="store_true",
                     help="联网补幸存者的 profile（消掉次新判定偏差，会发网络请求）")
+    ap.add_argument("--exclude-industry", action="append", default=None,
+                    metavar="行业",
+                    help="池前排除该行业，可重复；不传用默认 "
+                         f"{'、'.join(EXCLUDE_INDUSTRIES)}；传空串 '' 关闭")
     ap.add_argument("--json", help="把名单导出到这个 JSON 文件")
     ap.add_argument("--db", help="共享库路径")
     a = ap.parse_args(argv)
@@ -211,18 +228,25 @@ def main(argv=None) -> int:
         return 1
 
     print(f"基准日 {S}｜need 窗口 {need[0]} ~ {need[-1]}（{len(need)} 天）", flush=True)
-    cross_by_day, st_by_day, pool, pre, pool_before = _load_scan(con, need)
+    raw_ind = a.exclude_industry
+    industries = (tuple(EXCLUDE_INDUSTRIES) if raw_ind is None
+                  else tuple(x.strip() for x in raw_ind if x and x.strip()))
+    cross_by_day, st_by_day, pool, pre, pool_before = _load_scan(
+        con, need, industries)
     detail = []
     if pre.get("financial"):
         detail.append(f"金融 {pre['financial']} 只")
     if pre.get("st"):
         detail.append(f"ST/退市 {pre['st']} 只")
+    if pre.get("industry"):
+        detail.append(f"行业({'、'.join(industries)}) {pre['industry']} 只")
     print(f"候选池 {pool_before} 只"
           + (f"（剔 {'、'.join(detail)}）" if detail else "")
           + f" → {len(pool)} 只", flush=True)
 
     max_bars = max(KLINE_BARS, max(w for _, _, w in configs))
-    km = _load_bars(con, S, max_bars)
+    bars_start = cal[max(0, i - max_bars + 1)]
+    km = _load_bars(con, S, max_bars, bars_start)
     cnt = Counter(len(v) for v in km.values())
     print(f"K 线 {len(km)} 只｜满 {max_bars} 根 {cnt.get(max_bars, 0)} 只"
           f"｜≥750 根 {sum(n for k, n in cnt.items() if k >= 750)} 只", flush=True)
@@ -268,12 +292,12 @@ def main(argv=None) -> int:
         rej: Counter = Counter()
         for c, (det, bars) in dets.items():
             ok0, _ = judge(det, bars, S, a.n, cross_by_day, st_by_day, {},
-                           K_VOL, MA60_GAP, C3_RATIO, None)
+                           MA60_GAP, C3_RATIO, None)
             if not ok0:
                 continue
             pre += 1
             ok, why = judge(det, bars, S, a.n, cross_by_day, st_by_day, {},
-                            K_VOL, MA60_GAP, C3_RATIO, (r_max, lr_max, window, DD_GAP))
+                            MA60_GAP, C3_RATIO, (r_max, lr_max, window, DD_GAP))
             if ok:
                 hit.append(c)
             else:

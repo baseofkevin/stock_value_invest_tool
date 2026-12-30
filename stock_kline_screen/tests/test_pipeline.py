@@ -222,7 +222,7 @@ def args(n: int = 4) -> argparse.Namespace:
     # dd_max=0 → ⑧ 关闭。夹具只有 80 来根 K 线，开着 ⑧ 会把所有用例卡在
     # 「K线不足」，而这里要验的是别的闸门。⑧ 另有用例（test_dd_gate_*）。
     return argparse.Namespace(
-        date=None, n=n, k_vol=1.5, turn_pct=0.0,
+        date=None, n=n, turn_pct=0.0,
         turn_min=5, turn_max=30, ma60_gap=0.0, db=None,
         dd_max=0.0, dd_lr=1.30, dd_window=250)
 
@@ -358,6 +358,59 @@ def test_financial_and_delisting_excluded() -> None:
           not ({bank, broker, delist} & set(st["km"])), str(sorted(st["km"])))
     check("终端打印池前剔除",
           "金融 2 只" in out and "ST/退市 2 只" in out, out[-400:])
+
+
+def add_excluded_industry_stocks(hub, S: str) -> dict[str, str]:
+    """每个默认排除行业塞一只各道闸都能过的票。"""
+    out = {}
+    for sym, industry in (("sz000513", "医药生物"),
+                          ("sz000610", "休闲、生活及专业服务"),
+                          ("sz000611", "商贸零售"),
+                          ("sz000612", "房地产")):
+        out[industry] = sym
+        hub._kline[sym] = bars_for(hub.cal.days)
+        hub._profiles[sym] = {"symbol": sym, "name": "行业好票",
+                              "industry": industry, "is_financial": 0,
+                              "list_date": "2010-01-01"}
+        hub._quotes[sym] = {"symbol": sym, "trade_date": S, "circ_mv": 1e10,
+                            "total_mv": 2e10, "price": 10.5}
+        for d in hub.cal.days[-5:]:
+            hub._scan[d].append({"date": d, "symbol": sym, "name": "行业好票",
+                                 "close": 10.0, "pct_chg": 1.0})
+    return out
+
+
+def test_excluded_industries_by_default() -> None:
+    section("排除集：默认排除医药/休闲生活/商贸零售/房地产（2026-12-30）")
+    hub, S, _ = make_market(mkdtemp())
+    stocks = add_excluded_industry_stocks(hub, S)
+
+    st = {}
+    rc, out = run_quiet(hub, args(), st)
+    check("跑通", rc == 0, str(rc))
+    check("四个行业都没进候选池", not (set(stocks.values()) & set(st["pool"])),
+          str(sorted(set(stocks.values()) & set(st["pool"]))))
+    check("池前剔除记了行业 4 只", st["prefilter"].get("industry") == 4,
+          str(st["prefilter"]))
+    check("四个行业都没进入 K 线阶段",
+          not (set(stocks.values()) & set(st.get("km", {}))),
+          str(sorted(set(stocks.values()) & set(st.get("km", {})))))
+    check("终端写明行业剔除",
+          "行业(" in out and all(ind in out for ind in stocks), out[-600:])
+
+    # 显式传空列表/空字符串 = 关闭行业排除，这些票应回到池里并一路入选。
+    a = args()
+    a.exclude_industry = [""]
+    st2 = {}
+    rc2, _ = run_quiet(hub, a, st2)
+    check("传空串后关闭行业排除（跑通）", rc2 == 0, str(rc2))
+    check("关闭后四个行业回到候选池", set(stocks.values()) <= set(st2["pool"]),
+          str(sorted(set(stocks.values()) - set(st2["pool"]))))
+    check("关闭后不再记行业剔除", "industry" not in st2["prefilter"],
+          str(st2["prefilter"]))
+    check("关闭后可入选主名单",
+          set(stocks.values()) <= {x["code"] for x in st2["final"]},
+          str([x["code"] for x in st2["final"]]))
 
 
 def test_pct_no_longer_gates() -> None:
@@ -639,6 +692,7 @@ def main() -> int:
     test_st_excluded()
     test_historical_run_skips_current_st_list()
     test_financial_and_delisting_excluded()
+    test_excluded_industries_by_default()
     test_pct_no_longer_gates()
     test_new_stock_five_year_line()
     test_depth_not_fatal()

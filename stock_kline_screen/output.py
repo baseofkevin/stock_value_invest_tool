@@ -42,14 +42,14 @@ def r2(v):
 def print_summary(st):
     """终端摘要：剔除统计、行业分布、名单表与产物路径。"""
     final = st["final"]
-    # 「候选池」= 全市场有价股票并集，**再剔掉金融/ST/退市整理**（2026-12-13 起）。
+    # 「候选池」= 全市场有价股票并集，**再剔掉金融/ST/退市整理/排除行业**。
     # 2026-12-03 删掉涨幅预筛后不再有"粗筛"这一步，叫「粗筛池」会让人以为这里还筛过涨幅。
     pre = st.get("prefilter") or {}
     if pre:
-        labels = {"financial": "金融", "st": "ST/退市整理"}
+        labels = {"financial": "金融", "st": "ST/退市整理", "industry": "行业"}
         print("池前剔除：" + "，".join(
             f"{labels.get(k, k)} {v} 只" for k, v in sorted(pre.items())) + "\n")
-    print(f"\n候选池 {st['pool_n']} 只（全市场有价，已剔金融/ST/退市，无涨幅预筛）"
+    print(f"\n候选池 {st['pool_n']} 只（全市场有价，已剔金融/ST/退市/行业，无涨幅预筛）"
           f"→ 入选 {len(final)} 只\n")
     print("剔除明细（按原因聚合）：")
     for k, v in sorted(st["rej"].items(), key=lambda kv: -kv[1]):

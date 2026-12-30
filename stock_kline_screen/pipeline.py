@@ -31,7 +31,7 @@ from stock_data_fetch.errors import HoleUnreachable, InsufficientDepth
 from stock_data_fetch.need import want
 
 from . import stage_gap
-from .params import (C3_RATIO, DD_GAP, DEEPEN_WINDOW, KLINE_BARS,
+from .params import (C3_RATIO, DD_GAP, DEEPEN_WINDOW, EXCLUDE_INDUSTRIES, KLINE_BARS,
                      KLINE_MIN_BARS, NEW_STOCK_YEARS,
                      TURN_WINDOW)
 from .deepen import deepen
@@ -221,15 +221,17 @@ def _load_cross(st) -> None:
                "pool": sorted(pool_set), "pool_n": len(pool_set)})
 
 
-# ---------------------------------------------------------------- 3 排除集（金融 / ST）
+# ---------------------------------------------------------------- 3 排除集（金融 / ST / 行业）
 
 def _exclude_ineligible(st) -> None:
-    """池前剔除金融股 / ST / 退市整理（2026-12-13 加）。
+    """池前剔除金融股 / ST / 退市整理 / 排除行业（2026-12-13 加金融与 ST，
+    2026-12-30 加行业排除）。
 
     为什么放在**横截面之后、K 线之前**，而不是继续留在裁决里：
 
     * ST/退市要巨潮简称清单（一次静态 JSON，取不到会告警并退回横截面名称）；
-      金融要 profile 的 `industry` / `is_financial`，读本地 `stock` 表，不联网；
+      金融要 profile 的 `industry` / `is_financial`，行业排除也读同一份
+      `stock.industry`，不联网；
     * 一旦剔除，K 线、行情都不再为它们发请求——少了这几百只的取数量；
     * 候选池、换手分位的分母也不再含它们，页面上的"全市场扫描"才是真的
       "能参与比较的股票数"。
@@ -241,7 +243,12 @@ def _exclude_ineligible(st) -> None:
     """
     hub, need, S, pool = st["hub"], st["need"], st["S"], st["pool"]
     cross_by_day = st["cross_by_day"]
-    print("[3/6] 排除集（金融 / ST / 退市整理，池前剔除）...", flush=True)
+    print("[3/6] 排除集（金融 / ST / 行业，池前剔除）...", flush=True)
+    # 行业排除词表：命令行显式给了就覆盖 params 默认；传空串 = 关闭行业排除。
+    # 用 getattr 兜底，老调用方（测试/回放）构造的 Namespace 可以不认这个参数。
+    raw_ind = getattr(st["a"], "exclude_industry", None)
+    exclude_industries = (tuple(EXCLUDE_INDUSTRIES) if raw_ind is None
+                          else tuple(x.strip() for x in raw_ind if x and x.strip()))
 
     # ST/退市前缀只在巨潮清单里（stock / price / scan 三个名称来源都被剥掉了）。
     # 但巨潮只有**当前**快照，没有历史版本：补跑过去某天时拿它判 ST 会带前视偏差
@@ -289,7 +296,7 @@ def _exclude_ineligible(st) -> None:
         row = dict(prof)
         row["quote_name"] = official.get(short(c)) or names.get(c) or prof.get("name")
         row["name"] = prof.get("name") or row["quote_name"]
-        why = U.reason_of(row)
+        why = U.reason_of(row, exclude_industries=exclude_industries)
         if why:
             dropped[why] = dropped.get(why, 0) + 1
         else:
@@ -304,6 +311,9 @@ def _exclude_ineligible(st) -> None:
         detail.append(f"金融 {dropped['financial']} 只")
     if dropped.get("st"):
         detail.append(f"ST/退市 {dropped['st']} 只")
+    if dropped.get("industry"):
+        label = "、".join(exclude_industries)
+        detail.append(f"行业({label}) {dropped['industry']} 只")
     print(f"      {'、'.join(detail) if detail else '无'}；"
           f"候选池 {len(pool)} → {len(kept)} 只", flush=True)
 
@@ -313,7 +323,7 @@ def _exclude_ineligible(st) -> None:
 def _load_kline(st) -> None:
     hub, pool, S = st["hub"], st["pool"], st["S"]
     cross_by_day = st["cross_by_day"]
-    print(f"[4/6] 日K线：候选池 {len(pool)} 只（已剔金融/ST/退市，逐只都要）...", flush=True)
+    print(f"[4/6] 日K线：候选池 {len(pool)} 只（已剔金融/ST/退市/行业，逐只都要）...", flush=True)
     need_k = want.kline(hub.cal, S, bars=KLINE_BARS, min_bars=KLINE_MIN_BARS)
 
     # ⓪ 深历史回补（2026-12-03）：上游单只单次最多回 250 根，750 根必须逐窗拼。
@@ -421,7 +431,7 @@ def _select(st) -> None:
         # 次新集合先传空：list_date 要等幸存者出来才批量取（见 _check_new）。
         # ⑧ 的参数从这里一次性传进去，judge 内部不再读全局常量。
         ok, why = judge(det, km[c], S, a.n, cross_by_day, st_by_day, {},
-                        a.k_vol, a.ma60_gap, C3_RATIO,
+                        a.ma60_gap, C3_RATIO,
                         (a.dd_max, a.dd_lr, a.dd_window, DD_GAP))
         if ok:
             hit.append(det)
@@ -432,7 +442,7 @@ def _select(st) -> None:
             if old_rule_failed(why):
                 okw, _why_w = judge(
                     det, km[c], S, a.n, cross_by_day, st_by_day, {},
-                    a.k_vol, a.ma60_gap, C3_RATIO,
+                    a.ma60_gap, C3_RATIO,
                     (a.dd_max, a.dd_lr, a.dd_window, DD_GAP),
                     old_rule=False, new_rule=True)
                 if okw:

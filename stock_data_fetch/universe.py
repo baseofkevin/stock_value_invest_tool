@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 __all__ = ["FIN_INDUSTRIES", "FIN_NAME_WORDS", "is_st", "is_financial",
-           "reason_of", "filter_rows"]
+           "is_excluded_industry", "reason_of", "filter_rows"]
 
 FIN_INDUSTRIES = ("银行", "非银金融", "金融", "保险", "证券", "多元金融", "信托")
 """行业词表。库里 `industry` 是通达信口径，同一个意思有三种写法。"""
@@ -53,24 +53,47 @@ def is_financial(row: dict) -> bool:
     return any(w in name for w in FIN_NAME_WORDS)
 
 
+def is_excluded_industry(row: dict, industries=()) -> bool:
+    """行业名命中排除词表。支持精确名与包含匹配（如「医药」命中「医药生物」）。
+
+    `industries` 为空 = 不按行业排除。行业字段缺失时返回 False，不臆测。
+    """
+    ind = str(row.get("industry") or "").strip()
+    if not ind:
+        return False
+    for name in industries or ():
+        name = str(name or "").strip()
+        if name and (ind == name or name in ind):
+            return True
+    return False
+
+
 def reason_of(row: dict, *, exclude_st: bool = True,
-              exclude_financial: bool = True) -> str | None:
-    """`None` = 留在池里；否则是剔除原因（`st` / `financial`），给汇总用。"""
+              exclude_financial: bool = True,
+              exclude_industries=()) -> str | None:
+    """`None` = 留在池里；否则是剔除原因（`st` / `financial` / `industry`）。
+
+    `exclude_industries` 是行业排除词表（精确名或包含匹配），默认空 = 不排除。
+    """
     if exclude_st and is_st(row.get("quote_name"), row.get("name")):
         return "st"
     if exclude_financial and is_financial(row):
         return "financial"
+    if is_excluded_industry(row, exclude_industries):
+        return "industry"
     return None
 
 
 def filter_rows(rows, *, exclude_st: bool = True,
-                exclude_financial: bool = True) -> tuple[list[dict], dict[str, int]]:
+                exclude_financial: bool = True,
+                exclude_industries=()) -> tuple[list[dict], dict[str, int]]:
     """`(留下的行, {原因: 只数})`。**剔掉的不静默消失**：计数由调用方打印。"""
     kept: list[dict] = []
     dropped: dict[str, int] = {}
     for r in rows or []:
         why = reason_of(r, exclude_st=exclude_st,
-                        exclude_financial=exclude_financial)
+                        exclude_financial=exclude_financial,
+                        exclude_industries=exclude_industries)
         if why:
             dropped[why] = dropped.get(why, 0) + 1
         else:

@@ -16,8 +16,8 @@ import sys
 from stock_data_fetch.errors import StockfetchError as HubError
 from stock_data_fetch.hub import preflight
 
-from .params import (DD_LR_MAX, DD_R_MAX, DD_WINDOW, K_VOL, MA60_GAP,
-                     TURN_MAX_N, TURN_MIN_N, TURN_PCT)
+from .params import (DD_LR_MAX, DD_R_MAX, DD_WINDOW, EXCLUDE_INDUSTRIES,
+                     MA60_GAP, TURN_MAX_N, TURN_MIN_N, TURN_PCT)
 from .pipeline import CliError, run
 
 
@@ -28,8 +28,8 @@ def build_parser():
     ap.add_argument("--n", type=int, default=4,
                     help="新鲜度窗口，必须 = 扫描周期−1（每周 K=5 用 4=默认；"
                          "每3日用 2；每日用 0）")
-    ap.add_argument("--k-vol", type=float, default=K_VOL,
-                    help="② 启动日放量倍数下限（默认 1.0 = 只要不缩量就算放量）")
+    # 2026-12-30 删除 --k-vol：② 放量门槛已下线；参数留在 CLI 上只会让人以为
+    # 传了就有效，因此一并移除（与 2026-12-03 删 --chg-lo/--chg-hi 同一原则）。
     # 2026-12-03 删除 --chg-lo / --chg-hi：③ 的涨幅区间判定已下线（见 README §3.6）。
     # 参数留在 CLI 上只会让人以为「传了就有效」，实际不产生任何影响，因此一并移除。
     ap.add_argument("--turn-pct", type=float, default=TURN_PCT,
@@ -52,6 +52,10 @@ def build_parser():
     ap.add_argument("--deepen", action="store_true",
                     help="本次顺带把 K 线回补到 KLINE_BARS(750) 根（幂等；"
                          "全量首补约 40 分钟，日常请用 scripts/deepen_kline.py）")
+    ap.add_argument("--exclude-industry", action="append", default=None,
+                    metavar="行业",
+                    help="池前排除该行业的股票，可重复传多个；不传用默认 "
+                         f"{'、'.join(EXCLUDE_INDUSTRIES)}；传空字符串 '' 可关闭行业排除")
     ap.add_argument("--db", help="共享库路径（默认 STOCKHUB_DB 或 "
                                  "stock_value_invest_tool/data/shared.db）")
     ap.add_argument("--quiet", action="store_true",

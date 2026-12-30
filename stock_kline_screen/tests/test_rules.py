@@ -133,7 +133,7 @@ def test_find_start() -> None:
 # ================================================================ judge
 
 def test_judge() -> None:
-    print("\njudge（现存四条：⑦②④⑤）")
+    print("\njudge（现存四条：⑦④⑤⑧；② 放量已于 2026-12-30 删除）")
     # N=4 是每周口径：启动日必须在最近 5 个交易日内 → n_up=5（age=4）。
     bars = launch(total=120, n_up=5)
     det, _ = find_start("sh600000", "测试股", bars, S)
@@ -141,9 +141,9 @@ def test_judge() -> None:
     cross_by_day = {S: {}, d0: {"sh600000": cross_row(1.77)}}
     st_by_day, new_by_day = {}, {}
 
-    def go(N=4, k_vol=1.5, gap=0.0, c3=C3_RATIO):
+    def go(N=4, gap=0.0, c3=C3_RATIO):
         return judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
-                     k_vol, gap, c3)
+                     gap, c3)
 
     ok, why = go()
     check("基准场景入选", ok and why == "", f"{ok} {why}")
@@ -151,21 +151,18 @@ def test_judge() -> None:
     ok, why = go(N=3)
     check("① age(4) > N=3 → 剔除", not ok and "距启动" in why, why)
 
-    ok, why = go(k_vol=5.0)
-    check("② vcross(3.0) < 5 → 剔除", not ok and "放量不足" in why, why)
-
     # ③ 自 2026-12-03 起只剩「启动日必须查得到横截面行」这条数据兜底。
-    ok, why = judge(det, bars, S, 4, {S: {}}, {}, {}, 1.5, 0.0, C3_RATIO)
+    ok, why = judge(det, bars, S, 4, {S: {}}, {}, {}, 0.0, C3_RATIO)
     check("③ 启动日不在覆盖窗口 → 剔除（停牌）", not ok and "覆盖窗口" in why, why)
 
-    ok, why = judge(det, bars, S, 4, {S: {}, d0: {}}, {}, {}, 1.5, 0.0, C3_RATIO)
+    ok, why = judge(det, bars, S, 4, {S: {}, d0: {}}, {}, {}, 0.0, C3_RATIO)
     check("③ 启动日在窗口内但查不到该股 → 剔除（数据缺口）",
           not ok and "缺横截面数据" in why, why)
 
     # 涨幅不再参与判定：0.2% 的微涨启动、甚至涨幅字段缺失，都照过。
     for chg, label in ((0.2, "0.2% 微涨"), (None, "字段缺失")):
         crossx = {S: {}, d0: {"sh600000": {"pct_chg": chg}}}
-        ok, why = judge(det, bars, S, 4, crossx, {}, {}, 1.5, 0.0, C3_RATIO)
+        ok, why = judge(det, bars, S, 4, crossx, {}, {}, 0.0, C3_RATIO)
         check(f"③ 启动日涨幅{label} → 照过（涨幅已不参与判定）", ok is True, why)
 
     # ④ MA20 < MA60×0.98：阴跌后上穿（上穿段线性上升，理由见 launch 的 docstring）
@@ -176,7 +173,7 @@ def test_judge() -> None:
     check("阴跌后上穿能定位", det4 is not None, why4)
     if det4:                                   # 能定位就测 ④ 的比例剔除
         cross5 = {S: {}, det4["d_star"]: {"sh600000": cross_row(1.0)}}
-        ok, why = judge(det4, bars4, S, 29, cross5, {}, {}, 1.5, 0.0, 0.98)
+        ok, why = judge(det4, bars4, S, 29, cross5, {}, {}, 0.0, 0.98)
         check("④ MA20 < MA60×0.98 → 剔除", not ok and "MA20 < MA60" in why, why)
 
     # ④ 距 MA60 太远
@@ -186,14 +183,14 @@ def test_judge() -> None:
 
     # ⑤ ST（d* 日与 S 日两处都查）
     st_by_day = {d0: {"sh600000"}}
-    ok, why = judge(det, bars, S, 4, cross_by_day, st_by_day, {}, 1.5, 0.0, C3_RATIO)
+    ok, why = judge(det, bars, S, 4, cross_by_day, st_by_day, {}, 0.0, C3_RATIO)
     check("⑤ d* 日 ST → 剔除", not ok and why == "⑤ ST", why)
     st_by_day = {S: {"sh600000"}}
-    ok, why = judge(det, bars, S, 4, cross_by_day, st_by_day, {}, 1.5, 0.0, C3_RATIO)
+    ok, why = judge(det, bars, S, 4, cross_by_day, st_by_day, {}, 0.0, C3_RATIO)
     check("⑤ S 日 ST → 剔除", not ok and why == "⑤ S日 ST", why)
 
     new_by_day = {S: {"sh600000"}}
-    ok, why = judge(det, bars, S, 4, cross_by_day, {}, new_by_day, 1.5, 0.0, C3_RATIO)
+    ok, why = judge(det, bars, S, 4, cross_by_day, {}, new_by_day, 0.0, C3_RATIO)
     check("⑤ S 日次新 → 剔除", not ok and "次新" in why, why)
     check("⑤ 次新年限现在是 5 年",
           NEW_STOCK_YEARS == 5.0 and "未满5年" in why, f"{NEW_STOCK_YEARS} / {why}")
@@ -201,7 +198,7 @@ def test_judge() -> None:
     # ⑥（启动后未跌破 MA20）已于 2026-12-03 删除：d* 的定位方式就保证 [d*, S]
     # 每天在 MA20 上方，那条循环恒不触发。这里留一条回归断言：同样的干净场景
     # 仍然入选，证明删掉它没有改变任何结论。
-    ok6, why6 = judge(det, bars, S, 4, cross_by_day, {}, {}, 1.5, 0.0, C3_RATIO)
+    ok6, why6 = judge(det, bars, S, 4, cross_by_day, {}, {}, 0.0, C3_RATIO)
     check("⑥ 删除后基准场景仍入选", ok6 is True and why6 == "", why6)
 
 
@@ -234,7 +231,7 @@ def test_ma20_slope_removed() -> None:
 
     d0 = det["d_star"]
     cross = {S: {}, d0: {"sh600000": cross_row(1.0)}}
-    ok, why = judge(det, bars, S, 4, cross, {}, {}, 1.5, 0.0, C3_RATIO)
+    ok, why = judge(det, bars, S, 4, cross, {}, {}, 0.0, C3_RATIO)
     check("④c 删除后不再因 MA20 斜率出局", ok is True, why)
 
 
@@ -292,8 +289,6 @@ def test_reason_cat() -> None:
           reason_cat("⑦ 距启动4日 > N=4") == "⑦ 距启动#日 > N=#")
     check("MA20/MA60 周期保留",
           reason_cat("未站上 MA20") == "未站上 MA20")
-    check("量能比归一", reason_cat("② 启动日放量不足(1.20<1.75)")
-          == "② 启动日放量不足(#<#)")
     check("百分比归一", reason_cat("⑧ 距250日高仅跌22.8%（需≥30%）")
           == "⑧ 距#日高仅跌#%（需≥#%）")
 
@@ -301,8 +296,7 @@ def test_reason_cat() -> None:
 def test_reason_label() -> None:
     """聚合键是给程序分组的，印给用户看必须是人话：`#` 不能出现在屏幕上。"""
     print("\nreason_label")
-    cases = ["⑦ 距启动4日 > N=4", "② 启动日放量不足(1.20<1.75)",
-             "④ 启动日 MA20 < MA60×0.97",
+    cases = ["⑦ 距启动4日 > N=4", "④ 启动日 MA20 < MA60×0.97",
              "⑧ 已离250日低35%（需≤30%）",
              "⑤ 次新（2024-05-06 上市，未满5年）",
              "④ 启动日 距MA60 ≥ 0.1"]

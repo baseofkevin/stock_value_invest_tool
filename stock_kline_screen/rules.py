@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import re
 
-from .params import (K_VOL, MA120_LOOKBACK, MA120_TOL, MIN_HISTORY,
+from .params import (MA120_LOOKBACK, MA120_TOL, MIN_HISTORY,
                      NEW_STOCK_YEARS)
 
 
@@ -144,10 +144,11 @@ def dd_gate(det, bars, r_max, lr_max, window, gap):
 
 
 def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
-          k_vol, gap, c3, dd=None, *, old_rule=True, new_rule=False):
+          gap, c3, dd=None, *, old_rule=True, new_rule=False):
     """逐条裁决。返回 (是否入选, 剔除原因)。
 
-    现存五条：⑦ 新鲜度 → ② 放量 → ④ 均线结构 → ⑤ ST/次新 → ⑧ 底部位置。
+    现存四条：⑦ 新鲜度 → ④ 均线结构 → ⑤ ST/次新 → ⑧ 底部位置。
+    ② 放量已于 2026-12-30 删除（量能倍数仍计算并展示，但不再参与裁决）；
     ③ 只剩数据完整性兜底（启动日查得到横截面行），⑥ 已于 2026-12-03 删除
     （定义性条件，恒不触发）。④ 的 MA20 三日斜率已于 2026-12-03 删除
     （与 ⑧ 功能重叠，实测收益无差异，README §3.8）。
@@ -166,8 +167,6 @@ def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
     d0 = det["d_star"]
     if det["age"] > N:
         return False, f"⑦ 距启动{det['age']}日 > N={N}"
-    if det["vcross"] < k_vol:
-        return False, f"② 启动日放量不足({det['vcross']:.2f}<{k_vol})"
     # ③ 的涨幅判定已于 2026-12-03 删除，这里只留**数据完整性兜底**：启动日
     # 必须在横截面里查得到该股。它不是筛选条件——查不到就等于「无法确认那天
     # 真的在交易」；而 ⑤ 的 ST 判定读的是 st_by_day[d0]，d0 缺失时会取到空集、
@@ -221,7 +220,7 @@ def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
 def old_rule_failed(reason):
     """主裁决的 `why` 是否停在旧 ④a/④b（均线可得或 MA20≥MA60×C3）。
 
-    扩展观察池只在「主名单被旧规则挡下」时才有意义；其他原因（⑦②③⑤⑧）
+    扩展观察池只在「主名单被旧规则挡下」时才有意义；其他原因（⑦③⑤⑧）
     即使换用新规则也不该放进来。单独抽出来，避免 pipeline 里直接匹配文案。
     """
     return (reason == "④ 启动日无均线数据"
@@ -252,7 +251,6 @@ def reason_cat(why):
 #: 直接印出来像程序漏填了变量——用户只会以为是 bug。
 _LABELS = (
     ("⑦ 距启动", "⑦ 启动日距今天数超过 N（--n，默认 4）"),
-    ("② 启动日放量不足", f"② 启动日放量不足（量能倍数 < {K_VOL}）"),
     ("④ 启动日 MA20 < MA60", "④ 启动日 MA20 低于 MA60 的要求倍数"),
     ("④ 启动日 距MA60", "④ 启动日已高于 MA60 允许上限"),
     ("⑤ 次新", f"⑤ 次新（上市不满 {NEW_STOCK_YEARS:g} 年）"),
