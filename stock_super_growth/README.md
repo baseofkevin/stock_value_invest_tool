@@ -162,7 +162,7 @@
 | 全 A | `shared.db.stock`（5031 只，沪深） | 数据层维护的名单，有财报域的覆盖口径；巨潮清单里的退市/摘牌不进来 |
 | 剔 ST / 退市整理 | **巨潮全市场清单的 `zwjc`**（`ST信通` / `*ST天润` / `XX退`） | 库里所有名称来源（`stock.name` / `price.name` / `scan.name`）都把 ST 前缀剥了，5031 只里带 `ST` 的 0 只（2026-12-11 核实） |
 | 剔金融 | `is_financial=1` ∪ `industry ∈ 银行/非银金融/金融/保险/证券/多元金融/信托` ∪ 名称含行业词 | `is_financial` 标注不全（招商银行、中国平安都是 `0`），三路取并集，约剔 116 只。判定在 `stock_data_fetch/universe.py`，与选股共用 |
-| 剔指定行业 | `config.EXCLUDE_INDUSTRIES`，与 `stock_kline_screen` 共用 `universe.EXCLUDE_INDUSTRIES`：休闲、生活及专业服务、商贸零售、房地产 | 与选股候选池保持同一份行业排除名单；只按 `stock.industry` 精确名/包含匹配，不看名称。名单只在数据层维护一处，改一处两个模块同时生效 |
+| 剔指定行业 | `config.EXCLUDE_INDUSTRIES`，与 `stock_kline_screen` 共用 `universe.EXCLUDE_INDUSTRIES`：医药生物、休闲、生活及专业服务、商贸零售、房地产 | 与选股候选池保持同一份行业排除名单；只按 `stock.industry` 精确名/包含匹配，不看名称。名单只在数据层维护一处，改一处两个模块同时生效 |
 | 上市年限 | **不放进池子**，在 `screen.listing_gate()` 判：`stock.list_date` 到报告期末满 5 年（`MIN_LISTED_YEARS`） | 与市值同属选股线（“这一季值不值得看”）；按报告期末而不是今天算，同一季重跑不随运行日期漂移。上市日缺失记 `listing_unknown`（不入选）；`auto` / `westock` 下会先对候选补 `profile` |
 | 市值 | **不放进池子**，在 `screen.mv_gate()` 判 ≤ 300 亿 | 池子管"算不算可比"，市值管"要不要看"；而且市值依赖 `price` 快照，放进池子会让"没跑 `getextreme`"变成"池子是空的" |
 

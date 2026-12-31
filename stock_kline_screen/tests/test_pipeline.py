@@ -380,26 +380,22 @@ def add_excluded_industry_stocks(hub, S: str) -> dict[str, str]:
 
 
 def test_excluded_industries_by_default() -> None:
-    section("排除集：默认排除休闲生活/商贸零售/房地产，医药生物不排除（2026-12-30）")
+    section("排除集：默认排除医药/休闲生活/商贸零售/房地产（2026-12-31）")
     hub, S, _ = make_market(mkdtemp())
     stocks = add_excluded_industry_stocks(hub, S)
-    drug = stocks["医药生物"]
-    excluded = [v for k, v in stocks.items() if k != "医药生物"]
 
     st = {}
     rc, out = run_quiet(hub, args(), st)
     check("跑通", rc == 0, str(rc))
-    check("医药生物回到候选池", drug in st["pool"], str(sorted(st["pool"])))
-    check("其余三个行业都没进候选池", not (set(excluded) & set(st["pool"])),
-          str(sorted(set(excluded) & set(st["pool"]))))
-    check("池前剔除记了行业 3 只", st["prefilter"].get("industry") == 3,
+    check("四个行业都没进候选池", not (set(stocks.values()) & set(st["pool"])),
+          str(sorted(set(stocks.values()) & set(st["pool"]))))
+    check("池前剔除记了行业 4 只", st["prefilter"].get("industry") == 4,
           str(st["prefilter"]))
-    check("其余三个行业都没进入 K 线阶段",
-          not (set(excluded) & set(st.get("km", {}))),
-          str(sorted(set(excluded) & set(st.get("km", {})))))
+    check("四个行业都没进入 K 线阶段",
+          not (set(stocks.values()) & set(st.get("km", {}))),
+          str(sorted(set(stocks.values()) & set(st.get("km", {})))))
     check("终端写明行业剔除",
-          "行业(" in out and all(ind in out for ind in stocks if ind != "医药生物"),
-          out[-600:])
+          "行业(" in out and all(ind in out for ind in stocks), out[-600:])
 
     # 显式传空列表/空字符串 = 关闭行业排除，这些票应回到池里并一路入选。
     a = args()

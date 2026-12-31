@@ -73,7 +73,7 @@ class TestFilter(unittest.TestCase):
         self.assertEqual(pool.filter_rows(None), ([], {}))
 
     def test_industry_exclusions(self):
-        """与选股共用行业排除名单；医药生物已改为不排除，其余三类仍剔掉。"""
+        """与选股共用行业排除名单，四种默认行业都要剔掉。"""
         self.assertEqual(config.EXCLUDE_INDUSTRIES, universe.EXCLUDE_INDUSTRIES)
         rows = [
             {"symbol": "sh600519", "name": "贵州茅台", "industry": "白酒"},
@@ -84,8 +84,8 @@ class TestFilter(unittest.TestCase):
             {"symbol": "sh000004", "name": "地产好票", "industry": "房地产"},
         ]
         kept, dropped = pool.filter_rows(rows)
-        self.assertEqual([r["symbol"] for r in kept], ["sh600519", "sh000001"])
-        self.assertEqual(dropped, {"industry": 3})
+        self.assertEqual([r["symbol"] for r in kept], ["sh600519"])
+        self.assertEqual(dropped, {"industry": 4})
 
     def test_switch_off(self):
         """关掉开关就该原样放行——配置文件说话，函数不偷偷坚持。"""
