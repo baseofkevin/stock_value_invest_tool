@@ -602,6 +602,10 @@ def _dividend(codes: list[str], need: Need) -> Got:
     got = Got()
     for sym in codes:
         d = call("data_dividend", {"code": sym, "years": years})
+        # `call()` 耗尽重试后返回 None 是上游抽风/限频，不等于"这只票没有分红"。
+        # 当空表吞掉会漏乘复权因子，而且每个域都静默降级时 router 永远学不到限频。
+        if d is None:
+            raise _exhausted("data_dividend")
         plans = (d or {}).get("plans") or []
         rows = _dividend_rows(sym, plans)
         if rows:
@@ -925,6 +929,11 @@ def _profile(codes: list[str], need: Need) -> Got:
     got = Got()
     for sym in codes:
         d = call("data_profile", {"code": sym})
+        # 同 `_kline` / `_finance`：None 是"这次没拿到"（多为限频），不是
+        # "上游说这只票没有简况"。不区分会把限频伪装成 no_data，router 既不冷却
+        # 也不重试，25 只票就这样被当成"查无此股"，回头还让人去查错误的请求参数。
+        if d is None:
+            raise _exhausted("data_profile")
         if not isinstance(d, dict) or not d.get("name"):
             got.empty_reason = got.empty_reason or "no_data"
             continue
@@ -973,6 +982,9 @@ def _snapshot(codes: list[str], need: Need) -> Got:
     got = Got()
     for sym in codes:
         d = call(tool, {"code": sym})
+        # 与 profile 同理：`call()` 返回 None 时别落成 no_data。
+        if d is None:
+            raise _exhausted(tool)
         if not isinstance(d, dict) or not d:
             got.empty_reason = got.empty_reason or "no_data"
             continue

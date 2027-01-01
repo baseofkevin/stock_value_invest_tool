@@ -41,9 +41,10 @@
 
 1. **中证滞后一到两个交易日**（2026-11-20 实测：东财已有 11-20 收盘，中证最新 11-19）。
    所以结果行里的 `data_asof` 取「最旧的那一路」，页面照实标「数据截至」。
-2. **乐咕用的是页面上的固定 token**，跟 akshare 里那个一样。它变了就 403。
-   **但先别怀疑 token**（2026-12-04 实测）：那次连续几周报 403，token 一个字没变，
-   换成真浏览器 UA 立刻 200——是 UA 被判成了机器人，见 `UA` 的说明。
+2. **乐咕 2027-01-01 换了接口**：旧的 `below-net-asset-statistics-data` 已 404，
+   新接口是 `/api/stock-data/below-net-asset-statistics`。token 不再是页面上的固定值，
+   而是**当天日期的 MD5**（`YYYY-MM-DD`，市场时区）；并且要先 GET 一次页面拿到
+   `acw_tc` / `JSESSIONID` 会话 cookie，直接打接口会 401，UA 不对会 403。
    这一路失败不影响趋势和估值，降级在调用方（`stock_market_trend.__main__`）。
 3. **东财周K的「当周」是实时更新的**。周五盘后跑拿到完整一周，盘中跑只有半周，
    所以大势这个包只该在盘后跑（`run.py all` 本来就是盘后）。
@@ -63,8 +64,10 @@ from __future__ import annotations
 from .clock import market_today
 
 import datetime as dt
+import hashlib
 import html
 import http.client
+import http.cookiejar
 import json
 import re
 import time
@@ -141,7 +144,8 @@ class SourceError(RuntimeError):
 
 # ---------------------------------------------------------------- HTTP
 
-def _get_text(url: str, *, referer: str = "", timeout: float = TIMEOUT) -> str:
+def _get_text(url: str, *, referer: str = "", timeout: float = TIMEOUT,
+              cookie_jar: http.cookiejar.CookieJar | None = None) -> str:
     """GET 回原文。测试里换掉这个函数（或给 `get=` 注入），不必真的联网。
 
     **必须接住 `RemoteDisconnected`**：连续请求后东财会直接掐连接（不是返回 4xx，
@@ -154,7 +158,12 @@ def _get_text(url: str, *, referer: str = "", timeout: float = TIMEOUT) -> str:
         headers["Referer"] = referer
     req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if cookie_jar is None:
+            open_fn = urllib.request.urlopen
+        else:
+            open_fn = urllib.request.build_opener(
+                urllib.request.HTTPCookieProcessor(cookie_jar)).open
+        with open_fn(req, timeout=timeout) as resp:
             return resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         raise SourceError(f"上游 HTTP {e.code}：{url[:80]}…", status=e.code) from e
@@ -163,7 +172,8 @@ def _get_text(url: str, *, referer: str = "", timeout: float = TIMEOUT) -> str:
 
 
 def _get_json(url: str, params: dict | None = None, *, referer: str = "",
-              timeout: float = TIMEOUT, retry: int = RETRY):
+              timeout: float = TIMEOUT, retry: int = RETRY,
+              cookie_jar: http.cookiejar.CookieJar | None = None):
     """带 UA + 退避重试的 GET，返回解析后的 JSON（可能是 dict，也可能是数组）。
 
     重试只针对网络层异常，**不针对 4xx**——4xx 是「问错了」，重试一次只会得到同一个
@@ -178,7 +188,8 @@ def _get_json(url: str, params: dict | None = None, *, referer: str = "",
     last: Exception | None = None
     for attempt in range(max(1, retry)):
         try:
-            return json.loads(_get_text(full, referer=referer, timeout=timeout))
+            return json.loads(_get_text(full, referer=referer, timeout=timeout,
+                                        cookie_jar=cookie_jar))
         except SourceError as e:
             if e.status is not None and 400 <= e.status < 500:
                 raise
@@ -414,18 +425,34 @@ def bond10y(start: str = BOND_START) -> list[dict]:
 
 # ---------------------------------------------------------------- 4. 破净率
 
-BELOW_URL = "https://legulegu.com/stockdata/below-net-asset-statistics-data"
-BELOW_TOKEN = "325843825a2745a2a8f9b9e3355cb864"
+#: 2027-01-01 起的新接口（旧 `/stockdata/below-net-asset-statistics-data` 已 404）。
+BELOW_URL = "https://www.legulegu.com/api/stock-data/below-net-asset-statistics"
 BELOW_REFERER = "https://www.legulegu.com/stockdata/below-net-asset-statistics"
+
+
+def below_token(day: str | None = None) -> str:
+    """乐咕新接口的 token：当天日期 `YYYY-MM-DD` 的 MD5（与页面 JS 同一算法）。"""
+    return hashlib.md5((day or market_today().isoformat()).encode("utf-8")).hexdigest()
 
 
 def below_na(market: str = "1") -> list[dict]:
     """全A破净股统计（2005 至今）。`marketId=1` 是全部A股。
 
     这个接口直接返回一个数组（不是 `{data: [...]}`），与其他几个不一样。
+
+    2027-01-01 起要两步：先 GET 页面拿会话 cookie（`acw_tc` / `JSESSIONID`），
+    再带 `token=md5(当天日期)` 调 `/api/stock-data/...`。只打接口会 401，
+    旧 token 也不行；页面本身仍是 200，别把它当成接口还活着。
     """
-    data = _get_json(BELOW_URL, {"marketId": market, "token": BELOW_TOKEN},
-                     referer=BELOW_REFERER)
+    jar = http.cookiejar.CookieJar()
+    try:
+        _get_text(BELOW_REFERER, referer=BELOW_REFERER, cookie_jar=jar)
+    except SourceError:
+        pass                     # 拿不到 cookie 也试一次接口，错误留给下面报
+    payload = _get_json(BELOW_URL,
+                        {"marketId": market, "token": below_token()},
+                        referer=BELOW_REFERER, cookie_jar=jar)
+    data = payload.get("data") if isinstance(payload, dict) else payload
 
     rows = []
     for item in data if isinstance(data, list) else []:

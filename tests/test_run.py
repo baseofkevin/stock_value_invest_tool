@@ -342,6 +342,54 @@ class TeeFilterTest(unittest.TestCase):
         tee.close()
         self.assertIn("2/6", buf.getvalue())
 
+    def test_heartbeat_stops_after_finish(self):
+        """阶段收尾后心跳必须停：否则旧进度条会一直刷，后面的日志全被它盖住。"""
+        import io
+        import time
+        from contextlib import redirect_stdout
+        tee = self._tee(progress=True)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            tee.start_bar("① 选股")
+            tee.finish_bar("✅ 1 只 · 0.1s")
+            after_finish = buf.getvalue()
+            time.sleep(0.6)
+            later = buf.getvalue()
+        tee.close()
+        self.assertEqual(after_finish, later, "收尾后心跳还在写屏幕")
+
+    def test_parent_logging_only_goes_to_log(self):
+        """父进程（如财报预热）的 warning 走 Tee：屏幕不出现，日志一行不少。"""
+        import io
+        import logging
+        from contextlib import redirect_stdout
+        tee = self._tee()
+        handler = run._TeeLogHandler(tee)
+        rec = logging.LogRecord("stock_data_fetch", logging.WARNING, __file__, 1,
+                                "westock 第 1 轮：2 只失败", None, None)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            handler.emit(rec)
+        tee.close()
+        self.assertEqual(buf.getvalue(), "")
+        self.assertIn("westock 第 1 轮：2 只失败",
+                      Path(self.tmp, "t.log").read_text())
+
+    def test_log_bridge_silent_after_tee_closed(self):
+        """runweb 先关 Tee，之后 werkzeug 的 warning 不能再往已关闭的 Tee 写。"""
+        import io
+        import logging
+        from contextlib import redirect_stderr
+        tee = self._tee()
+        handler = run._TeeLogHandler(tee)
+        tee.close()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            handler.emit(logging.LogRecord(
+                "werkzeug", logging.WARNING, __file__, 1,
+                " * Debugger is active!", None, None))
+        self.assertEqual(err.getvalue(), "")
+
     def test_verbose_shows_everything(self):
         import io
         from contextlib import redirect_stdout

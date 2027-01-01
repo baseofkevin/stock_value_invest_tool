@@ -50,6 +50,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import logging
 import os
 import re
 import signal
@@ -195,6 +196,48 @@ def _is_noise(text: str) -> bool:
     return any(p.match(text) for p in _NOISE)
 
 
+class _TeeLogHandler(logging.Handler):
+    """把 `run.py` 自己（含数据层）的日志也送进 `Tee`。
+
+    子进程的 stderr 已经和 stdout 合流、逐行进 `Tee`，但父进程里直接调的
+    数据层（典型是 ② 之前的 `finance.warm()`）走的是 `logging`，不配 handler 时
+    由解释器的 lastResort 直接吐到终端——于是进度条还会被「westock 报限频」这类
+    行打断。接进 `Tee` 之后，屏幕仍然只有进度条，细节一行不少地进日志。
+    """
+
+    def __init__(self, tee: "Tee") -> None:
+        super().__init__(level=logging.WARNING)
+        self.tee = tee
+        self.setFormatter(logging.Formatter("%(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        # runweb 先把 Tee 关了（长驻进程不往运行日志里写），此时只让
+        # Flask/werkzeug 走自己的日志，别再往已关闭的 Tee 里写。
+        if getattr(self.tee, "fh", None) is None:
+            return
+        try:
+            self.tee.line(self.format(record))
+        except Exception:                        # noqa: BLE001 - 日志不能反过来打断流程
+            self.handleError(record)
+
+
+def _attach_log_bridge(tee: "Tee") -> tuple[logging.Handler, int]:
+    """把根 logger 接到 Tee 上；返回 (handler, 原 level) 供退出时还原。"""
+    root = logging.getLogger()
+    handler = _TeeLogHandler(tee)
+    old_level = root.level
+    root.addHandler(handler)
+    if old_level > logging.WARNING:
+        root.setLevel(logging.WARNING)
+    return handler, old_level
+
+
+def _detach_log_bridge(handler: logging.Handler, old_level: int) -> None:
+    root = logging.getLogger()
+    root.removeHandler(handler)
+    root.setLevel(old_level)
+
+
 class Tee:
     """同时写日志文件和（很少的）屏幕输出。
 
@@ -276,6 +319,7 @@ class Tee:
         只），只靠子进程输出推着的进度条会一动不动，看着像卡死。心跳每 0.4s
         刷新一次"已经跑了多久"，顺便让转圈动起来。
         """
+        self._stop_heartbeat()
         self._prefix = prefix
         self._seen = False
         self._done = self._total = 0
@@ -325,8 +369,9 @@ class Tee:
         if done < total and now - self._last < 0.05:
             return
         self._last = now
-        sys.stdout.write("\r" + self._bar_text(done, total) + "\033[K")
-        sys.stdout.flush()
+        with self._lock:
+            sys.stdout.write("\r" + self._bar_text(done, total) + "\033[K")
+            sys.stdout.flush()
 
     def _bar_text(self, done: int, total: int, tail: str = "") -> str:
         width = self.BAR
@@ -338,17 +383,26 @@ class Tee:
 
     def finish_bar(self, tail: str) -> None:
         """一步结束：把进度条定格成一行，后面跟上"成功 35 只 · 1.2s"。"""
+        self._stop_heartbeat()
         if self.progress:
-            if self._seen and self._total:
-                sys.stdout.write("\r" + self._bar_text(self._done, self._total, tail)
-                                 + "\033[K\n")
-            else:
-                sys.stdout.write(f"\r{self._prefix}  …  {tail}\033[K\n")
-            sys.stdout.flush()
+            with self._lock:
+                if self._seen and self._total:
+                    sys.stdout.write("\r" + self._bar_text(self._done, self._total, tail)
+                                     + "\033[K\n")
+                else:
+                    sys.stdout.write(f"\r{self._prefix}  …  {tail}\033[K\n")
+                sys.stdout.flush()
         else:
             # 非终端（重定向/定时任务）：不画条，每步一行，别让输出变成空的
             say(f"{self._prefix}  …  {tail}")
         self._seen = False
+
+    def _stop_heartbeat(self) -> None:
+        """停掉当前这步的心跳并置空，防止阶段收尾后旧进度条继续刷屏。"""
+        stop = self._stop
+        if stop is not None:
+            stop.set()
+            self._stop = None
 
     def _close_bar_line(self) -> None:
         """屏幕上还挂着一条没换行的进度时，先收尾再说话。"""
@@ -358,6 +412,7 @@ class Tee:
 
     def close(self) -> None:
         """可重复调用：`all` 起看板前要先把日志收掉（后面是长驻进程）。"""
+        self._stop_heartbeat()
         fh = getattr(self, "fh", None)
         if fh is None:
             return
@@ -1139,12 +1194,13 @@ def cmd_tools(args, tee: Tee) -> int:
 # ---------------------------------------------------------------------------
 
 def _prune_test_batches(when: str) -> None:
-    """清掉非周五的批量结果（看板启停时各扫一次）。
+    """清掉非正式交易日的批量结果（看板启停时各扫一次）。
 
     为什么放在看板的启停上、而不是定时任务：这台机器上"系统关闭"就是
-    `./run.py runweb` 那个进程结束。周五盘后跑完 all、看完、Ctrl-C——那一下
-    正好是"这一批要收尾了"的时刻，顺手把周四调参留下的那几个批次清掉，
-    下次打开首页就只剩周五的行。
+    `./run.py runweb` 那个进程结束。本周正式交易日盘后跑完 all、看完、Ctrl-C
+    ——那一下正好是"这一批要收尾了"的时刻，顺手把平时调参留下的那几个批次
+    清掉，下次打开首页就只剩本周正式那批。正式批次按该周最后一个交易日判，
+    周五休市时就是周三/周四。
 
     启动时也扫一遍是为了兜底：上次被 kill -9（或者直接关终端）时 finally
     没跑到，残留的试跑批次会跟着进这一轮。清理按基准日判断，只动
@@ -1167,7 +1223,7 @@ def _prune_test_batches(when: str) -> None:
         conn.close()
     if out["runs"]:
         days = "、".join(out["dates"])
-        say(f"🧹 {when}清理试跑批次：{days}（非周五）· "
+        say(f"🧹 {when}清理试跑批次：{days}（非正式批次）· "
             f"{out['runs']} 次运行 / {out['rows']} 行结果已删")
 
 
@@ -1177,7 +1233,7 @@ def cmd_web(args) -> int:
     **不套 Tee**：Tee 是给"跑完就退出"的各步用的，看板是长驻进程，
     套上它反而让 Ctrl-C 退出后日志文件留着半截。Flask 自己的访问日志够用。
 
-    进入前和退出后各清一次非周五的试跑批次（见 `_prune_test_batches`）。
+    进入前和退出后各清一次非正式批次的试跑结果（见 `_prune_test_batches`）。
     退出那条路要照顾好三种结束方式：Ctrl-C（`KeyboardInterrupt`）、
     `kill`（SIGTERM，默认不抛异常也不走 finally，得自己转成 KeyboardInterrupt）、
     以及 `app.run()` 自己返回——所以清理放在 `finally` 里，SIGTERM 只是
@@ -1201,7 +1257,7 @@ def cmd_web(args) -> int:
     except (ValueError, OSError):                  # 非主线程 / 平台不支持
         pass
     say(f"看板：http://{args.host}:{args.port}   结果库 {DB_PATH}")
-    say("       Ctrl-C 退出（退出时会清掉非周五的试跑批次）")
+    say("       Ctrl-C 退出（退出时会清掉非正式批次的试跑结果）")
     try:
         app.run(host=args.host, port=args.port,
                 debug=getattr(args, "debug", True))
@@ -1683,6 +1739,7 @@ def main(argv: list[str] | None = None) -> int:
     stamp = market_now().strftime("%Y%m%d-%H%M%S")
     tee = Tee(LOG_DIR / f"run-{stamp}.log",
               verbose=bool(getattr(args, "verbose", False)))
+    log_handler, old_log_level = _attach_log_bridge(tee)
     try:
         if args.cmd in ("all", "weekly"):
             args.select_args = split_passthrough(getattr(args, "select_args", ""))
@@ -1705,6 +1762,7 @@ def main(argv: list[str] | None = None) -> int:
         say("\n已中断。")
         return 130
     finally:
+        _detach_log_bridge(log_handler, old_log_level)
         tee.close()
 
 

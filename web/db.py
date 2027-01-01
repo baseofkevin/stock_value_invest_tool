@@ -41,6 +41,7 @@ import sqlite3
 from pathlib import Path
 
 from stock_data_fetch.clock import market_now
+from stock_data_fetch.results import is_official_batch as _official_batch
 
 ROOT = Path(__file__).resolve().parents[1]
 #: 库都在 `data/` 下（2026-12-12 从项目根移入），与 `run.py` / 数据层同一套默认值。
@@ -900,22 +901,19 @@ def summary(conn, date: str | None = None) -> list[dict]:
 
 # ------------------------------------------------------------------ 批次
 
-#: 正式批次的基准日：周五（`date.weekday()` 的 4）。
-#: 其它日期的批量运行是平时调参试跑，首页不列、也不当"最新批次"，
-#: 看板退出时由 `run.py` 清掉（`stock_data_fetch.results.prune_test_batches`）。
-OFFICIAL_WEEKDAY = 4
+def is_official_batch(date, days: set[str] | None = None) -> bool:
+    """基准日是不是"正式批次"——该周最后一个交易日。
 
-
-def is_official_batch(date) -> bool:
-    """基准日是不是周五。解析不了的日期一律算"不是"（宁可不列，也不误导）。"""
-    try:
-        return dt.date.fromisoformat(str(date).strip()).weekday() == OFFICIAL_WEEKDAY
-    except (TypeError, ValueError):
-        return False
+    判据与数据层 `stock_data_fetch.results.is_official_batch()` 同一份，
+    这里只负责把看板已有的交易日历传进去。解析不了的日期一律算"不是"。
+    """
+    if days is None:
+        days = _trading_days()
+    return _official_batch(date, trading_days=days)
 
 
 def batch_exists(conn, date) -> bool:
-    """这个基准日还在不在批次表里（且是周五的正式批次）。
+    """这个基准日还在不在批次表里（且是正式批次）。
 
     只给"cookie 里记着的批次还用不用得上"这一件事用：库被清理过、或者
     cookie 是从另一台机器带过来的，记着的日期可能已经查不到任何结果。
@@ -929,16 +927,17 @@ def batch_exists(conn, date) -> bool:
 
 
 def batch_date(conn, skip: int = 0) -> str | None:
-    """最新（或第 skip 新）的**正式**批次基准日（周五）。
+    """最新（或第 skip 新）的**正式**批次基准日。
 
-    跳过试跑批次不是洁癖：首页列的是周五那批，点进选股页却默认停在周三的
-    试跑批次上，人会以为"这周的名单变了"。两边必须是同一个"最新批次"。
+    跳过试跑批次不是洁癖：首页列的是本周正式那批，点进选股页却默认停在
+    周三的试跑批次上，人会以为"这周的名单变了"。两边必须是同一个"最新批次"。
     """
     rows = conn.execute(
         f"select distinct r.target_date from run r "
         f"where {_kind_expr(conn)}=? order by r.target_date desc",
         (KIND_BATCH,)).fetchall()
-    dates = [r[0] for r in rows if is_official_batch(r[0])]
+    days = _trading_days()
+    dates = [r[0] for r in rows if is_official_batch(r[0], days)]
     return dates[skip] if len(dates) > skip else None
 
 
@@ -1192,14 +1191,14 @@ def _regime_state_na(pct) -> str:
 
 
 def batches(conn, limit: int = 52) -> list[dict]:
-    """批次列表（每个基准日一条），新的在前。**只列周五的正式批次。**
+    """批次列表（每个基准日一条），新的在前。**只列正式批次。**
 
-    "批次"取的是**基准日**而不是"某天几点跑的"：周五盘后那一批票，
-    各工具的 `target_date` 都是那个周五，这就是同一批。同一批次里
+    "批次"取的是**基准日**而不是"某天几点跑的"：每周最后一个交易日盘后
+    那一批票，各工具的 `target_date` 都是那天，这就是同一批。同一批次里
     重复跑（改了参数重算）会追加新的 run，这里只取每个工具的最新一次，
     但"跑过几次"单独记下来——重跑本身是值得知道的信息。
 
-    非周五的批量结果是平时调参、验数据跑出来的**测试批次**：它们混在这张表里
+    非正式交易日的批量结果是平时调参、验数据跑出来的**测试批次**：它们混在这张表里
     只会让"这周的票是哪一行"变成一道推理题。所以这里直接跳过——
     库那边由 `run.py` 在看板启停时清掉（`results.prune_test_batches`）。
 
@@ -1214,10 +1213,11 @@ def batches(conn, limit: int = 52) -> list[dict]:
         f"{_kind_expr(conn)} as kind from run r "
         f"where {_kind_expr(conn)}=? order by r.id desc", (KIND_BATCH,)).fetchall()
 
+    days = _trading_days()
     groups: dict[str, dict] = {}
     for row in rows:
         date = row["target_date"]
-        if not is_official_batch(date):
+        if not is_official_batch(date, days):
             continue                                # 平时试跑的，不进批次列表
         g = groups.get(date)
         if g is None:
@@ -1232,7 +1232,6 @@ def batches(conn, limit: int = 52) -> list[dict]:
                 # 选股的 `pool_size` = 全市场有价股票并集（候选池），不是入选只数。
                 g["scan_n"] = row["pool_size"]
 
-    days = _trading_days()
     notes = batch_notes(conn)
     out = []
     for date in sorted(groups, reverse=True):

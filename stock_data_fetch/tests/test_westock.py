@@ -474,6 +474,37 @@ def test_adapter() -> None:
         expect_raise("westock 收到不支持的域 → 拒收",
                      SourceUnavailable, W.fetch, "valuation", [SYM], want.quote(TARGET))
 
+    # call() 耗尽重试返回 None：是"没拿到"（限频/服务端抖动），不是"上游说没数据"。
+    # 2027-01-01 实测：连续取 146 只 profile 后上游报 `服务限频`，旧代码把 None
+    # 记成 no_data，router 不冷却也不重试，25 只票被当成查无此股。
+    class _TransientClient:
+        last_transient = True
+        last_rate_limited = True
+
+    old_client = W._client_cache
+    W._client_cache = _TransientClient()
+    try:
+        for domain, tool, need in (
+                ("profile", "data_profile", want.profile()),
+                ("dividend", "data_dividend", want.dividend("2016-01-01")),
+                ("snapshot", "data_consensus", want.snapshot("consensus", TARGET))):
+            with patch(W, "call", FakeWestock({tool: lambda a: None})):
+                e = expect_raise(
+                    f"{domain} 的 call 返回 None → 抛瞬态（不伪装成 no_data）",
+                    SourceUnavailable, W.fetch, domain, [SYM], need)
+                if e:
+                    check(f"{domain} 瞬态带 transient/rate_limited 标记",
+                          e.ctx.get("transient") is True
+                          and e.ctx.get("rate_limited") is True, str(e.ctx))
+    finally:
+        W._client_cache = old_client
+
+    # 上游明确回了空对象才是真的 no_data（参数写错/确实没有），不能也抛。
+    with patch(W, "call", FakeWestock({"data_profile": lambda a: {}})):
+        got = W.fetch("profile", [SYM], want.profile())
+        check("profile 上游明确回空对象 → 仍记 no_data",
+              not got.rows and got.empty_reason == "no_data", str(got.empty_reason))
+
     # 上游报错与结构漂移
     with patch(W, "call", FakeWestock({"data_finance": lambda a: {"code": 500, "msg": "boom"}})):
         expect_raise("data_finance 自报 code!=0 → SourceUnavailable",

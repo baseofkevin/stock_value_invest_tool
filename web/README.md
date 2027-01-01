@@ -76,7 +76,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
    `results.db` 里多一张 `batch_note`（`target_date` 主键 + `body` + `updated_at`），
    DDL 与读写都在 `db.py`（和 `excluded` 一样是看板自己的人工作表）。
    - 写只走 `connect_rw()`，一次 UPSERT 立刻关；空正文直接删行（等于清空）。
-   - `target_date` 必须还查得到且是周五正式批次（`db.batch_exists()`），否则 404——
+   - `target_date` 必须还查得到且是正式批次（`db.batch_exists()`），否则 404——
      不给任意键值留入口；正文上限 5000 字符，超了 413。
    - 首页读取时一张表一次取完（`db.batch_notes()`），没有额外查询。
 
@@ -174,23 +174,27 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
   `kind` 也不是 `batch`，永远选不中（数据其实已经进库，只剩 `/stock/<代码>` 和
   手敲 `?run=<id>` 两条路）。
 
-### 正式批次 = 基准日是周五
+### 正式批次 = 基准日是该周最后一个交易日
 
 批次表（`db.batches()`）和"最新批次"（`db.batch_date()`）都只认 `target_date`
-落在**周五**的行：
+落在**该周最后一个交易日**的行——通常就是周五；周五休市（元旦/国庆等）时
+是周四或周三：
 
 - 判的是**基准日**，不是 `started_at`。周五当天没跑、下周二用
   `./run.py all --date 2026-11-27` 补跑，`target_date` 还是那个周五 → 正式批次，
   照常列、照常留。周六补跑同理。
-- 周一到周四、周末跑出来的批量是**测试批次**（调参、验数据），首页不列，
+- 周中（周五仍然开市时）跑出来的批量是**测试批次**（调参、验数据），首页不列，
   也不当默认批次——否则首页列 11-27，点进选股页却停在 12-03 那个试跑。
 - `stock_data_fetch.results.prune_test_batches()` 负责删：只删 `kind='batch'`
-  且基准日非周五的行，四张 `*_result` 跟着 `on delete cascade` 走；单只运行
+  且基准日非正式交易日的行，四张 `*_result` 跟着 `on delete cascade` 走；单只运行
   （`kind='single'`）不碰。
 - 执行时机在 `run.py cmd_web()`：**启动时**扫一次（兜底上次被 kill -9 的残留）、
   **退出时**（Ctrl-C / SIGTERM / 正常返回）再扫一次。
-- 只在交易日历里"周五休市"的那种周（如国庆）才有例外风险：那天跑出来的基准日
-  是周四，会被当成测试。真遇到了把 `weekday` 参数改掉即可，别为此加特例。
+- **保护窗**：基准日距今 14 天内的批次一律不删（`PRUNE_KEEP_DAYS`）。节假日
+  休市（如元旦）、交易日历过期/读不到时，刚跑的那批可能一时判不成"正式
+  批次"；这条兜底保证最新数据不会被误删，两周内的试跑留到下一轮再清。
+- 判"本周最后交易日"用的是 `state/trading_calendar.json`；日历读不到时退回
+  只认周五（数据层的 `OFFICIAL_WEEKDAY`）。
 
 ## 通用查询参数
 
@@ -265,7 +269,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
    每个格子写"成功 `n_ok` 只"，后面按需追加"跳过 `n_skip` 只""失败 `n_fail` 只"——
    **跳过不是失败**：那是工具主动不处理（如本地财报不足 3 期），
    记在 `run.n_skip`（schema v3）里，别再把它算进 `n_fail`；
-   **只列周五的正式批次**（见上一节），试跑批次由 `run.py` 在看板启停时清掉；
+   **只列正式批次**（见上一节），试跑批次由 `run.py` 在看板启停时清掉；
    每个批次还多一列 **「全市场扫描」**（`b.scan_n`，取自该批选股的
    `select_result.pool_size`）——它回答“全市场有价股票剔掉金融/ST/退市后，
    扫了多少只才选出这些”，与本批名单的 `n_ok` 不是一个数；缺选股记录时显示 `—`；
@@ -739,7 +743,7 @@ STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 | `TestReviewFundamentalBottom` | 6 | 「基本面底」列：位置、确认/恶化/未确认、实时重算、三组读数、供需已下线 |
 | `TestBatchFollow` | 6 | 批次跟着人走：cookie 记住/清掉/过期退回最新 |
 | `TestRegimeBanner` | 5 | 横幅三路/缺一路/表不存在 |
-| `TestFridayBatches` | 5 | 正式批次只认周五基准日 |
+| `TestFridayBatches` | 6 | 正式批次按该周最后一个交易日认（含周五休市的周四） |
 | `DemandSuffixTest` | 5 | 合同负债限定语的 6 种措辞与门限 |
 | `DaySeriesTest` | 5 | 日线视图：区间、分位按自己的 252 天算 |
 | `TestRegimeHistory` | 4 | 闭区间筛选、卡片不受筛选影响 |

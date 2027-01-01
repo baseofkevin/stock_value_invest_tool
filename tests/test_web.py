@@ -2894,10 +2894,11 @@ class TestAutoExcludeBigCap(WebCase):
 
 
 class TestFridayBatches(WebCase):
-    """批次列表只认周五：平时试跑的日期既不列，也不当"最新批次"。
+    """批次列表只认正式批次（该周最后一个交易日）：平时试跑的日期既不列，
+    也不当"最新批次"。
 
-    周五盘后那一批是正式结论；周三为了调参跑的那遍、周日补验的那遍，
-    基准日就是当天。混在一张表里，"这周的票是哪一行"就得靠推理。
+    周五盘后那一批是正式结论（周五休市时顺延到周四/周三）；平时为了调参
+    跑的那遍，基准日就是当天。混在一张表里，"这周的票是哪一行"就得靠推理。
     """
 
     def _two_batches(self):
@@ -2956,6 +2957,62 @@ class TestFridayBatches(WebCase):
             self.assertEqual(singles, 4)
             # 再跑一次：没有可删的，不该报错也不该动周五那批
             self.assertEqual(results_db.prune_test_batches(conn, apply=True)["runs"], 0)
+        finally:
+            conn.close()
+
+    def test_holiday_week_last_trading_day_is_official(self):
+        """周五休市时，该周最后一个交易日（这里 2026-09-30 周三）也算正式批次。
+
+        2027-01-01 的真实事故：元旦周五休市，`./run.py all` 按日历选到 12-31，
+        但旧规则只认周五，看板不列、`runweb` 启停时的清理还把这批删了。
+        国庆那周（10-01/10-02 休市）是同一形状的另一个例子。
+        """
+        _save_demo(self.db_path, date="2026-09-29")   # 周二：试跑
+        _save_demo(self.db_path, date="2026-09-30")   # 周三：本周最后交易日（国庆休市）
+        conn = results_db.connect(self.db_path)
+        try:
+            preview = results_db.prune_test_batches(conn, apply=False)
+            self.assertEqual(preview["dates"], ["2026-09-29"])
+            results_db.prune_test_batches(conn, apply=True)
+            left = {r[0] for r in conn.execute(
+                "select target_date from run where kind='batch'").fetchall()}
+            self.assertEqual(left, {"2026-09-30"})
+        finally:
+            conn.close()
+        html = self.client(with_data=False).get("/").get_data(as_text=True)
+        self.assertIn("2026-09-30", html)
+        self.assertNotIn("2026-09-29", html)
+
+    def test_recent_batch_is_kept_by_protection_window(self):
+        """保护窗：最近 14 天内的批次一律不删。
+
+        节假日休市或日历过期时，刚跑的那批可能被误判成"试跑"；宁可把
+        两周内的试跑留到下一轮再清，也不能把最新数据删了。
+        """
+        import datetime as dt
+
+        from stock_data_fetch.clock import market_now
+
+        days = results_db._calendar_days()
+        today = market_now().date()
+        recent = None
+        for back in range(2, 12):
+            d = today - dt.timedelta(days=back)
+            if d.weekday() < 5 and not results_db.is_official_batch(
+                    d, trading_days=days):
+                recent = d.isoformat()
+                break
+        if recent is None:
+            self.skipTest("最近两周没有可当试跑的工作日")
+        _save_demo(self.db_path, date=recent)
+        conn = results_db.connect(self.db_path)
+        try:
+            out = results_db.prune_test_batches(conn, apply=True)
+            self.assertEqual(out["runs"], 0)
+            left = conn.execute(
+                "select count(*) from run where target_date=?",
+                (recent,)).fetchone()[0]
+            self.assertGreater(left, 0, "保护窗内的批次不许删")
         finally:
             conn.close()
 
