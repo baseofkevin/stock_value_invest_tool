@@ -207,6 +207,7 @@
         <tr>
           <th>基准日</th>
           <th class="n" title="选股这一步的全市场有价股票，再剔掉金融/ST/退市整理后的候选池只数；不是本批名单的只数">全市场扫描</th>
+          <th title="把这一批选股名单的代码和名称下载成 CSV 文件">名单 CSV</th>
           {% for t in ORDER %}<th>{{ TOOLS[t][1] }}</th>{% endfor %}
           <th>这批显示的行业重点</th>
         </tr>
@@ -222,6 +223,14 @@
           </td>
           <td class="n">
             {% if b.scan_n %}{{ b.scan_n }} 只{% else %}<span style="color:#94a3b8">—</span>{% endif %}
+          </td>
+          <td class="batch-csv-cell">
+            {% if b.tools['select'] %}
+            <a class="csv-dl" href="{{ url_for('batch_stocks_csv', date=b.date) }}"
+               title="下载 {{ b.date }} 这批选股名单的代码和名称（CSV，Excel 可直接打开）">↓ 下载 CSV</a>
+            {% else %}
+            <span style="color:#94a3b8">—</span>
+            {% endif %}
           </td>
           {% for t in ORDER %}
           {% set run = b.tools[t] %}
@@ -258,7 +267,7 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="7"><div class="empty">还没有批次：先跑 <code>./run.py all</code>。</div></td></tr>
+        <tr><td colspan="8"><div class="empty">还没有批次：先跑 <code>./run.py all</code>。</div></td></tr>
         {% endfor %}
       </tbody>
     </table>

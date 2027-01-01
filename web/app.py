@@ -41,7 +41,9 @@
 """
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
 import os
 import re
 import sqlite3
@@ -1202,6 +1204,30 @@ def create_app(db_path: str | Path | None = None) -> Flask:
     def batches():
         """旧首页地址：保留兼容旧书签，统一跳到 `/`。"""
         return redirect(url_for("home"))
+
+    @app.route("/batch/<date>/stocks.csv")
+    def batch_stocks_csv(date):
+        """下载某批次的选股名单（代码 + 名称，CSV）。
+
+        文件带 UTF-8 BOM，Excel 双击打开中文不乱码；文件名带基准日。
+        只导该批「选股」主名单，不含扩展观察池；批次没有选股记录时 404。
+        """
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+            abort(404)
+        with conn() as c:
+            rows = db.batch_stocks(c, date)
+        if not rows:
+            abort(404)
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\r\n")
+        writer.writerow(["代码", "名称"])
+        for row in rows:
+            writer.writerow([row["symbol"], row["name"]])
+        resp = Response("\ufeff" + buf.getvalue(), mimetype="text/csv")
+        resp.headers["Content-Disposition"] = (
+            f'attachment; filename="stocks-{date}.csv"')
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.route("/trend")
     def trend_page():

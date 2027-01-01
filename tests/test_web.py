@@ -877,6 +877,33 @@ class TestBatches(WebCase):
         self.assertIn("全市场扫描", html)
         self.assertIn("5032 只", html)
 
+    def test_batch_csv_downloads_stock_codes_and_names(self):
+        """每个批次的「名单 CSV」列能下载这一批选股名单。"""
+        client = self.client()
+        html = client.get("/").get_data(as_text=True)
+        self.assertIn("名单 CSV", html)
+        self.assertIn('href="/batch/2026-11-13/stocks.csv"', html)
+        resp = client.get("/batch/2026-11-13/stocks.csv")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("text/csv", resp.headers["Content-Type"])
+        self.assertIn("attachment", resp.headers["Content-Disposition"])
+        self.assertIn("stocks-2026-11-13.csv",
+                      resp.headers["Content-Disposition"])
+        body = resp.get_data(as_text=True)
+        self.assertTrue(body.startswith("\ufeff"))
+        self.assertIn("代码,名称", body)
+        self.assertIn("sh600019,宝钢股份", body)
+
+    def test_batch_csv_missing_select_is_404(self):
+        """没有选股记录的批次不给 CSV，也不下载别的批次。"""
+        client = self.client(with_data=False)
+        results_db.save("quality", [{"symbol": "sz000001", "name": "平安银行"}],
+                        "2026-11-20", argv="test", db=self.db_path)
+        self.assertEqual(
+            client.get("/batch/2026-11-20/stocks.csv").status_code, 404)
+        self.assertEqual(
+            client.get("/batch/not-a-date/stocks.csv").status_code, 404)
+
     def test_missing_cell_shows_reason_and_command(self):
         """缺工具时不是只写「未跑」：给原因，并给可展开的补跑命令。"""
         client = self.client(with_data=False)

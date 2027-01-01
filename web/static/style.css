@@ -480,6 +480,14 @@ table.grid.batch td{vertical-align:top}
 table.grid .cellrun{display:block;text-decoration:none;color:inherit}
 table.grid .cellrun small{display:block;color:var(--muted);font-size:11px;font-weight:400}
 table.grid .cellrun:hover{color:#0f766e}
+/* 批次表「名单 CSV」列：下载这一批选股名单的代码 + 名称。
+   胶囊样式和已读/研究按钮同一套，但放在靠左的位置，不用横向滚到最后才找得到。 */
+.batch-csv-cell{white-space:nowrap}
+.csv-dl{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;
+  border:1px solid var(--line);border-radius:999px;background:#fff;
+  color:var(--teal);font-size:11.5px;line-height:1.7;white-space:nowrap;
+  transition:all .15s ease}
+.csv-dl:hover{border-color:#99f6e4;background:var(--ok-bg);text-decoration:none}
 /* 批次表最后一列：人工填的「这批显示的行业重点」。给足宽度，别让一句话
    在 80px 的格子里折成五行走不了。失焦自动保存，旁边那颗按钮是显式入口。 */
 .batch-note-cell{min-width:260px}

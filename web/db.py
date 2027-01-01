@@ -1306,6 +1306,21 @@ def batch_runs(conn, date: str) -> dict[str, dict]:
     return out
 
 
+def batch_stocks(conn, date: str) -> list[dict]:
+    """某批次「选股名单」的代码与名称（首页 CSV 下载用）。
+
+    取这一批 `select` 那一步的最新一次批量运行；没跑过选股就返回空列表。
+    只导主名单 `select_result`：扩展观察池（`select_watch_result`）不是
+    「这批股票」，也不参与下游工具与批次统计。
+    """
+    run = batch_runs(conn, date).get("select")
+    if not run:
+        return []
+    rows = rows_of(conn, "select", run["id"])
+    return sorted(({"symbol": r["symbol"], "name": r["name"] or ""}
+                   for r in rows), key=lambda r: r["symbol"])
+
+
 def recent_singles(conn, tool: str, limit: int = 4) -> list[dict]:
     """某个工具最近的**单只 / CSV**运行，给批次下拉条那组选项用。"""
     return recent_runs(conn, (tool,), limit=limit)

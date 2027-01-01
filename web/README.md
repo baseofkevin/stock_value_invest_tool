@@ -105,7 +105,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
    - 附图按 id 缓存（内容不变，删掉不复用 id）；列表徽标上的「N 图」来自
      `store.rows()` / `note_meta()` 的批量计数，正文和图都只在抽屉打开时按需取。
 
-## 页面地图（24 条路由）
+## 页面地图（25 条路由）
 
 | 路由 | 页面 | 数据来源 | 备注 |
 |---|---|---|---|
@@ -114,6 +114,7 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 | `/select` | 选股 | `select_result` + `select_watch_result` | 名单 + 行业分布 + 市值分布（名称可点进 `/stock/<代码>`）；名称后有「已读」开关（**市值 > 300 亿默认勾上**）；MA120 只做标签，扩展观察池单独列在页面下方 |
 | `/exclude` | — | 写 `results.db` 的 `excluded` / `excluded_keep` | 标记 / 取消一只票的已读（`?symbol=&on=1&back=`）；JSON 或 302 回原页 |
 | `/batch/note` | — | 写/读 `results.db.batch_note` | 首页批次表「这批显示的行业重点」：POST `{date, body}` 保存；非正式周五批次 404、超 5000 字符 413、`no-store` |
+| `/batch/<date>/stocks.csv` | — | 读 `results.db.select_result` | 下载该批次选股主名单（代码 + 名称）的 CSV；UTF-8 BOM、`attachment`、`no-store`；日期格式不对或该批没有选股记录 404；不含扩展观察池 |
 | `/researched` | — | 写/读 `results.db.researched` | `/growth` 与 `/review` 全表的「研究」标记：POST `{symbol, on}`；`on=0` 取消；代码不在 `shared.db.stock` 时 404 |
 | `/mvcap` | — | cookie `mv_cap` | 市值区间开关（`?on=1&lo=100&hi=200&back=`）；**跨模块生效**，默认上限 300 亿 |
 | `/cycle` | 周期 | `cycle_result` + `shared.db.finance` | 三个判断的分布 + 毛利率波动 × 弹性散点；额外挂合同负债限定语 |
@@ -272,7 +273,9 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
    **只列正式批次**（见上一节），试跑批次由 `run.py` 在看板启停时清掉；
    每个批次还多一列 **「全市场扫描」**（`b.scan_n`，取自该批选股的
    `select_result.pool_size`）——它回答“全市场有价股票剔掉金融/ST/退市后，
-   扫了多少只才选出这些”，与本批名单的 `n_ok` 不是一个数；缺选股记录时显示 `—`；
+  扫了多少只才选出这些”，与本批名单的 `n_ok` 不是一个数；缺选股记录时显示 `—`；
+   **「名单 CSV」**列给一个「下载 CSV」按钮，下载这一批选股主名单的
+   代码 + 名称（走 `/batch/<date>/stocks.csv`）；没选股记录的批次显示 `—`；
    2026-12-13 前的老批次这个数是**未剔金融/ST**的旧口径，不能和新批次直接比；
    原来的「完整度」「本批运行」两列 2026-12-12 删除——`n_tools/4` 与 `runs`
    仍在接口里，只是不再占表格两列；
