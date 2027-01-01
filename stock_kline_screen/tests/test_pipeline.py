@@ -6,7 +6,7 @@
     python3 -m stock_kline_screen.tests.test_pipeline
 
 `test_rules` 测规则层；这个文件测的是规则串起来之后的那条链：
-横截面 → 排除集 → K 线 → 裁决 → 次新复检 → 标注 → 写盘。
+横截面 → 排除集 → K 线 → 裁决 → profile 补取 → 标注 → 写盘。
 
 三类断言，每类都对应一次真实故障：
 
@@ -425,8 +425,7 @@ def test_pct_no_longer_gates() -> None:
     # 已删），再是 ③ 的 [0.5%, 20.5%] 区间（同一天删）。两处都删掉之后，
     # 它必须一路走到名单里——这正是「不误杀微涨启动」的验收点。
     hub._kline[flat] = bars_for(cal)
-    # 既然它现在真能入选，就得给它上市日和流通市值——否则会卡在闸 3 的次新判定
-    # 或 [6/6] 的换手计算上（那两道断言是真的会中止整跑的）。
+    # 既然它现在真能入选，就得给它流通市值——否则会卡在 [6/6] 的行情断言上。
     hub._profiles[flat] = {"symbol": flat, "list_date": "2010-01-01",
                            "industry": "机械设备", "is_financial": 0}
     hub._quotes[flat] = {"symbol": flat, "trade_date": S, "circ_mv": 1e10,
@@ -554,25 +553,32 @@ def test_ma120_label_and_watchlist() -> None:
     check("终端不再显示 MA20/60 列", "MA20/60" not in out)
 
 
-def test_new_stock_five_year_line() -> None:
-    section("闸 3 次新线：上市满 5 年（2026-12-24 由 3 年改 5 年）")
+def test_new_stock_line_removed() -> None:
+    section("「上市满 5 年」次新线已删除（2027-01-01）：上市 1 年也能入选")
     import datetime as dt
     hub, S, _ = make_market(mkdtemp())
-    four = (dt.date.fromisoformat(S) - dt.timedelta(days=4 * 365 + 2)).isoformat()
-    six = (dt.date.fromisoformat(S) - dt.timedelta(days=6 * 365)).isoformat()
-    young, old = "sh600006", "sh600007"
-    hub._profiles[young] = {"symbol": young, "list_date": four,
-                            "industry": "测试", "is_financial": 0}
-    hub._profiles[old] = {"symbol": old, "list_date": six,
-                          "industry": "测试", "is_financial": 0}
-    st = {"hub": hub, "hit": [{"code": young}, {"code": old}], "watch": [],
-          "S": S, "rej_raw": {}, "rej_code": {}}
-    P._check_new(st)
-    left = {x["code"] for x in st["hit"]}
-    check("上市 4 年 → 次新剔除", young not in left, str(left))
-    check("上市 6 年 → 保留", old in left, str(left))
-    why = st["rej_code"].get(young, ["", ""])[1]
-    check("剔除原因写的是未满 5 年", "未满5年" in why, why)
+    young = "sh600006"
+    cal = hub.cal.days
+    listed = (dt.date.fromisoformat(S) - dt.timedelta(days=365)).isoformat()
+    hub._kline[young] = bars_for(cal)
+    hub._profiles[young] = {"symbol": young, "name": "次新股",
+                            "list_date": listed, "industry": "测试",
+                            "is_financial": 0}
+    hub._quotes[young] = {"symbol": young, "trade_date": S, "circ_mv": 1e10,
+                          "total_mv": 2e10, "price": 10.5}
+    for d in cal[-5:]:
+        hub._scan[d].append({"date": d, "symbol": young, "name": "次新股",
+                             "close": 10.0, "pct_chg": 1.0})
+    st = {}
+    rc, out = run_quiet(hub, args(), st)
+    check("跑通", rc == 0, str(rc))
+    check("上市仅 1 年也进主名单",
+          young in {x["code"] for x in st["final"]},
+          str(st["rej_code"].get(young)))
+    check("不再记录次新剔除",
+          not any("次新" in k for k in st["rej_raw"]),
+          str(st["rej_raw"]))
+    check("终端不再打印次新复检", "次新复检" not in out, out[-400:])
 
 
 def main() -> int:
@@ -582,7 +588,7 @@ def main() -> int:
     test_financial_and_delisting_excluded()
     test_excluded_industries_by_default()
     test_pct_no_longer_gates()
-    test_new_stock_five_year_line()
+    test_new_stock_line_removed()
     test_depth_not_fatal()
     test_hard_fail_aborts()
     test_window_too_short()

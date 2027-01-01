@@ -65,7 +65,7 @@ MIN_LISTED_YEARS = 5.0
 
 按**报告期末**算，不看今天是几号：同一季重跑时结果不随运行日期漂移。基准日
 = 报告期末 − `int(N × 365.25)` 天；`list_date <= 基准日` 才算满，边界口径与
-`stock_kline_screen` 的 `NEW_STOCK_YEARS` 一致。
+`stock_kline_screen` 曾经使用的 `NEW_STOCK_YEARS` 一致（该模块的次新线已删除）。
 
 缺失怎么办：`stock.list_date` 缺失 → `listing_unknown`（不入选），和市值缺数
 一样单列，不并入「不过」。CLI 在腾讯源（auto / westock）下会先对这些候选

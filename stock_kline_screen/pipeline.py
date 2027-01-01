@@ -7,7 +7,6 @@
 | 日历 | `trade-calendar`，4 年 | `hub.cal`（12 年，深交所权威腿） |
 | 横截面 | 逐日 `screen condition`（服务端按规则筛） | `hub.scan_many`（**全市场**，不再做涨幅预筛，见 `_load_cross`） |
 | ST | 服务端 `risk_st` 标签 | `scan` 行里的 `name` 含 "ST" |
-| 次新 | 服务端四桶标签并集 | `stock.list_date`（profile 域，**惰性**：只查裁决后的幸存者） |
 | 日 K | 自管缓存 + 批量重试 + 二分 | `hub.ensure_many("kline", ...)`（配额/退避/覆盖全归 hub） |
 | 行情/市值 | `quote --date` + `screen NegotiableMV` | `hub.ensure_many("quote", ...)`（当期一份） |
 | 财务 | `data_finance` 三表 | **不取**（2026-12-04 起）：原先只喂「毛利率改善」一列，而那一列不参与取舍 |
@@ -20,7 +19,6 @@
 
 from __future__ import annotations
 
-import datetime as dt
 import os
 import sys
 import time
@@ -32,7 +30,7 @@ from stock_data_fetch.need import want
 
 from . import stage_gap
 from .params import (C3_RATIO, DD_GAP, DEEPEN_WINDOW, EXCLUDE_INDUSTRIES, KLINE_BARS,
-                     KLINE_MIN_BARS, NEW_STOCK_YEARS)
+                     KLINE_MIN_BARS)
 from .deepen import deepen
 from .rules import find_start, judge, old_rule_failed, reason_cat
 from .output import print_summary
@@ -88,7 +86,7 @@ def run(a, hub, *, into: dict | None = None) -> int:
     _exclude_ineligible(st)
     _load_kline(st)
     _select(st)
-    _check_new(st)
+    _load_profiles(st)
     _enrich_market(st)
     _annotate_industry(st)
     _write(st)
@@ -411,9 +409,8 @@ def _select(st) -> None:
             rej_raw[why0] = rej_raw.get(why0, 0) + 1
             rej_code[c] = ["FS", why0]
             continue
-        # 次新集合先传空：list_date 要等幸存者出来才批量取（见 _check_new）。
         # ⑧ 的参数从这里一次性传进去，judge 内部不再读全局常量。
-        ok, why = judge(det, km[c], S, a.n, cross_by_day, st_by_day, {},
+        ok, why = judge(det, km[c], S, a.n, cross_by_day, st_by_day,
                         a.ma60_gap, C3_RATIO,
                         (a.dd_max, a.dd_lr, a.dd_months, DD_GAP))
         if ok:
@@ -424,7 +421,7 @@ def _select(st) -> None:
             # 不改变主名单、不参与计数断言，也不影响下游工具。
             if old_rule_failed(why):
                 okw, _why_w = judge(
-                    det, km[c], S, a.n, cross_by_day, st_by_day, {},
+                    det, km[c], S, a.n, cross_by_day, st_by_day,
                     a.ma60_gap, C3_RATIO,
                     (a.dd_max, a.dd_lr, a.dd_months, DD_GAP),
                     old_rule=False, new_rule=True)
@@ -436,55 +433,29 @@ def _select(st) -> None:
                "rej_code": rej_code, "rej": {}})
 
 
-# ---------------------------------------------------------------- 5b 次新复检
+# ---------------------------------------------------------------- 5b profile 补取
 
-def _check_new(st) -> None:
-    """对裁决幸存者批量取 profile，用 `list_date` 判次新（上市不足 5 年）。
+def _load_profiles(st) -> None:
+    """对裁决幸存者批量取 profile，供下一步的行业标注使用。
 
-    原版的四桶标签（5 天/3 月/1 年/3 年）并集就是「未满 3 年」；2026-12-24
-    把门槛改成 5 年后，四桶标签已不够用，改用精确到日的 `list_date`。
-    `list_date` 是静态事实，d* 日与 S 日用同一判定（5 年边界跨 5 天窗口的
-    概率可忽略——真跨了，按日标签也会把两边判成不同结果，未必更对）。
-
-    profile 取回来顺便给下一步用：`industry`（行业标注），一份两用。
+    2027-01-01 起不再用 `list_date` 判次新（「上市满 5 年」门槛已删除），
+    这里只取数、不淘汰任何票。`list_date` 仍可能在 profile 里，但流水线不再读它。
     2026-12-04 起不再需要 `is_financial`——`finance` 域连同「毛利率改善」
     标注一起从这条流水线里删掉了（见 `_save_results` 的说明）。
     """
-    hub, hit, watch, S = (st["hub"], st["hit"], st.get("watch", []), st["S"])
+    hub, hit, watch = st["hub"], st["hit"], st.get("watch", [])
     st["profile"] = {}
     if not hit and not watch:
         return
-    print(f"      次新复检：对 {len(hit) + len(watch)} 只幸存者取 profile ...", flush=True)
+    print(f"      profile 补取：对 {len(hit) + len(watch)} 只幸存者取数 ...", flush=True)
     batch = hub.ensure_many("profile", [x["code"] for x in hit + watch],
                             want.profile())
     profile = {sym: r.rows[0] for sym, r in batch.ok.items() if r.rows}
     if batch.failed:
         print(f"      ⚠️ {len(batch.failed)} 只 profile 取数失败"
-              f"（次新/行业/金融判定按「未知」处理）："
+              f"（行业按「未分类」处理）："
               f"{', '.join(sorted(batch.failed)[:8])}")
     st["profile"] = profile
-
-    cutoff_new = (dt.date.fromisoformat(S)
-                  - dt.timedelta(days=int(NEW_STOCK_YEARS * 365.25))).isoformat()
-    def is_new(x):
-        p = profile.get(x["code"])
-        listed = (p or {}).get("list_date")
-        return bool(listed and listed > cutoff_new)
-
-    drop = [x for x in hit if is_new(x)]
-    drop_watch = [x for x in watch if is_new(x)]
-    for x in drop:
-        why = f"⑤ 次新（{profile[x['code']]['list_date']} 上市，未满{NEW_STOCK_YEARS:g}年）"
-        st["rej_raw"][why] = st["rej_raw"].get(why, 0) + 1
-        st["rej_code"][x["code"]] = ["JD", why]
-    st["hit"] = [x for x in hit if x not in drop]
-    # 观察池的次新票直接从观察池拿掉即可：它们本来已经被旧规则记进
-    # rej_code，不能再往主名单的剔除账里加一行，否则计数断言会重复。
-    st["watch"] = [x for x in watch if x not in drop_watch]
-    if drop:
-        print(f"      次新剔除 {len(drop)} 只")
-    if drop_watch:
-        print(f"      扩展观察池次新剔除 {len(drop_watch)} 只")
 
 
 # ---------------------------------------------------------------- 6 行情

@@ -118,7 +118,7 @@ def listing_gate(list_date: str | None, asof: str) -> dict:
 
     `asof` 是报告期末（不是运行当天）：同一季重跑，结果不随日期漂移。
     基准日 = `asof - int(N × 365.25)` 天，`list_date <= 基准日` 才算满——
-    与 `stock_kline_screen.params.NEW_STOCK_YEARS` 的边界口径一致。
+    与 `stock_kline_screen` 曾经使用的上市年限边界口径一致（该模块的次新线已删除）。
     缺失 / 脏日期单列 `listing_unknown`，不当成"刚上市"也不当成"满 5 年"。
     """
     listed = _day(list_date)

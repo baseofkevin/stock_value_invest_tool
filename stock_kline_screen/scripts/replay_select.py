@@ -13,20 +13,13 @@ profile / 行情，还要写 `results.db`。而调阈值时真正要做的是—
 | 启动日 | `rules.find_start()`（直接复用真函数） | 同 |
 | 闸门 | `rules.judge()`（直接复用真函数） | 同 |
 | ⑧ 四元组 | 命令行给 `(r_max, lr_max, months, gap)`，**不读全局常量** | CLI 参数 → 同一组 |
-| 次新复检 | `stock.list_date`，取不到按"未知不剔" | `profile.list_date`，取数失败同样按"未知不剔" |
 
-**已知偏差（两个）**：
-
-1. 本脚本的次新判定只用本地 `stock` 表里已有的 `list_date`（目前覆盖约 485 只），
-   真实 pipeline 是联网取全部幸存者的 `profile`。所以本脚本可能**漏剔少数次新股、
-   名单略偏大**。要消掉这个偏差：
-
-       python3 -m stock_kline_screen.scripts.replay_select --profile-refresh
-
-2. 离线重放没有巨潮简称清单，ST/退市只能按 `scan.name` 判；而库里名称不带
+**已知偏差**：离线重放没有巨潮简称清单，ST/退市只能按 `scan.name` 判；而库里名称不带
    ST 前缀（2026-12-11 核实），所以本脚本可能**放进少量 ST/退市票**。
    线上 pipeline 走 `hub.official_names()`，不会漏。金融股不受这条影响——
    `stock.is_financial` / `industry` / 名称都在本地表里，与线上同口径。
+
+2027-01-01 删除「上市满 5 年」次新线后，本脚本也不再做 `list_date` 判定。
 
 **校验锚点**：2026-11-27 用现行参数（250 日 / 0.70 / 1.30）重放出的名单，
 与 `results.db` 里 run_id=62 的 71 只**逐只一致**（交集 71 / 新增 0 / 流失 0）。
@@ -45,7 +38,6 @@ profile / 行情，还要写 `results.db`。而调阈值时真正要做的是—
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import json
 import sqlite3
 import sys
@@ -57,7 +49,7 @@ from stock_data_fetch import results as results_db
 from stock_data_fetch import universe as U
 
 from ..params import (C3_RATIO, DD_GAP, EXCLUDE_INDUSTRIES, KLINE_BARS,
-                      MA60_GAP, MIN_HISTORY, NEW_STOCK_YEARS)
+                      MA60_GAP, MIN_HISTORY)
 from ..rules import find_start, judge
 
 DEFAULT_CONFIGS = "0.60/1.50/24,0.55/1.50/36,0.55/1.80/36," \
@@ -189,8 +181,6 @@ def main(argv=None) -> int:
                     help="新鲜度窗口，与 CLI 的 --n 同义（默认 4，候选池 = 5 天并集）")
     ap.add_argument("--configs", default=DEFAULT_CONFIGS,
                     help="阈值组合，格式 r_max/lr_max/months，逗号分隔")
-    ap.add_argument("--profile-refresh", action="store_true",
-                    help="联网补幸存者的 profile（消掉次新判定偏差，会发网络请求）")
     ap.add_argument("--exclude-industry", action="append", default=None,
                     metavar="行业",
                     help="池前排除该行业，可重复；不传用默认 "
@@ -263,27 +253,16 @@ def main(argv=None) -> int:
         dets[c] = (det, bars)
     print(f"过 find_start {len(dets)} 只", flush=True)
 
-    # 次新判定：本地 list_date。取不到按"未知不剔"（与 pipeline 的失败处理一致）
-    listed = {s: ld for s, ld in con.execute(
-        "SELECT symbol,list_date FROM stock WHERE list_date IS NOT NULL AND list_date!=''")}
     con.close()
-    cutoff = (dt.date.fromisoformat(S)
-              - dt.timedelta(days=int(NEW_STOCK_YEARS * 365.25))).isoformat()
-
-    profile: dict[str, dict] = {}
-    if a.profile_refresh:
-        from stock_data_fetch.hub import preflight
-        from stock_data_fetch.need import want
-        print("联网补 profile（次新判定用完整 list_date）...", flush=True)
 
     baseline, run_id = _baseline_run(S, None)
     base_set = set(baseline)
 
     print()
-    print("=" * 104)
+    print("=" * 96)
     print(f"{'配置 (r/lr/月)':<20}{'进⑧前':>8}{'⑧剔':>7}{'⑧过':>7}"
-          f"{'次新剔':>8}{'最终名单':>9}{'与基线交集':>11}{'新增':>7}{'流失':>7}")
-    print("=" * 104)
+          f"{'最终名单':>9}{'与基线交集':>11}{'新增':>7}{'流失':>7}")
+    print("=" * 96)
     out: dict[str, list[str]] = {}
     for r_max, lr_max, months in configs:
         label = f"{r_max:g}/{lr_max:g}/{months}"
@@ -291,31 +270,22 @@ def main(argv=None) -> int:
         hit: list[str] = []
         rej: Counter = Counter()
         for c, (det, bars) in dets.items():
-            ok0, _ = judge(det, bars, S, a.n, cross_by_day, st_by_day, {},
+            ok0, _ = judge(det, bars, S, a.n, cross_by_day, st_by_day,
                            MA60_GAP, C3_RATIO, None)
             if not ok0:
                 continue
             pre += 1
-            ok, why = judge(det, bars, S, a.n, cross_by_day, st_by_day, {},
+            ok, why = judge(det, bars, S, a.n, cross_by_day, st_by_day,
                             MA60_GAP, C3_RATIO, (r_max, lr_max, months, DD_GAP))
             if ok:
                 hit.append(c)
             else:
                 rej[why.split("（")[0].split("(")[0][:18]] += 1
-        if a.profile_refresh and hit:
-            hub = preflight()
-            try:
-                batch = hub.ensure_many("profile", hit, want.profile())
-                profile = {s: r.rows[0] for s, r in batch.ok.items() if r.rows}
-            finally:
-                hub.close()
-        drop = [c for c in hit
-                if (profile.get(c, {}).get("list_date") or listed.get(c) or "") > cutoff]
-        final = [c for c in hit if c not in set(drop)]
+        final = list(hit)
         fs = set(final)
         out[label] = final
         inter = len(fs & base_set) if base_set else 0
-        print(f"{label:<20}{pre:>8}{pre - len(hit):>7}{len(hit):>7}{len(drop):>8}"
+        print(f"{label:<20}{pre:>8}{pre - len(hit):>7}{len(hit):>7}"
               f"{len(final):>9}{inter:>11}"
               f"{(len(fs - base_set) if base_set else 0):>7}"
               f"{(len(base_set - fs) if base_set else 0):>7}")

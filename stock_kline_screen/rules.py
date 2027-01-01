@@ -24,14 +24,15 @@
 
 2026-12-21 起 `find_start` 额外计算 MA120 趋势标签（`ma120_slope` / `ma120_ok`），
 `judge` 默认主名单行为不变；它只用于输出标签和扩展观察池（README §7）。
+
+2027-01-01 删除 ⑤ 的次新判定：不再按上市年限剔除，`judge` 只保留 ST 检查。
 """
 
 from __future__ import annotations
 
 import re
 
-from .params import (MA120_LOOKBACK, MA120_TOL, MIN_HISTORY,
-                     NEW_STOCK_YEARS)
+from .params import MA120_LOOKBACK, MA120_TOL, MIN_HISTORY
 
 
 def fnum(v):
@@ -163,11 +164,11 @@ def dd_gate(det, bars, r_max, lr_max, months, gap):
     return True, ""
 
 
-def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
+def judge(det, bars, S, N, cross_by_day, st_by_day,
           gap, c3, dd=None, *, old_rule=True, new_rule=False):
     """逐条裁决。返回 (是否入选, 剔除原因)。
 
-    现存四条：⑦ 新鲜度 → ④ 均线结构 → ⑤ ST/次新 → ⑧ 底部位置。
+    现存四条：⑦ 新鲜度 → ④ 均线结构 → ⑤ ST → ⑧ 底部位置。
     ② 放量已于 2026-12-30 删除（量能倍数仍计算并展示，但不再参与裁决）；
     ③ 只剩数据完整性兜底（启动日查得到横截面行），⑥ 已于 2026-12-03 删除
     （定义性条件，恒不触发）。④ 的 MA20 三日斜率已于 2026-12-03 删除
@@ -218,14 +219,10 @@ def judge(det, bars, S, N, cross_by_day, st_by_day, new_by_day,
         return False, f"④ 启动日 距MA60 ≥ {gap}"
     if c in st_by_day.get(d0, set()):
         return False, "⑤ ST"
-    if c in new_by_day.get(d0, set()):
-        return False, f"⑤ 次新（未满{NEW_STOCK_YEARS:g}年）"
-    # d* 当天不是 ST/次新，不代表 S 日也不是。S 一定在 need 里，
+    # d* 当天不是 ST，不代表 S 日也不是。S 一定在 need 里，
     # 这两个集合已取到，复检成本为零；否则「d* 之后被 ST」的股票仍会入选。
     if c in st_by_day.get(S, set()):
         return False, "⑤ S日 ST"
-    if c in new_by_day.get(S, set()):
-        return False, f"⑤ S日 次新（未满{NEW_STOCK_YEARS:g}年）"
     # ⑥「启动后未跌破 MA20」已于 2026-12-03 删除。它在数学上恒不触发：
     # `find_start` 的 d* 就是「从 S 往回数、连续站在 MA20 上方那一段的起点」，
     # 因此 [ci, i] 每天都必然满足 close > MA20，那个循环永远走不到 return。
@@ -272,7 +269,6 @@ _LABELS = (
     ("⑦ 距启动", "⑦ 启动日距今天数超过 N（--n，默认 4）"),
     ("④ 启动日 MA20 < MA60", "④ 启动日 MA20 低于 MA60 的要求倍数"),
     ("④ 启动日 距MA60", "④ 启动日已高于 MA60 允许上限"),
-    ("⑤ 次新", f"⑤ 次新（上市不满 {NEW_STOCK_YEARS:g} 年）"),
     ("⑧ 距", "⑧ 距窗口最高收盘跌幅不足（--dd-max）"),
     ("⑧ 已离", "⑧ 已离窗口最低收盘过远（--dd-lr）"),
     ("⑧ 疑似除权", "⑧ 疑似除权，raw 价格不可比"),
