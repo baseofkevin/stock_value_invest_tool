@@ -231,7 +231,7 @@ function rowPredicate() {
   return tr => rowInMcap(tr, filter.bin);
 }
 
-function applyFilter() {
+function applyFilter(resetScroll = true) {
   const pred = rowPredicate();
   let n = 0;
   for (const tr of tableRows) {
@@ -242,7 +242,7 @@ function applyFilter() {
   }
   emptyRow.hidden = n > 0;
   countEl.textContent = n + ' 只';
-  if (scrollBox) scrollBox.scrollTop = 0;
+  if (scrollBox && resetScroll) scrollBox.scrollTop = 0;
   countNote();
   return n;
 }
@@ -376,7 +376,8 @@ async function toggleExclude(box) {
     tr.classList.toggle('excluded', on);
     computeData();
     buildCharts();
-    const n = applyFilter();
+    /* 勾/取消已读只是改这一行状态，不能把列表滚回开头。 */
+    const n = applyFilter(false);
     paintIndustry();
     paintMcap();
     if (filter) showFilter(`${filterLabelText()}；命中 ${n} / ${activeRows().length} 只`);
