@@ -365,7 +365,10 @@ def add_excluded_industry_stocks(hub, S: str) -> dict[str, str]:
     for sym, industry in (("sz000513", "医药生物"),
                           ("sz000610", "休闲、生活及专业服务"),
                           ("sz000611", "商贸零售"),
-                          ("sz000612", "房地产")):
+                          ("sz000612", "房地产"),
+                          ("sz000613", "传媒"),
+                          ("sz000614", "交通运输"),
+                          ("sz000615", "公用事业")):
         out[industry] = sym
         hub._kline[sym] = bars_for(hub.cal.days)
         hub._profiles[sym] = {"symbol": sym, "name": "行业好票",
@@ -380,18 +383,18 @@ def add_excluded_industry_stocks(hub, S: str) -> dict[str, str]:
 
 
 def test_excluded_industries_by_default() -> None:
-    section("排除集：默认排除医药/休闲生活/商贸零售/房地产（2026-12-31）")
+    section("排除集：默认排除医药/休闲生活/商贸零售/房地产/传媒/交通运输/公用事业（2027-01-01）")
     hub, S, _ = make_market(mkdtemp())
     stocks = add_excluded_industry_stocks(hub, S)
 
     st = {}
     rc, out = run_quiet(hub, args(), st)
     check("跑通", rc == 0, str(rc))
-    check("四个行业都没进候选池", not (set(stocks.values()) & set(st["pool"])),
+    check("七个行业都没进候选池", not (set(stocks.values()) & set(st["pool"])),
           str(sorted(set(stocks.values()) & set(st["pool"]))))
-    check("池前剔除记了行业 4 只", st["prefilter"].get("industry") == 4,
+    check("池前剔除记了行业 7 只", st["prefilter"].get("industry") == 7,
           str(st["prefilter"]))
-    check("四个行业都没进入 K 线阶段",
+    check("七个行业都没进入 K 线阶段",
           not (set(stocks.values()) & set(st.get("km", {}))),
           str(sorted(set(stocks.values()) & set(st.get("km", {})))))
     check("终端写明行业剔除",
@@ -403,7 +406,7 @@ def test_excluded_industries_by_default() -> None:
     st2 = {}
     rc2, _ = run_quiet(hub, a, st2)
     check("传空串后关闭行业排除（跑通）", rc2 == 0, str(rc2))
-    check("关闭后四个行业回到候选池", set(stocks.values()) <= set(st2["pool"]),
+    check("关闭后七个行业回到候选池", set(stocks.values()) <= set(st2["pool"]),
           str(sorted(set(stocks.values()) - set(st2["pool"]))))
     check("关闭后不再记行业剔除", "industry" not in st2["prefilter"],
           str(st2["prefilter"]))
@@ -425,7 +428,7 @@ def test_pct_no_longer_gates() -> None:
     # 既然它现在真能入选，就得给它上市日和流通市值——否则会卡在闸 3 的次新判定
     # 或 [6/6] 的换手计算上（那两道断言是真的会中止整跑的）。
     hub._profiles[flat] = {"symbol": flat, "list_date": "2010-01-01",
-                           "industry": "公用事业", "is_financial": 0}
+                           "industry": "机械设备", "is_financial": 0}
     hub._quotes[flat] = {"symbol": flat, "trade_date": S, "circ_mv": 1e10,
                          "total_mv": 2e10, "price": 10.5}
     for d in cal[-5:]:

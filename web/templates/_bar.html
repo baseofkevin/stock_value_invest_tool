@@ -49,17 +49,15 @@
   <a class="pick-latest" href="{{ request.path }}?latest=1"
      title="清除记住的批次，之后各模块默认都看最新一批">回到最新批次</a>
   {% endif %}
-  {# 排除名单是全局的（写在 results.db 里，换浏览器也还在），四个工具页和
-     综合评估都按它滤行，所以得说一声"少了几只"——不说，名单凭空少两行
-     只会被当成数据丢了。这里只数**本页名单里真有**的票（`_effective_excluded`
-     已按 rows 过滤）：历史批次里勾过、但不在本批的票属于别的批次，不在本页
-     显示，否则会让人以为本批多出一只。恢复仍按该票所在的批次去选股页取消。
-     `/extreme` 不算：它是全市场价格，排除只管"名单"，那里一只都不藏。 #}
+  {# 已读名单是全局的（写在 results.db 里，换浏览器也还在），页面照常显示这些票、
+     只是灰显 + 两道白线；这里说一声"已读几只"以及去哪取消。只数**本页名单里真有**
+     的票：历史批次里勾过、但不在本批的票属于别的批次，不在本页显示。
+     `/extreme` 不算：它是全市场价格，已读只管"名单"，那里一只都不藏。 #}
   {% if excluded and request.path != '/extreme' %}
   <span class="pick-meta pick-mv pick-excl">
-    <span class="chip muted">已排除 {{ excluded|length }} 只</span>
+    <span class="chip muted">已读 {{ excluded|length }} 只</span>
     {% if request.path != '/select' %}
-    <a class="pick-mv-off" href="{{ url_for('select') }}">去选股页取消</a>
+    <a class="pick-mv-off" href="{{ url_for('select') }}">去选股页取消已读</a>
     {% endif %}
   </span>
   {% endif %}

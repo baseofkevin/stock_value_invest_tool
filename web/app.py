@@ -841,15 +841,11 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         return out
 
     def _drop_excluded(rows, caps=None) -> tuple[list[dict], int]:
-        """滤掉被排除的票，返回 `(留下的行, 滤掉几只)`。
+        """滤掉已读的票，返回 `(留下的行, 滤掉几只)`。
 
-        **`/select` 不走这里**：那一页要留着灰色的行——勾选框只在选股页上有，
-        行没了就再也取消不了（用户要的是"变灰"，不是"消失"）。
-        其它页面（周期 / 质量 / 综合评估）直接不显示。
-
-        排除 = 人工勾的（`excluded`）+ 市值 > 300 亿默认排除的（除非在
-        `excluded_keep` 里）。只在这一层生效，不回写任何 `*_result` 表：
-        取消排除后票原样回来，工具算的结论一条都没动过。
+        现在没有页面走这里了：选股页和周期 / 质量 / 估值 / 评估都把已读的票
+        留在列表里（灰显 + 白线），不再整行藏掉。保留函数是为了别处（或将来）
+        仍需"完全不显示"时有个现成的口径，别再各写一遍。
         """
         rows = list(rows or [])
         excl = _effective_excluded(rows, caps)
@@ -870,17 +866,12 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             caps = _caps_for(rows)
             mv = _mv_range()
             rows, hidden = _mv_split(rows, mv, caps)
-            # 选股页留着被排除的票（灰显、可取消），其余工具页直接滤掉。
-            # 两边的计数口径要一致：选股页标题里的"N 只"只数在册的，
-            # 所以这里先算一份"本名单里被排除了几只"交给模板——
-            # 让 JS 加载完再改数字，会先闪一下 35 再变 32。
+            # 已读的票留在列表里（灰显、一道白线），选股页的图表/计数仍不算它们。
+            # 先算一份"本名单里已读几只"交给模板——让 JS 加载完再改数字，
+            # 会先闪一下 35 再变 32。
             excluded = _effective_excluded(rows, caps)
-            if tool == "select":
-                excl_hidden = sum(1 for r in rows
-                                  if r.get("symbol") in excluded)
-            else:
-                rows, _ = _drop_excluded(rows, caps)
-                excl_hidden = 0
+            excl_hidden = sum(1 for r in rows
+                              if r.get("symbol") in excluded)
             return render_template(
                 template, rows=rows, meta=meta, watch_rows=watch_rows,
                 batches=db.batches(c), cur_date=date,
@@ -963,11 +954,9 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             caps = _caps_for(rows)
             mv = _mv_range()
             rows, hidden = _mv_split(rows, mv, caps)
-            # 排除要在 `review.build()` **之前**滤：赔率分、优先研究/待补数据
-            # 那几个计数都是按 `rows` 现算的，滤晚了会出现"名单里没有这只票，
-            # 标题却把它算进去"的错位。
+            # 已读的票仍留在全表里（灰显 + 白线），`review.build()` 照常算它们，
+            # 不再提前滤掉。
             excluded = _effective_excluded(rows, caps)
-            rows, _ = _drop_excluded(rows, caps)
             # 「基本面底」不能读估值入库时那份 detail：删观察项、改组状态后它会过期，
             # 悬停里还会出现已经删掉的旧行。这里用 report_src 按当前代码批量重算；
             # 没有 report_src 的老行才退回 detail 里的快照。
@@ -1041,17 +1030,15 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             period, app.config["DB_PATH"])
         marks = db.researched_map(app.config["DB_PATH"])
         # 名字能不能点：同一只票在评估全表（含历史批次）里出现过才给链接。
-        # 排除名单是全局的，评估页会滤掉；这里跟着滤，免得点过去找不到行。
+        # 已读的票仍显示在评估全表里，所以不用再按排除名单藏链接。
         try:
             review_dates = db.latest_review_dates(
                 [r["symbol"] for r in rows], app.config["DB_PATH"])
         except Exception:                          # noqa: BLE001 - 链接是附加功能
             review_dates = {}
-        excl = getattr(g, "excluded", None) or {}
         for r in rows:
             r["researched"] = r["symbol"] in marks
-            r["review_date"] = (None if r["symbol"] in excl
-                                else review_dates.get(r["symbol"]))
+            r["review_date"] = review_dates.get(r["symbol"])
         researched_count = sum(1 for r in rows if r["researched"])
         return render_template("growth.html", seasons=seasons, period=period,
                                stat=stat, rows=rows,
@@ -1370,8 +1357,8 @@ def create_app(db_path: str | Path | None = None) -> Flask:
         except (ValueError, sqlite3.Error, OSError) as exc:
             if wants_json:
                 return jsonify({"ok": False,
-                                "error": f"写排除名单失败：{exc}"}), 500
-            abort(500, description=f"写排除名单失败：{exc}")
+                                "error": f"写已读名单失败：{exc}"}), 500
+            abort(500, description=f"写已读名单失败：{exc}")
         if wants_json:
             return jsonify({"ok": True, "symbol": symbol, "on": on,
                             "n": len(rows)})
@@ -1461,7 +1448,6 @@ def create_app(db_path: str | Path | None = None) -> Flask:
             mv = _mv_range()
             rows, hidden = _mv_split(rows, mv, caps)
             excluded = _effective_excluded(rows, caps)
-            rows, _ = _drop_excluded(rows, caps)
             cl = review_load.contract_liability([r["symbol"] for r in rows]) if rows else {}
             for r in rows:
                 r["demand"] = _demand_suffix(r.get("position_label"),

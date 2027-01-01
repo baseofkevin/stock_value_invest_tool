@@ -208,7 +208,7 @@
       <tbody>
         {% for r in review.rows %}
         {% set tp = tips.review(r, review.cut, review.score_max) %}
-        <tr class="stock-row{{ ' dim' if r.tier == 'nodata' else '' }}"
+        <tr class="stock-row{{ ' dim' if r.tier == 'nodata' else '' }}{{ ' excluded' if r.symbol in excluded }}"
             data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
             data-period="{{ r.note_period or '' }}"
             data-tier="{{ r.tier }}">

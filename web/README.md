@@ -2,8 +2,8 @@
 
 把 `results.db` 渲染成一组页面：批次总览、四个工具的结论页、综合评估、超级成长、
 冷热极点、A股大势历史、个股合并页。**只读**——工具照旧把结果写进去，刷新页面即最新；
-唯一的写是**人在页面上产生的**东西：`excluded`（排除名单）与 `excluded_keep`
-（手动取消默认排除的记录）、`growth_note`（读财报的笔记）、`growth_note_image`
+唯一的写是**人在页面上产生的**东西：`excluded`（已读名单）与 `excluded_keep`
+（手动取消默认已读的记录）、`growth_note`（读财报的笔记）、`growth_note_image`
 （笔记里贴的财报截图，BLOB）、`batch_note`（每批的行业重点）与 `researched`
 （已研究标记），都不落盘就白写了。
 
@@ -42,19 +42,19 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 `/batch/note` 与 `/researched`。** 都是"不落地就没了"的人工内容，重跑工具算不出来
 （`/exclude` 会写 `excluded` / `excluded_keep` 两张表，见下）：
 
-1. **`/exclude`**：选股页的「排除」要把票记下来，`results.db` 里有 `excluded`
+1. **`/exclude`**：选股页的「已读」要把票记下来，`results.db` 里有 `excluded`
    （`symbol` 主键 + `name` + `created_at`）和它的反向记录 `excluded_keep`
-   （用户手动取消默认排除的票，同结构）：
+   （用户手动取消默认已读的票，同结构）：
 
 - 写只走 `connect_rw()`：一次 UPSERT / DELETE，写完立刻关。WAL 下写不挡读，
   工具那边该写还写。
 - 四张 `*_result` 表、`run`、`price` 一行都不碰；`summary()` / `counts()`
   也不看这张表——排队/统计口径保持"工具算出多少只就是多少只"。
 - 表不存在（老库、从没排过）时读的一侧按空处理，页面照常开；
-  建表发生在第一次点「排除」的时候。
-- **市值 > 300 亿的票默认按排除处理**（阈值复用评估包 `BUY_MCAP_MAX`）：
-  选股页默认勾上「排除」，周期 / 质量 / 估值 / 评估同样不显示它们。用户手动
-  取消勾选时，票会记进 `excluded_keep`——刷新、换浏览器都保持"不排除"；
+  建表发生在第一次点「已读」的时候。
+- **市值 > 300 亿的票默认按已读处理**（阈值复用评估包 `BUY_MCAP_MAX`）：
+  选股页默认勾上「已读」，周期 / 质量 / 估值 / 评估里也同样灰显 + 两道白线。用户手动
+  取消勾选时，票会记进 `excluded_keep`——刷新、换浏览器都保持"未读"；
   再次勾上则删掉这条记录。
 
 2. **`/growth/note`**（2026-12-11 加）：读财报的笔记。**SQL 不在 `db.py`，
@@ -111,8 +111,8 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 |---|---|---|---|
 | `/` | **首页** | `run` + 四张结果表 + `market_regime` + `shared.db.market_temp_week` | 全流程总览 + 每周五那批票四步齐不齐 + 顶部 A股大势横幅（三路 + 温度共四张卡） |
 | `/batches` | — | — | `redirect` 到 `/`（保留只为旧书签） |
-| `/select` | 选股 | `select_result` + `select_watch_result` | 名单 + 行业分布 + 市值分布（名称可点进 `/stock/<代码>`）；名称后有「排除」开关（**市值 > 300 亿默认勾上**）；MA120 只做标签，扩展观察池单独列在页面下方 |
-| `/exclude` | — | 写 `results.db` 的 `excluded` / `excluded_keep` | 排除 / 恢复一只票（`?symbol=&on=1&back=`）；JSON 或 302 回原页 |
+| `/select` | 选股 | `select_result` + `select_watch_result` | 名单 + 行业分布 + 市值分布（名称可点进 `/stock/<代码>`）；名称后有「已读」开关（**市值 > 300 亿默认勾上**）；MA120 只做标签，扩展观察池单独列在页面下方 |
+| `/exclude` | — | 写 `results.db` 的 `excluded` / `excluded_keep` | 标记 / 取消一只票的已读（`?symbol=&on=1&back=`）；JSON 或 302 回原页 |
 | `/batch/note` | — | 写/读 `results.db.batch_note` | 首页批次表「这批显示的行业重点」：POST `{date, body}` 保存；非正式周五批次 404、超 5000 字符 413、`no-store` |
 | `/researched` | — | 写/读 `results.db.researched` | `/growth` 与 `/review` 全表的「研究」标记：POST `{symbol, on}`；`on=0` 取消；代码不在 `shared.db.stock` 时 404 |
 | `/mvcap` | — | cookie `mv_cap` | 市值区间开关（`?on=1&lo=100&hi=200&back=`）；**跨模块生效**，默认上限 300 亿 |
@@ -410,24 +410,25 @@ Jinja 直接吐 HTML，Chart.js 只负责画那几张图（`static/chart.umd.min
 > 页面只用到 `n`（由 `price` 行数兜底），所以当时没有症状，属于"结构承诺了、实现没给"。
 > `TestExtremePage.test_dates_union_reads_both_libraries` 守着这条。
 
-### `/select` 的「排除」（唯一会写库的开关）
+### `/select` 的「已读」（唯一会写库的开关）
 
-名称后面那颗小方块。勾上 → `POST /exclude` → 写 `excluded` 表 → 本页灰显、
-其余页面不显示；取消勾选立刻恢复。**市值 > 300 亿的票默认就是勾上的**，
+名称后面那颗小方块。勾上 → `POST /exclude` → 写 `excluded` 表 → 本页及
+周期 / 质量 / 估值 / 评估都**仍然显示**这只票，只是整行灰显、并划两道白线；
+取消勾选立刻恢复。**市值 > 300 亿的票默认就是勾上的**，
 手动取消后写 `excluded_keep` 记住，刷新不再自动勾上。
 
-- **选股页必须留着那行**（灰显 + 名称删除线）：勾选框只在这一页，行一藏起来，
-  就再也没有"取消"的入口了。其余四处（周期 / 质量 / 估值 / 评估）由
-  `app.py` 的 `_drop_excluded()` 直接滤掉，是"不显示"，不是"变灰"。
-- **图和计数只算在册的**：行业柱、市值柱、「名单 N 只」都按未排除的票重算。
+- **五处都留着那行**：选股页的行带勾选框（唯一取消入口）；其余四处照常给出
+  这只票的结论，由模板给 `<tr>` 加 `excluded` 类，CSS 负责灰显 + 两道白线。
+  不再调用 `_drop_excluded()` 整行滤掉。
+- **选股页的图和计数只算在册的**：行业柱、市值柱、「名单 N 只」都按未读的票重算。
   勾/取消时整页**不刷新**（`buildCharts()` 重画两张图），当前的行业 / 市值筛选
   状态原样保住——为勾一只票丢掉筛选，比多一次请求难受得多。
-- **不改任何结论**：四张结果表一行不动，取消排除后票原样回来；赔率分那几个
-  计数是过滤之后再算的，所以"名单里没有、标题却算进去"的错位不会出现。
-- 顶栏 `_bar.html` 的「已排除 N 只」只数**本页名单里**被排除的票。历史批次里
+- **不改任何结论**：四张结果表一行不动，已读/未读都不改写工具算出的结论；
+  其余四页的列表、图表与计数仍按全批计算（已读行只是灰显 + 两道白线）。
+- 顶栏 `_bar.html` 的「已读 N 只」只数**本页名单里**已读的票。历史批次里
   勾过、但不在本批的票不显示在本页——它们属于别的批次，回到那一批的选股页
-  就能看到灰显的行并取消。本页没有就隐藏。选股页本页不再放「去选股页取消」
-  这个自链接（`/extreme` 除外：那是全市场价格，排除只管名单，那里一只都不藏）。
+  就能看到灰显的行并取消。本页没有就隐藏。选股页本页不再放「去选股页取消已读」
+  这个自链接（`/extreme` 除外：那是全市场价格，已读只管名单，那里一只都不藏）。
 - 无 JS 也能用：`GET /exclude?symbol=sh600519&on=1&back=/select` 走 302 回原页，
   `back` 只接受站内路径（同 `/mvcap`）。
 
@@ -735,8 +736,8 @@ STOCKHUB_TMP=$PWD/.testtmp python3 -m unittest tests.test_web -v
 | `TestReviewNotes` | 4 | `/review` 笔记列：挂最新报告期、写读、旧期仍 404、与 `/growth` 共用同一篇 |
 | `TurnoverSeriesTest` | 9 | 三条线逐周重算、窗口不足、`partial_index`、**与 `rules` 常量对齐** |
 | `TestNavAndLinks` | 9 | 9 项导航、高亮、链接不 404 |
-| `TestExclude` | 8 | 「排除」开关（唯一那处写库的边界） |
-| `TestAutoExcludeBigCap` | 5 | 市值 > 300 亿默认勾选、取消后记住、其余页面同规则隐藏、300 亿边界 |
+| `TestExclude` | 8 | 「已读」开关（唯一那处写库的边界）：五处都显示、灰显类、随时可取消 |
+| `TestAutoExcludeBigCap` | 5 | 市值 > 300 亿默认勾选、取消后记住、其余页面同样灰显、300 亿边界 |
 | `TestBatches` | 8 | 批次分组、缺步提示、`n_tools/4` |
 | `WeekWindowTest` | 6 | 周线区间浏览：四种口子、滚动线向左多取一个窗口 |
 | `TestStockDetail` | 6 | 个股页四边并排、`?focus=` |

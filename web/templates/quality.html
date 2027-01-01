@@ -47,7 +47,7 @@
       <tbody>
         {% for r in rows %}
         {% set tp = tips.quality(r) %}
-        <tr class="stock-row" data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
+        <tr class="stock-row{{ ' excluded' if r.symbol in excluded }}" data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
             data-concl="{{ r.conclusion or '—' }}">
           <td class="code">{{ r.symbol }}</td>
           <td class="name"><a href="/stock/{{ r.symbol }}?focus=quality">{{ r.name or '—' }}</a></td>

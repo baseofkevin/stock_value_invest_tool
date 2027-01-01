@@ -40,11 +40,11 @@
 </div>
 
 <section class="panel">
-  <h2>名单（<span id="select-count">{{ rows|length - excl_hidden }} 只</span>，池内 {{ rows[0].pool_size or '—' }} 只<span id="select-excl-wrap"{% if not excl_hidden %} hidden{% endif %}>，已排除 <span id="select-excl">{{ excl_hidden }}</span> 只</span>）</h2>
+  <h2>名单（<span id="select-count">{{ rows|length - excl_hidden }} 只</span>，池内 {{ rows[0].pool_size or '—' }} 只<span id="select-excl-wrap"{% if not excl_hidden %} hidden{% endif %}>，已读 <span id="select-excl">{{ excl_hidden }}</span> 只</span>）</h2>
   <p class="sub">点击行业横条或市值柱子，可只看对应的股票。</p>
-  <p class="sub">名称后面勾<b>「排除」</b>＝ 这只票在本页变灰、图表和计数都不再算它，
-    同时周期 / 质量 / 估值 / 评估四个页面也不再显示它；取消勾选即刻恢复。
-    <b>市值 &gt; 300 亿</b>的票默认就勾上「排除」；手动取消后会记住（刷新不再自动勾上）。</p>
+  <p class="sub">名称后面勾<b>「已读」</b>＝ 这只票在本页及周期 / 质量 / 估值 / 评估四个页面都
+    仍然显示，只是整行变灰并划两道白线；本页的图表和计数不再算它。取消勾选即刻恢复。
+    <b>市值 &gt; 300 亿</b>的票默认就勾上「已读」；手动取消后会记住（刷新不再自动勾上）。</p>
   <div class="select-filter" id="select-filter" hidden>
     <span id="select-filter-text"></span>
     <button type="button" id="select-filter-clear">显示全部</button>
@@ -62,8 +62,8 @@
       </tr></thead>
       <tbody>
         {% for r in rows %}
-        {# 被排除的票**留在这一页**（灰显、勾选框还能点），只是不画进图、
-           不进计数；其余页面由 app.py 的 `_drop_excluded()` 直接滤掉。 #}
+        {# 已读的票**留在这一页**（灰显 + 白线、勾选框还能点），只是不画进图、
+           不进计数；周期 / 质量 / 估值 / 评估也照常显示它们（同样灰显 + 白线）。 #}
         {% set is_ex = r.symbol in excluded %}
         <tr class="stock-row{{ ' excluded' if is_ex }}"
             data-symbol="{{ r.symbol }}"
@@ -73,11 +73,11 @@
             data-mcap="{{ r.market_cap_yi if r.market_cap_yi is not none else '' }}">
           <td class="code">{{ r.symbol }}</td>
           <td class="name"><a href="/stock/{{ r.symbol }}">{{ r.name or '—' }}</a>
-            <label class="excl" title="勾上后这只票在本页灰显，周期 / 质量 / 估值 / 评估都不再显示它">
+            <label class="excl" title="勾上后这只票整行灰显并划两道白线，仍会显示在周期 / 质量 / 估值 / 评估里">
               <input type="checkbox" class="excl-box"
                      data-symbol="{{ r.symbol }}"
                      data-name="{{ r.name or r.symbol }}"{{ ' checked' if is_ex }}>
-              <span>排除</span>
+              <span>已读</span>
             </label>
           </td>
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>
@@ -146,7 +146,7 @@
 {% block scripts %}
 {% if rows %}
 <script>
-/* 名单的"当前状态"全挂在 <tr> 的 data-* 上：勾「排除」只改 data-excluded，
+/* 名单的"当前状态"全挂在 <tr> 的 data-* 上：勾「已读」只改 data-excluded，
    图和计数统一由 computeData() 从 DOM 重读一遍再画。 */
 
 const tableRows = Array.from(document.querySelectorAll('#select-table tbody tr.stock-row'));
@@ -382,7 +382,7 @@ async function toggleExclude(box) {
     if (filter) showFilter(`${filterLabelText()}；命中 ${n} / ${activeRows().length} 只`);
   } catch (err) {
     box.checked = !on;
-    hintEl.textContent = `「排除」没保存成功：${err.message || err}。刷新后可以重试。`;
+    hintEl.textContent = `「已读」没保存成功：${err.message || err}。刷新后可以重试。`;
     hintEl.hidden = false;
   } finally {
     box.disabled = false;

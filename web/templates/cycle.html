@@ -60,7 +60,7 @@
         {# 三枚胶囊的悬停文本由 tips.cycle() 从 payload.detail 里现读（判断①②③ 的
            结果、指标值、阈值、产能方向）；老行没有明细时它自己降级成一句"重跑一次就有"。 #}
         {% set tp = tips.cycle(r) %}
-        <tr class="stock-row" data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}">
+        <tr class="stock-row{{ ' excluded' if r.symbol in excluded }}" data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}">
           <td class="code">{{ r.symbol }}</td>
           <td class="name"><a href="/stock/{{ r.symbol }}?focus=cycle">{{ r.name or '—' }}</a></td>
           <td>{% if r.symbol|quoteurl %}<a class="quote-link" href="{{ r.symbol|quoteurl }}" target="_blank" rel="noopener noreferrer" title="在东方财富打开 {{ r.name or r.symbol }} 的行情页">打开 ↗</a>{% else %}—{% endif %}</td>

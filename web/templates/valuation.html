@@ -46,7 +46,7 @@
       <tbody>
         {% for r in rows %}
         {% set tp = tips.valuation(r) %}
-        <tr class="stock-row" data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
+        <tr class="stock-row{{ ' excluded' if r.symbol in excluded }}" data-symbol="{{ r.symbol }}" data-name="{{ r.name or r.symbol }}"
             data-concl="{{ r.conclusion or '—' }}"
             data-v="{{ r.v if r.v is not none else '' }}">
           <td class="code">{{ r.symbol }}</td>

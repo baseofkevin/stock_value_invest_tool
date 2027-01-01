@@ -2642,12 +2642,12 @@ class WeekWindowTest(WebCase):
 
 
 class TestExclude(WebCase):
-    """选股页名称后的「排除」：本页灰显、其余页面不显示、随时能取消。
+    """选股页名称后的「已读」：灰显 + 白线，但五处都还显示这只票、随时能取消。
 
     这一条的语义值得钉死——它是**唯一会写 `results.db` 的入口**：
       * 写的只有 `excluded` / `excluded_keep` 两张人工表，工具结果表一行都不能动；
       * 选股页必须留着那行（否则勾了就再也找不到取消的入口）；
-      * 周期 / 质量 / 估值 / 综合评估是"不显示"，不是"变灰"。
+      * 周期 / 质量 / 估值 / 综合评估也留着那行（同样灰显 + 白线），不再滤掉。
     """
 
     SYMBOL = "sh600019"
@@ -2671,9 +2671,9 @@ class TestExclude(WebCase):
         self.assertIn('data-excluded="1"', html)
         self.assertIn("stock-row excluded", html)
         self.assertRegex(html, r'data-name="宝钢股份"\s+checked')
-        self.assertIn("已排除 <span id=\"select-excl\">1</span>", html)
+        self.assertIn("已读 <span id=\"select-excl\">1</span>", html)
         # 就在选股页上，勾选框已经能取消，不再给"去选股页取消"这个自链接
-        self.assertNotIn("去选股页取消", html)
+        self.assertNotIn("去选股页取消已读", html)
 
     def test_historical_exclusion_is_not_shown_in_this_batch(self):
         """历史批次的排除不在本批时：本页一只都不显示，也不算进已排除数。
@@ -2691,25 +2691,26 @@ class TestExclude(WebCase):
         self.assertTrue(r.get_json()["ok"])
         html = client.get("/select").get_data(as_text=True)
         # 本页名单里没有这只票：不算进本页的已排除数
-        self.assertNotIn("已排除 1 只", html)
+        self.assertNotIn("已读 1 只", html)
         self.assertIn('id="select-excl-wrap" hidden', html)
         # 也不该在本批页面里多提一只
         self.assertNotIn("sz002920", html)
         # 它仍然存在；切到它所在的批次就能看到灰显的勾选框并取消
         html_hist = client.get("/select?date=2026-11-06").get_data(as_text=True)
-        self.assertIn("已排除 1 只", html_hist)
+        self.assertIn("已读 1 只", html_hist)
         self.assertIn('data-symbol="sz002920"', html_hist)
         self.assertIn('data-excluded="1"', html_hist)
 
-    def test_other_pages_drop_the_stock(self):
-        """其余工具页 + 综合评估：这只票直接不出现（不是灰显）。"""
+    def test_other_pages_keep_the_stock_greyed(self):
+        """其余工具页 + 综合评估：这只票还在，只是整行加 `excluded`（灰底白线）。"""
         client = self.client()
         self._exclude(client)
         for page in ("/cycle", "/quality", "/valuation", "/review"):
             with self.subTest(page=page):
                 html = client.get(page).get_data(as_text=True)
-                self.assertNotIn(self.SYMBOL, html)
-                self.assertIn("已排除 1 只", html)      # 顶栏得说一声少了几只
+                self.assertIn(self.SYMBOL, html)
+                self.assertRegex(html, r'class="stock-row[^"]*excluded[^"]*"')
+                self.assertIn("已读 1 只", html)
 
     def test_restore_brings_it_back(self):
         """取消排除：五处全部回到原样，`excluded` 表里不留行（`excluded_keep` 会记一条）。"""
@@ -2745,8 +2746,9 @@ class TestExclude(WebCase):
         r = client.get(f"/exclude?symbol={self.SYMBOL}&on=1&back=/quality")
         self.assertEqual(r.status_code, 302)
         self.assertTrue(r.headers["Location"].endswith("/quality"))
-        self.assertNotIn(self.SYMBOL,
-                         client.get("/quality").get_data(as_text=True))
+        html = client.get("/quality").get_data(as_text=True)
+        self.assertIn(self.SYMBOL, html)
+        self.assertRegex(html, r'class="stock-row[^"]*excluded[^"]*"')
 
     def test_open_redirect_is_ignored(self):
         """`back=//evil.com` 不许跳出去，退回选股页。"""
@@ -2825,22 +2827,23 @@ class TestAutoExcludeBigCap(WebCase):
         self._seed()
         html = self.client(with_data=False).get("/select").get_data(as_text=True)
         self.assertRegex(html, r'data-name="贵州茅台"\s+checked')
-        self.assertRegex(html, r'data-name="浦发银行">\s*<span>排除')
+        self.assertRegex(html, r'data-name="浦发银行">\s*<span>已读')
         self.assertIn('data-excluded="1"', html)      # 大市值那只灰显
         self.assertIn('data-excluded="0"', html)      # 小市值那只照常
-        self.assertIn('已排除 <span id="select-excl">1</span>', html)
+        self.assertIn('已读 <span id="select-excl">1</span>', html)
         self.assertIn('id="select-count">1 只', html)  # 在册只数不含默认排除
-        self.assertIn("已排除 1 只", html)            # 顶栏也同一口径
+        self.assertIn("已读 1 只", html)              # 顶栏也同一口径
 
-    def test_big_cap_is_hidden_on_the_other_pages(self):
+    def test_big_cap_is_greyed_on_the_other_pages(self):
         self._seed()
         client = self.client(with_data=False)
         for page in ("/cycle", "/quality", "/valuation", "/review"):
             with self.subTest(page=page):
                 html = client.get(page).get_data(as_text=True)
-                self.assertNotIn("贵州茅台", html)
+                self.assertIn("贵州茅台", html)
+                self.assertRegex(html, r'class="stock-row[^"]*excluded[^"]*"')
                 self.assertIn("浦发银行", html)
-                self.assertIn("已排除 1 只", html)
+                self.assertIn("已读 1 只", html)
 
     def test_unchecking_is_remembered(self):
         """取消勾选写进 excluded_keep：刷新不回来，其它页面也重新显示它。"""
@@ -2855,7 +2858,7 @@ class TestAutoExcludeBigCap(WebCase):
         for _ in range(2):                           # 连续刷新两次都不再自动勾上
             html = client.get("/select").get_data(as_text=True)
             self.assertNotIn('data-excluded="1"', html)
-            self.assertRegex(html, r'data-name="贵州茅台">\s*<span>排除')
+            self.assertRegex(html, r'data-name="贵州茅台">\s*<span>已读')
         self.assertIn("贵州茅台", client.get("/quality").get_data(as_text=True))
 
     def test_checking_again_clears_the_keep_record(self):
@@ -2887,7 +2890,7 @@ class TestAutoExcludeBigCap(WebCase):
         html = self.client(with_data=False).get(
             "/select?date=2026-11-20").get_data(as_text=True)
         self.assertRegex(html, r'data-symbol="sh600001"[^>]*data-excluded="0"')
-        self.assertIn('已排除 <span id="select-excl">1</span>', html)
+        self.assertIn('已读 <span id="select-excl">1</span>', html)
         html = self.client(with_data=False).get(
             "/select?date=2026-11-27").get_data(as_text=True)
         self.assertRegex(html, r'data-symbol="sh600002"[^>]*data-excluded="0"')
